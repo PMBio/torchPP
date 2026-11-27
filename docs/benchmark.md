@@ -40,6 +40,15 @@ print(result.markdown)
   or `{name: loader}` where `loader()` returns `(train, val, test, D)` for your own data.
 - **Evaluation:** `eval={"compute_marginals": True}` adds the grid-based metrics (marginal
   accuracy, log p(d), RMSE); they are off by default because they are much slower.
+- **Goodness of fit:** `eval={"gof": True}` (or a dict of options such as
+  `{"max_events": 10000, "per_type": False}`) adds `gof_time_rescaling` and `mark_calibration`
+  scalars on the test split: `gof_ks_D`, `gof_pce`, `gof_mean_lambda`, `gof_n_events`,
+  `gof_tie_fraction`, `mark_top_label_ece`, `mark_classwise_ece`, `mark_mrr`, `mark_macro_f1`.
+  They appear in the run metrics and, where present, as extra summary tables. It is off by
+  default and then changes nothing; switched on it changes the run id (the settings differ) but
+  not `eval_protocol`, since the existing metrics are unaffected. Compare the `gof_*` and `mark_*`
+  keys only between runs that all computed them. A failure in this step warns and leaves the run
+  without these keys.
 
 ## Command line
 

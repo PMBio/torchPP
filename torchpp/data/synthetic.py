@@ -24,6 +24,7 @@ All times are float64 and in native units.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
@@ -362,7 +363,9 @@ def score_contiguous_split(model, full_seq: MVEventData, start_index: int, *, en
     changes the conditioning set and is not a canonical protocol; it is not provided here.
 
     Args:
-        model: A torchpp model with ``likelihood``; use float64 for long sequences.
+        model: A torchpp model with ``likelihood``; use float64 for long sequences. It is scored in
+            eval mode without gradients and with its predictive CI configuration; the training flag
+            is restored.
         full_seq: Single-type sequence containing the prefix and the scored events.
         start_index: Index of the first scored event, at least 1.
         end_index: One past the last scored event; defaults to the end of ``full_seq``.
@@ -375,9 +378,21 @@ def score_contiguous_split(model, full_seq: MVEventData, start_index: int, *, en
     full = MVEventData(full.time_points, full.event_types, T_obs=float(full.time_points[-1]))
     pre = full_seq[:start_index]
     pre = MVEventData(pre.time_points, pre.event_types, T_obs=float(pre.time_points[-1]))
+    from torchpp.tpp.base_tpp import IntensityBasedTPP
+    from torchpp.utils.compile_utils import unwrap_compiled
+
+    model = unwrap_compiled(model)
     dev = next(model.parameters()).device
-    ll_full = model.likelihood(BatchedMVEventData(mv_events=[full]).to(dev))
-    ll_pre = model.likelihood(BatchedMVEventData(mv_events=[pre]).to(dev))
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad(), contextlib.ExitStack() as stack:
+            if isinstance(model, IntensityBasedTPP):
+                stack.enter_context(model.use_ci(model._predictive_ci_config()))
+            ll_full = model.likelihood(BatchedMVEventData(mv_events=[full]).to(dev))
+            ll_pre = model.likelihood(BatchedMVEventData(mv_events=[pre]).to(dev))
+    finally:
+        model.train(was_training)
     return float(-(ll_full - ll_pre).sum().item() / (end - start_index))
 
 

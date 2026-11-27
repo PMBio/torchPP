@@ -457,3 +457,16 @@ def test_tie_flag_from_full_sequence_density_model():
     items = _select_items(model, sequences, None, None, 0)[0]
     flags = sorted((float(it["target_time"]), it["tie"]) for it in items)
     assert [f for _, f in flags] == [False, True, False]
+
+
+def test_compiled_model_gives_same_gof_as_plain_model():
+    model = hawkes()
+    compiled = torch.compile(model, backend="eager")
+    seqs = [seq([0.4, 0.9, 1.1, 2.0, 2.6], [0, 1, 1, 0, 1]), seq([0.3, 0.8, 1.5], [1, 0, 1])]
+    roles = t.TokenRoles(ignored_types=(1,))
+    for kw in ({}, {"roles": roles}):
+        a = gof_time_rescaling(model, seqs, **kw)
+        b = gof_time_rescaling(compiled, seqs, **kw)
+        assert a["per_type"] is not None and b["per_type"] is not None
+        assert b["ks_D"] == pytest.approx(a["ks_D"], abs=1e-12)
+        assert b["per_type"] == a["per_type"]

@@ -226,3 +226,18 @@ def test_score_contiguous_split_long():
     got = score_contiguous_split(_hawkes_model(0.2, 0.8, 1.0), seq.to_event_data(), start)
     want = seq.true_nll_per_event("test")
     assert got == pytest.approx(want, abs=1e-10, rel=0)
+
+
+def test_score_contiguous_split_is_deterministic_and_restores_mode():
+    from torchpp.modules.nn.transformer import TransformerConfig
+    from torchpp.tpp.neural import NeuralSplineProcess
+
+    seq = simulate_omi("hawkes1", num_events=60, seed=2)
+    cfg = TransformerConfig(num_event_types=1, n_layer=1, n_head=2, n_embd=16, dropout=0.5)
+    model = NeuralSplineProcess(config=cfg, num_bins=5, t_max=4.0, seed=0)
+    model.train()
+    data = seq.to_event_data()
+    data = MVEventData(data.time_points.float(), data.event_types, T_obs=float(data.time_points[-1]))
+    vals = [score_contiguous_split(model, data, 40) for _ in range(3)]
+    assert vals[0] == vals[1] == vals[2]
+    assert model.training

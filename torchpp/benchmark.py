@@ -52,7 +52,9 @@ from torchpp.training.dataset_registry import get_data_root, load_split
 from torchpp.training.model_factory import create_model
 from torchpp.training.registry import MODEL_REGISTRY, resolve_model_type
 from torchpp.training.trainer import default_fit_config, fit
+from torchpp.utils.compile_utils import unwrap_compiled
 from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.utils.goodness_of_fit import gof_time_rescaling, mark_calibration
 from torchpp.utils.event_data import BatchedMVEventData, DatasetStats
 
 # Learning rates of the training presets (configs/training/{classical,neural}.yaml).
@@ -255,6 +257,7 @@ def _one_run(model: ModelEntry, ds: DatasetEntry, splits, seed: int, settings: D
         method=eval_cfg.get("method", "auto"),
     )
     eval_s = time.perf_counter() - t0
+    gof_metrics = _gof_metrics(fitted.model, test, eval_cfg.get("gof"), label=f"{model.name} seed {seed}")
     eval_device = str(next(fitted.model.parameters(), torch.empty(0)).device)
     try:
         per_sequence = dict(zip(("ll_seq", "n_seq"), _per_sequence_ll(fitted.model, test, eval_device)))
@@ -262,6 +265,7 @@ def _one_run(model: ModelEntry, ds: DatasetEntry, splits, seed: int, settings: D
         warnings.warn(f"per-sequence log-likelihood failed for {model.name} seed {seed}: {exc}")
         per_sequence = None
     numeric = {k: float(v) for k, v in metrics.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    numeric.update(gof_metrics)
     return {
         "metrics": numeric,
         "fit_seconds": round(fit_s, 3),
@@ -272,6 +276,53 @@ def _one_run(model: ModelEntry, ds: DatasetEntry, splits, seed: int, settings: D
         "eval_protocol": _eval_protocol(ds, eval_cfg, splits),
         "_per_sequence": per_sequence,
     }
+
+
+# Options of the opt-in ``gof`` evaluation and the function each one is passed to.
+_GOF_SHARED_OPTIONS = ("max_events", "seed", "batch_size")
+_GOF_RESCALING_OPTIONS = ("per_type", "num_levels")
+_GOF_MARK_OPTIONS = ("num_bins", "marginal")
+_GOF_OPTIONS = _GOF_SHARED_OPTIONS + _GOF_RESCALING_OPTIONS + _GOF_MARK_OPTIONS
+_GOF_RESCALING_KEYS = {"ks_D": "gof_ks_D", "pce": "gof_pce", "mean_lambda": "gof_mean_lambda",
+                       "n_events": "gof_n_events", "tie_fraction": "gof_tie_fraction"}
+_GOF_MARK_KEYS = {"top_label_ece": "mark_top_label_ece", "classwise_ece": "mark_classwise_ece",
+                  "mrr": "mark_mrr", "macro_f1": "mark_macro_f1"}
+GOF_METRICS = tuple(_GOF_RESCALING_KEYS.values()) + tuple(_GOF_MARK_KEYS.values())
+
+
+def _gof_options(value: Any) -> Optional[Dict[str, Any]]:
+    """Normalise the ``gof`` eval entry: ``None`` when off, else the validated option dict."""
+    if value is None or value is False:
+        return None
+    if value is True:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ValueError(f"eval: gof must be a bool or a dict of options, got {type(value).__name__}.")
+    unknown = set(value) - set(_GOF_OPTIONS)
+    if unknown:
+        raise ValueError(f"eval: unknown gof options {sorted(unknown)} (expected {', '.join(_GOF_OPTIONS)}).")
+    return dict(value)
+
+
+def _gof_metrics(model, test: Sequence, value: Any, *, label: str) -> Dict[str, float]:
+    """Scalar time-rescaling and mark-calibration metrics on ``test``; ``{}`` when off or failing."""
+    opts = _gof_options(value)
+    if opts is None:
+        return {}
+    shared = {k: opts[k] for k in _GOF_SHARED_OPTIONS if k in opts}
+    try:
+        rescaling = gof_time_rescaling(
+            model, test, per_type=opts.get("per_type", False),
+            **shared, **({"num_levels": opts["num_levels"]} if "num_levels" in opts else {}))
+        marks = mark_calibration(
+            model, test, marginal=opts.get("marginal", False),
+            **shared, **({"num_bins": opts["num_bins"]} if "num_bins" in opts else {}))
+        out = {new: float(rescaling[old]) for old, new in _GOF_RESCALING_KEYS.items()}
+        out.update({new: float(marks[old]) for old, new in _GOF_MARK_KEYS.items()})
+    except Exception as exc:  # the run stays ok, without gof keys
+        warnings.warn(f"goodness-of-fit evaluation failed for {label}: {exc}")
+        return {}
+    return out
 
 
 def _split_fingerprint(sequences: Sequence) -> str:
@@ -326,6 +377,7 @@ def _per_sequence_ll(model, sequences: Sequence, device: str) -> Tuple[List[floa
     """
     from torchpp.tpp.base_tpp import DensityBasedTPP
 
+    model = unwrap_compiled(model)
     sequences = list(sequences)
     ci_config = None if isinstance(model, DensityBasedTPP) else model._predictive_ci_config()
     order = sorted(range(len(sequences)), key=lambda i: -len(sequences[i]))
@@ -402,7 +454,11 @@ def run_benchmark(
         training: Shared training settings: ``num_steps``, ``learning_rate``, ``eval_freq``,
             ``batch_size`` and any :class:`~torchpp.training.config.TrainingConfig` field.
         eval: ``compute_marginals`` (default ``False``: no grid metrics, much faster),
-            ``eval_batch_size``, ``method``. The same protocol is used for every model.
+            ``eval_batch_size``, ``method``, and ``gof`` (default off; ``True`` or a dict of options
+            ``max_events``, ``seed``, ``batch_size``, ``per_type`` (default ``False``), ``num_levels``,
+            ``num_bins``, ``marginal`` (default ``False``): adds the scalars of
+            :func:`~torchpp.gof_time_rescaling` and :func:`~torchpp.mark_calibration` on the test
+            split, see ``GOF_METRICS``). The same protocol is used for every model.
         dataset_cfg: Config keys added to every registered dataset (e.g. ``limit_train_size``).
         out_dir: Directory for ``runs.jsonl``, ``summary.csv`` and ``summary.md``; ``None``
             keeps everything in memory.
@@ -419,6 +475,13 @@ def run_benchmark(
     shared_training = dict(training or {})
     code_version = _code_version()  # resume never reuses results computed by other code
     eval_cfg = {"compute_marginals": False, **dict(eval or {})}
+    unknown = set(eval_cfg) - {"compute_marginals", "eval_batch_size", "method", "gof"}
+    if unknown:
+        raise ValueError(
+            f"eval: unknown keys {sorted(unknown)} (expected compute_marginals, eval_batch_size, method, gof).")
+    gof_opts = _gof_options(eval_cfg.pop("gof", None))
+    if gof_opts is not None:
+        eval_cfg["gof"] = gof_opts  # absent when off, so run ids of runs without gof are unchanged
     out = Path(out_dir) if out_dir is not None else None
     runs_path = out / "runs.jsonl" if out is not None else None
     if out is not None:
@@ -549,13 +612,16 @@ def summary_markdown(
     summary: Sequence[Mapping[str, Any]],
     models: Optional[Sequence[str]] = None,
     datasets: Optional[Sequence[str]] = None,
-    metrics: Sequence[str] = SUMMARY_METRICS,
+    metrics: Optional[Sequence[str]] = None,
 ) -> str:
     """One Markdown table per metric: rows are models, columns are datasets.
 
     Cells show the mean ± sample sd over seeds and the number of seeds. ``models`` and
     ``datasets`` fix the row and column order (names); by default the order of ``summary``.
+    ``metrics`` defaults to ``SUMMARY_METRICS`` plus the ``GOF_METRICS`` present in ``summary``.
     """
+    if metrics is None:
+        metrics = SUMMARY_METRICS + tuple(m for m in GOF_METRICS if any(f"{m}_mean" in r for r in summary))
     by_key = {(r["model"], r["dataset"]): r for r in summary}
     model_names = list(models) if models is not None else list(dict.fromkeys(r["model"] for r in summary))
     ds_names = list(datasets) if datasets is not None else list(dict.fromkeys(r["dataset"] for r in summary))

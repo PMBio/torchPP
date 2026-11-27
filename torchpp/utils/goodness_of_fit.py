@@ -26,6 +26,7 @@ import numpy as np
 import torch
 
 from ..tpp.base_tpp import DensityBasedTPP, IntensityBasedTPP
+from .compile_utils import unwrap_compiled
 from .evaluation import _build_prediction_items
 from .event_data import BatchedMVEventData, MVEventData, TokenRoles
 
@@ -290,6 +291,7 @@ def gof_time_rescaling(
         or a dict with ``ks_D``, ``n``, ``n_zero_gap`` per type, ``pooled_ks_D`` and ``pooled_n`` of the
         Meyer residuals.
     """
+    model = unwrap_compiled(model)
     device = _resolve_device(model, device)
     items, valid_idx, subsampled, roles, retained = _select_items(model, sequences, roles, max_events, seed)
     is_intensity = isinstance(model, IntensityBasedTPP)
@@ -542,6 +544,7 @@ def mark_calibration(
         ``top1_accuracy``, ``macro_f1``, ``n_types_excluded_macro_f1``, ``mrr``), plus the same
         keys with the ``marginal_`` prefix when ``marginal=True``.
     """
+    model = unwrap_compiled(model)
     device = _resolve_device(model, device)
     items, valid_idx, _, roles, retained = _select_items(model, sequences, roles, max_events, seed)
     items = [items[i] for i in valid_idx]

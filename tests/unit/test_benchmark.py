@@ -161,3 +161,8 @@ def test_summary_covers_every_run_of_this_code_in_the_directory(tmp_path):
     assert names == {"poisson", "const_exp_hawkes"}
     md = (tmp_path / "summary.md").read_text()
     assert "(n=2)" in md and "(n=1)" in md
+
+
+def test_unknown_eval_keys_are_rejected(tmp_path):
+    with pytest.raises(ValueError, match="compute_marginals"):
+        _run(tmp_path, ["poisson"], eval={"grid_points_per_unit_time": 50})
