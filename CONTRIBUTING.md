@@ -32,6 +32,18 @@ pip install -r docs/requirements.txt
 mkdocs build --strict   # writes site/ (git-ignored); `mkdocs serve` previews it locally
 ```
 
+The notebooks are committed without outputs and the default build does not execute them. To
+render them with their plots and printed results, install the package and the `examples` extra
+in the same environment and set `TORCHPP_DOCS_EXECUTE`:
+
+```bash
+pip install -e ".[examples]"
+TORCHPP_DOCS_EXECUTE=true mkdocs build --strict   # runs every notebook on CPU, takes minutes
+```
+
+`python scripts/check_notebooks.py` executes all notebooks headless and prints a pass/fail table
+with runtimes. Run it after changing the public API.
+
 The API pages are generated from the docstrings (Google style), so a new public function needs
 a docstring that states the argument shapes and units.
 

@@ -61,7 +61,8 @@ extra_javascript:
 plugins:
   - search
   - mkdocs-jupyter:
-      execute: false
+      execute: !ENV [TORCHPP_DOCS_EXECUTE, false]
+      allow_errors: false
       include_source: true
   - mkdocstrings:
       handlers:

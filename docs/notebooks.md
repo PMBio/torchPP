@@ -1,8 +1,9 @@
 # Notebooks
 
 !!! note "Outputs"
-    The notebooks are published without outputs. Plots and printed results appear when you run
-    them (`jupyter lab examples/00_tpp_introduction.ipynb`, with the `examples` extra installed).
+    The notebooks are stored without outputs. The deployed site executes them on CPU when it is
+    built, so the pages show the plots and printed results. To get the outputs locally, run a
+    notebook (`jupyter lab examples/00_tpp_introduction.ipynb`, with the `examples` extra installed).
 
 The notebooks are self-contained. Each one builds or simulates its own small dataset, so no
 download is needed. We recommend reading them in order.

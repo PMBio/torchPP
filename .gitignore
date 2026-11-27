@@ -42,3 +42,4 @@ profiler_logs/
 /benchmark_results/
 site/
 .cache/
+notebooks_executed/

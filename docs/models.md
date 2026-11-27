@@ -440,16 +440,18 @@ These baselines rank first on several of HoTPP's long-horizon tasks, so report t
 
 ## Trainable forecasters
 
-`torchpp.forecasters` holds the two trainable horizon forecasters of HoTPP: `NextK` and `DeTPP`. Like the
+`torchpp.forecasters` holds the trainable horizon forecasters of HoTPP: `NextK`, `DeTPP`, `Hypro` and `Diffusion`. Like the
 baselines above they are not temporal point processes (no intensity or likelihood, outside the registry) and plug
 into `evaluate_forecaster` through `predict(history, horizon)`. They are a sibling module because they are
 trained, carry parameters and have a loss, which the stateless `ForecastBaseline` family deliberately does not.
-Import explicitly: `from torchpp.forecasters import NextK, DeTPP, fit_forecaster`.
+Import explicitly: `from torchpp.forecasters import NextK, DeTPP, Hypro, Diffusion, fit_forecaster`.
 
 | Forecaster | Prediction and loss |
 |---|---|
 | `NextK(D, k)` | a GRU state after each event predicts the next `k` events at once: time offsets (cumulative positive increments) with mean absolute error, types with cross-entropy |
 | `DeTPP(D, k, horizon=...)` | `k` heads, each with a presence logit, type logits and a time offset. The events of the next `horizon` are assigned to heads by minimum-cost matching (Hungarian), matched heads get MAE and cross-entropy and presence 1, the others presence 0. Inference keeps heads above a per-head threshold calibrated during training and sorts them by time |
+| `Hypro(base, D, k)` | HYPRO. `base` is a fitted TorchPP process; its `sample` gives `num_candidates` continuations of `k` events. A small GRU energy model reads the last `context` events plus a continuation and the lowest-energy candidate is predicted. Trained with HoTPP's contrastive loss `-[log sigmoid(-E_true) + sum_s log sigmoid(E_s)]` against sampled negatives; only the energy model has parameters (the base is not trained or saved) |
+| `Diffusion(D, k)` | HoTPP's `DiffusionLoss`: a bidirectional-GRU denoiser, conditioned on the history state, turns noise into the embeddings of the next `k` events (`generation_steps`, `alpha`); a linear decoder gives time gaps and type logits. Loss: embedding MSE + gap MAE + cross-entropy + embedding regulariser. `prediction="sample"` or `"mode"` |
 
 `fit_forecaster(model, train_seqs, val_seqs, *, steps, lr, seed)` is a minimal seeded Adam loop with early stopping
 on the validation loss. Both follow HoTPP's `NextKLoss` and `DetectionLoss` (full windows only for Next-K; matching
@@ -461,6 +463,16 @@ probability). Intentional deviations: a small GRU backbone instead of the Lightn
 MAE on a scaled softplus output (and cumulative increments for `NextK`), without HoTPP's smoothing and `max_delta`;
 no `loss_subset`, `prefetch_factor` or next-item auxiliary loss; SciPy/NumPy assignment (one per position, so use
 small `k` and short windows); `predict` keeps at least the most probable head.
+
+`Hypro` and `Diffusion` use the same `fit_forecaster` loop (`Hypro` needs `max_positions` and `num_candidates` small on a
+CPU because each training step draws `batch * max_positions * num_candidates` base samples; `fit_forecaster`'s
+validation loss is stochastic for both). `Hypro.predict` returns the selected candidate's times and types with `log`
+base mark probabilities as label scores (`prediction="mean-prob"` mixes them by `softmax(-energy)`). Intentional
+deviations of `Hypro`: a GRU energy model of HoTPP's size class without its 256-dimensional label embedding, context
+padding with a dedicated type, candidates are `k` events rather than a time window, random positions per sequence,
+and no checkpoint loading (pass a fitted `base`). Of `Diffusion`: the event embedding is `[log1p(gap / scale), type
+embedding]` shared with the history GRU, the decoder maps directly to gap and logits, and the gap loss has no
+smoothing. See the module docstring for the full list.
 
 ## Hyper-parameters
 

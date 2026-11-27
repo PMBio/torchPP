@@ -176,6 +176,13 @@
 - Trainable HoTPP forecasters `torchpp.forecasters.NextK` and `DeTPP` (GRU backbone, K-event
   heads, Hungarian-matched detection loss with calibrated presence thresholds, following HoTPP),
   `fit_forecaster`, usable with `evaluate_forecaster`.
+- Trainable HoTPP forecasters `torchpp.forecasters.Hypro` (HYPRO: candidates from a fitted TorchPP
+  process rescored by a contrastively trained energy model) and `Diffusion` (denoising diffusion
+  over next-K event embeddings), usable with `fit_forecaster` and `evaluate_forecaster`.
+- Docs: `TORCHPP_DOCS_EXECUTE=true mkdocs build` executes the example notebooks on CPU so the site
+  shows their outputs; the default build does not execute them and the committed notebooks stay
+  output-free. `scripts/check_notebooks.py` runs every notebook headless and prints a status and
+  runtime table.
 
 **Changed** (may need changes in your code)
 
