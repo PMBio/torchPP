@@ -117,6 +117,19 @@ the positivity map and not rates, and the branching matrix is their signed integ
 without a closed-form integral (MLP) need `branching_matrix(t_max=...)`. The Poisson models only
 have `baseline_values`.
 
+### Fitting by EM
+
+`fit_hawkes_em` fits `const_exp_hawkes` by the branching-structure EM (Veen & Schoenberg 2008; Lewis & Mohler 2011) instead of gradient descent. Each iteration is closed form: the E-step gives every event the posterior probability of being an immigrant or the child of each strictly earlier event, and the M-step sets $\mu_d$ to the immigrant count over the observation time and $\alpha_{d,k}$ to the expected number of type-$d$ children of type-$k$ events over the exact kernel compensator $\sum_j (1 - e^{-\beta(T - t_j)})$ (finite windows and `T_obs` are respected; without an origin the first event is conditioned on, as in `model.likelihood`).
+
+```python
+model = create_model("const_exp_hawkes", D=3, terminating=False, seed=0).double()
+out = fit_hawkes_em(model, sequences, num_iters=200)   # fits in place
+out["history"], out["iterations"], out["converged"]    # log-likelihood per iteration (native units)
+model.branching_matrix()                               # fitted alpha
+```
+
+The decay rates $\beta$ stay at their current values unless `fit_beta=True`, which updates each $\beta_{d,k}$ separately by a one-dimensional search on the expected complete-data log-likelihood. The log-likelihood is non-decreasing, and a fixed point of the EM is a stationary point of the library's likelihood in $\mu$ and $\alpha$ for fixed $\beta$. The tests check this against the gradient of `model.likelihood` and against L-BFGS, and recovery of the true branching matrix on `simulate_mv_hawkes` data. EM converges linearly; for large data it is a good initialiser for the gradient-based fit.
+
 ## Covariates
 
 Sequences can carry static covariates (`MVEventData.covariates`, see [Data](./data.md)). Two

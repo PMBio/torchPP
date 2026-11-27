@@ -255,6 +255,69 @@ across train and test, a subject never across splits); `fractions` takes three v
 `has_origin: true`, set `time_offset: null`: shifting to the first event would move every first
 event to 0 (a warning says so).
 
+### MEDS datasets
+
+[MEDS](https://medical-event-data-standard.github.io/) directories (`data/**/*.parquet` shards with
+`subject_id`, `time`, `code`, optional `numeric_value`; `metadata/subject_splits.parquet` with
+`train` / `tuning` / `held_out`) are read with `pyarrow` (optional dependency, no pandas):
+
+```python
+from torchpp.data import read_meds
+
+train, vocab = read_meds(root, split="train", min_code_count=50, top_k_codes=200, time_unit="days")
+val, _ = read_meds(root, split="tuning", vocabulary=vocab)       # vocab from train only
+test, _ = read_meds(root, split="held_out", vocabulary=vocab)
+vocab.codes[k]                      # code of event type k
+vocab.unknown_events                # events dropped because their code is not in the vocabulary
+```
+
+One sequence per subject, `seq.seq_id = subject_id`, times float64 in `time_unit` (`seconds`, `minutes`,
+`hours`, `days`, `years`) relative to the subject's first timed event (`time_offset=None` gives time since
+1970 in `time_unit`; a cast to float32 would round it to a few minutes, a warning says so). `T_obs` is the time of
+the subject's last timed event of any code, before vocabulary filtering, so it does not depend on the vocabulary.
+MEDS has no end-of-observation marker: the assumption is that follow-up ends at the last record, and time after
+it is treated as unobserved. Rows with a null `time` are static: with `static_codes="covariates"`
+(default) they become `seq.covariates["static"]`, a float32 vector over `vocab.static_codes`. A static code
+whose train rows carry a `numeric_value` (`vocab.static_numeric`, e.g. height) holds the subject's last non-null
+value, NaN when there is none; the other static codes hold 1 (present) or 0. `"drop"` ignores static rows. To use
+the vector in a `cov_*` model, set `arch.covariates.fields: [{name: static, kind: numeric, dim: N}]` with
+`N = len(vocab.static_codes)` (print it once from `read_meds(root, split="train")`) and
+`arch.covariates.missing: zero` when numeric static codes can be absent. The `dim` is not inferred from the data.
+
+`numeric_value` of timed rows is ignored: only the code becomes the event type (bin values into codes upstream
+if needed). Subjects without a kept timed event are dropped and counted in `vocab.empty_subjects`
+(`keep_empty=True` keeps them as empty sequences with their `T_obs`). Many ETLs emit `MEDS_BIRTH` as the first
+timed row, which then sits at time 0 as a constant-type event; exclude it with `codes=` if it should not be an
+event type (time 0 stays at birth, since the offset uses raw events).
+
+Memory: the rows of the requested split are held in memory as numpy arrays (about 30 bytes per row for all codes,
+plus sorting indices; budget roughly 50 bytes per row), and a `split=None` read holds every subject.
+`dataset_type: meds` reads each shard once for the three splits and keeps the sequences of one dataset at a time
+(`torchpp.data.meds.clear_meds_cache()` releases them). Splits other than `train` / `tuning` / `held_out` and
+subjects missing from the split file are not read (a log warning says so).
+
+Leakage: the vocabulary (and the static-code list) is computed from the train subjects only. `tuning` and
+`held_out` reads require `vocabulary=`, so their codes never define it; unknown codes are dropped and counted.
+Time 0 is the first raw event, before vocabulary filtering, so it does not depend on the vocabulary.
+
+Ties: events with the same timestamp are kept in row order (MEDS timestamps are often coarse, e.g. a whole
+admission at one time). Continuous-time models treat them as simultaneous; check the tie fraction in the
+[dataset card](#dataset-cards) before reading results.
+
+For `train.py`, `dataset_type: meds` does the above for all three splits (with `time_offset: first_event` and `keep_empty: false`, both settable) (`tuning` is `val`, `held_out` is
+`test`); `configs/data/meds_example.yaml` is a template:
+
+```yaml
+dataset_type: meds
+dataset:
+  root: /path/to/meds_dataset   # relative to $TORCHPPDATA, or absolute
+  min_code_count: 100           # also: codes, top_k_codes
+  time_unit: days
+  static_codes: covariates      # or drop
+```
+
+The dataset exposes `num_event_types` and `vocabulary`.
+
 ### Your own dataset
 
 There are two ways to use your own dataset.
