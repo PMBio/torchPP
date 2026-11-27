@@ -195,6 +195,15 @@ class IntensityArchConfig(ArchConfig):
 
 
 @dataclass
+class HawkesPenaltyArchConfig(IntensityArchConfig):
+    """Fields of Hawkes models with a penalisable excitation matrix."""
+
+    structure_penalty: Dict[str, Any] = field(default_factory=dict)
+    """Arguments of ``set_structure_penalty``, e.g. ``{kind: l1, lam: 0.02, exclude_diagonal: true}``.
+    Empty: no penalty."""
+
+
+@dataclass
 class SplineBaselineArchConfig(IntensityArchConfig):
     baseline: BaselineKnotsConfig = field(default_factory=BaselineKnotsConfig)
 
@@ -248,7 +257,7 @@ class LowRankKernelConfig:
 
 
 @dataclass
-class LowRankKernelArchConfig(IntensityArchConfig):
+class LowRankKernelArchConfig(HawkesPenaltyArchConfig):
     kernel: LowRankKernelConfig = field(default_factory=LowRankKernelConfig)
 
 

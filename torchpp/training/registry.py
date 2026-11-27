@@ -435,7 +435,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     # --- Hawkes processes (additive, positive kernels) ---
     "const_exp_hawkes": _spec(
         ConstBaselineExpKernelHawkesProcess, "Hawkes process, constant baseline + exponential kernel",
-        A.IntensityArchConfig,
+        A.HawkesPenaltyArchConfig,
         lambda arch, c: ConstBaselineExpKernelHawkesProcess(D=c.D, dataset_stats=c.stats, **c.kw),
         lambda arch: "const_exp_hawkes",
     ),

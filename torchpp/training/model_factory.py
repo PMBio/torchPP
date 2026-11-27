@@ -141,7 +141,7 @@ def _config_overrides(cfg_cls, values: dict, where: str) -> dict:
 
 
 def _apply_scheme_overrides(model: TemporalPointProcess, arch: ArchConfig, model_type: str) -> None:
-    """Apply ``arch.ci`` and ``arch.sampling`` to a built model."""
+    """Apply ``arch.ci``, ``arch.sampling`` and ``arch.structure_penalty`` to a built model."""
     ci = _config_overrides(CIConfig, getattr(arch, "ci", None) or {}, "arch.ci")
     if isinstance(model, IntensityBasedTPP):
         updates = {"n_points": NUMERICAL_CI_POINTS} if model.ci_config.mode == "numerical" else {}
@@ -150,6 +150,9 @@ def _apply_scheme_overrides(model: TemporalPointProcess, arch: ArchConfig, model
             model.ci_config = replace(model.ci_config, **updates)
     elif ci:
         raise ValueError(f"model_type '{model_type}' has no cumulative intensity; arch.ci does not apply.")
+    penalty = getattr(arch, "structure_penalty", None)
+    if penalty:
+        model.set_structure_penalty(**penalty)
     sampling = _config_overrides(SamplingConfig, arch.sampling or {}, "arch.sampling")
     if sampling:
         model.sampling_config = replace(model.sampling_config, **sampling)

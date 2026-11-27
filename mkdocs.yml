@@ -87,6 +87,7 @@ nav:
       - Introduction: introduction.md
       - Getting started: getting_started.md
       - Models: models.md
+      - Hawkes structure learning: hawkes_structure_learning.md
       - Model cards: model_cards.md
       - Data: data.md
       - Datasets: datasets.md
@@ -124,6 +125,7 @@ nav:
       - Evaluation: api/evaluation.md
       - Goodness of fit: api/goodness_of_fit.md
       - Likelihood decomposition: api/ll_decomposition.md
+      - Graph recovery: api/graph_recovery.md
       - Forecasting: api/forecast.md
       - Data: api/data.md
       - Synthetic data: api/synthetic.md

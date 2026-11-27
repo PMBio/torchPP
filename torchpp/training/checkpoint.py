@@ -42,6 +42,18 @@ def _registered_type_of(model: torch.nn.Module) -> Optional[str]:
     return matches[0] if len(matches) == 1 else None
 
 
+def _penalty_spec(model) -> Optional[dict[str, Any]]:
+    """The model's excitation-matrix penalty as a dict, or ``None``."""
+    spec = getattr(model, "structure_penalty", None)
+    return dataclasses.asdict(spec) if spec is not None else None
+
+
+def _restore_penalty(model, ckpt: dict[str, Any]) -> None:
+    spec = ckpt.get("structure_penalty")
+    if spec:
+        model.set_structure_penalty(**spec)
+
+
 def save_model(
     path: Union[str, Path],
     model: torch.nn.Module,
@@ -94,6 +106,7 @@ def save_model(
         "init_args": encode_init(model._init_args),
         "ci_config": encode_init(getattr(model, "_ci_config_override", None)),
         "sampling_config": encode_init(getattr(model, "_sampling_config_override", None)),
+        "structure_penalty": _penalty_spec(model),
         "model_type": model_type,
         "arch": dataclasses.asdict(arch) if arch is not None else None,
         "run_name": getattr(model, "run_name", None),
@@ -198,6 +211,7 @@ def load_model(path: Union[str, Path], device: Union[str, torch.device] = "cpu",
     if "class" in ckpt and not arch_overrides:
         model = _rebuild(ckpt)
         model.load_state_dict(ckpt["state_dict"])
+        _restore_penalty(model, ckpt)
         for name in ("model_type", "run_name"):
             if ckpt.get(name) is not None:
                 setattr(model, name, ckpt[name])
@@ -218,4 +232,5 @@ def load_model(path: Union[str, Path], device: Union[str, torch.device] = "cpu",
         token_roles=_token_roles(ckpt),
         load_path=path,
     )
+    _restore_penalty(model, ckpt)
     return model.to(device).eval()

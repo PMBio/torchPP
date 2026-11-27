@@ -18,6 +18,7 @@ from . import _inspection
 from .base_tpp import CIConfig, IntensityBasedTPP, SamplingConfig
 from ..utils.event_data import BatchedMVEventData, DatasetStats, TokenRoles
 from ..modules.covariates import CovariateBaseline, CovariateEncoder
+from ..modules.structure_penalty import StructurePenalty, penalty_value
 from ..modules.intensity import (
     BaselineIntensityModule,
     KernelIntensityModule,
@@ -141,6 +142,7 @@ class HawkesProcess(IntensityBasedTPP):
         self.kernel = kernel
         self.link_name = _link_name(link)
         self.link_fn = resolve_link(link) if isinstance(link, str) else link
+        self.structure_penalty: Optional[StructurePenalty] = None
 
         if self.baseline.D != D or self.kernel.D != D:
             raise ValueError(f"baseline (D={self.baseline.D}) and kernel (D={self.kernel.D}) must both have D={D}.")
@@ -195,6 +197,63 @@ class HawkesProcess(IntensityBasedTPP):
     def transform_params(self) -> Tuple[torch.Tensor, ...]:
         """Constrained parameters ``(*baseline_params, *kernel_params)``."""
         return (*self.baseline.transform_params(), *self.kernel.transform_params())
+
+    def set_structure_penalty(
+        self,
+        kind: Optional[str],
+        lam: float = 0.0,
+        *,
+        groups: str = "source",
+        exclude_diagonal: bool = False,
+    ) -> None:
+        """Penalise the excitation matrix (:meth:`branching_matrix`, ``(D, D)`` ``[target, source]``) in training.
+
+        ``lam * penalty(A)`` is added to the per-scored-event loss, so ``lam`` is comparable across
+        dataset sizes; the penalty acts on the kernel integral in internal time units (the native
+        :meth:`branching_matrix` for additive processes), so it does not depend on the time unit.
+        It works with AdamW and L-BFGS (as a differentiable term) and needs the kernel integral in
+        closed form (exponential, low-rank exponential, spline, piecewise kernels). It is not
+        used by :func:`~torchpp.training.fit_hawkes_em`.
+
+        Args:
+            kind: ``"l1"``, ``"group"``, ``"nuclear"`` (see
+                :mod:`torchpp.modules.structure_penalty`), or ``None`` to remove the penalty.
+            lam: Strength; ``0`` leaves training bit-identical to an unpenalised model.
+            groups: ``"source"`` (columns) or ``"target"`` (rows) groups for ``"group"``.
+            exclude_diagonal: Leave self-excitation out of the penalty.
+        """
+        if kind is None or lam == 0:
+            self.structure_penalty = None if kind is None else StructurePenalty(kind, 0.0, groups, exclude_diagonal)
+            return
+        spec = StructurePenalty(kind, float(lam), groups, exclude_diagonal)
+        try:
+            self._excitation_matrix()
+        except (ValueError, NotImplementedError) as err:
+            raise ValueError(
+                f"{type(self.kernel).__name__} has no closed-form kernel integral (or it cannot be formed), "
+                f"so its excitation matrix cannot be penalised: {err}"
+            ) from err
+        self.structure_penalty = spec
+
+    def _excitation_matrix(self) -> torch.Tensor:
+        """Matrix the structure penalty acts on, ``(D, D)`` ``[target, source]``, differentiable.
+
+        The kernel integral in internal time units: ``alpha`` for exponential kernels, otherwise
+        :meth:`branching_matrix` (divided by ``time_scale`` for pre-link kernels, whose native
+        integral scales with the time unit). For additive processes this is the native
+        :meth:`branching_matrix`.
+        """
+        if isinstance(self.kernel, ExpKernelModule):
+            return self.kernel.transform_params()[0]
+        A = _inspection.branching_matrix(self, rate_scale=self.is_additive)
+        return A if self.is_additive else A / self.time_scale.to(A.dtype)
+
+    def _regularization(self, ts: BatchedMVEventData) -> torch.Tensor:
+        spec = self.structure_penalty
+        if spec is None or spec.lam == 0:
+            return super()._regularization(ts)
+        A = self._excitation_matrix()
+        return spec.lam * penalty_value(A, spec)
 
     def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """``λ`` at ``(B, Q)`` query times from the modules' batched forms.  ``(B, Q, D)``."""
