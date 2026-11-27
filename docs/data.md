@@ -277,6 +277,65 @@ There are two ways to use your own dataset.
    `python scripts/data_prep/collect_dataset_stats.py` prints the `DatasetStats` of the
    registered datasets.
 
+### Synthetic ground-truth processes
+
+`torchpp.data.synthetic` simulates processes whose conditional intensity (or density) is known in
+closed form, so a model's likelihood can be checked against the truth. The simulators are plain
+NumPy/PyTorch code that does not use the library's samplers, which makes them independent
+oracles. Everything is float64 and seeded with `numpy.random.default_rng(seed)` (default 0).
+
+The six canonical univariate processes are those of Omi et al. (2019), "Fully Neural Network
+based Model for General Temporal Point Processes". They are implemented from the published
+parameters and formulas. The generator of the original work is unseeded, so the draws here differ
+from its files; the processes are the same.
+
+| name | process | parameters | conditional intensity / density |
+|---|---|---|---|
+| `hawkes1` | Hawkes, one exponential kernel | mu = 0.2, alpha = 0.8, beta = 1 | lambda(t) = mu + sum_j alpha beta exp(-beta (t - t_j)) |
+| `hawkes2` | Hawkes, two exponential kernels | mu = 0.2, alpha = (0.4, 0.4), beta = (1, 20) | lambda(t) = mu + sum_j sum_c alpha_c beta_c exp(-beta_c (t - t_j)) |
+| `self_correcting` | self-correcting | mu = 1, alpha = 1 | lambda(t) = exp(mu t - alpha N(t-)) |
+| `nonstationary_poisson` | inhomogeneous Poisson | L = 20000, amp = 0.99 | lambda(t) = 1 + amp sin(2 pi t / L) |
+| `stationary_renewal` | renewal, log-normal gaps | mean 1, sd 6 (sigma = sqrt(log 37)) | density of the gap |
+| `nonstationary_renewal` | gamma renewal in the clock of the Poisson rate above | shape 4, mean 1, L = 20000, amp = 0.99 | density of the gap in the transformed time, times lambda(t) |
+
+Here `alpha` is the branching ratio (the kernel is `alpha beta exp(-beta t)`), which matches
+`ConstBaselineExpKernelHawkesProcess`: `model.branching_matrix()` returns `alpha`.
+
+**The `omi` protocol.** Each process is one sequence of `num_events` events (100,000 by default)
+starting at time 0. The split is contiguous: train `[0, 0.64 n)`, validation `[0.64 n, 0.8 n)`,
+test `[0.8 n, n)` (64,000 / 16,000 / 20,000 events). The test split is Omi's; the original
+work validated on the last 20% of its training windows, and the explicit 64/16 split is TorchPP's
+equivalent. The test events are scored given the full
+past, and times stay absolute because the non-stationary processes depend on them, so do not
+shift or offset the splits per sequence. `true_nll_per_event(split)` is the mean over a split of
+`-(log lambda(t_i) - integral over (t_{i-1}, t_i])` given the full past (for renewal processes,
+the negative log density of the gap). The reported score is the difference
+`MNLL_model - MNLL_true` on the test events.
+
+`score_contiguous_split(model, full_seq, start_index)` computes the model's side as
+`-(LL(events[:n]) - LL(events[:start])) / (n - start)`, each log-likelihood taken up to its last
+event with no tail beyond it. It needs the model to evaluate the likelihood of the whole sequence,
+which is practical for Poisson and Hawkes models at up to about 10^4 events (the exponential
+kernel builds pairwise matrices); neural models need windowing, which changes the conditioning set
+and is not a canonical protocol, so it is not provided.
+
+```python
+from torchpp.data.synthetic import simulate_omi, omi_sequences, score_contiguous_split
+
+seq = simulate_omi("hawkes1", num_events=5_000, seed=0)       # times, true log lambda, compensators
+data = omi_sequences("hawkes1", num_events=5_000, seed=0)     # MVEventData: train, val, test_with_prefix, ...
+start, _ = seq.split_bounds("test")
+mnll = score_contiguous_split(model, data["test_with_prefix"], start)
+score = mnll - seq.true_nll_per_event("test")
+```
+
+**Multivariate set (not canonical).** `simulate_mv_hawkes()` returns 200 sequences on `[0, 200]`
+of a 3-type Hawkes process with `mu = 0.1`, a branching matrix `G` of spectral radius 0.6
+(`G[target, source]`, kernel `G beta exp(-beta t)`, `beta = 1`) and the true parameters, using the
+exact cluster construction. The stationary rate vector is `(I - G)^{-1} mu`.
+`hawkes_recovery_metrics(G_hat, G)` returns `rel_frob`, `abs_spectral` (spectral radii) and the
+precision and recall of the edges `G_hat > 0.05` against `G > 0`.
+
 ## Time units
 
 Datasets emit raw event times in their native units, and there is no dataset-level scaling. The

@@ -29,6 +29,8 @@ __all__ = [
     "split_sequences",
     "save_sequences",
     "load_sequences",
+    "synthetic",
 ]
 
+from torchpp.data import synthetic  # noqa: E402
 from torchpp.data.event_table import EventTableDataset  # noqa: E402  (registers dataset_type "event_table")
