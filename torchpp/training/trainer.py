@@ -29,6 +29,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from torchpp.tpp.base_tpp import TemporalPointProcess
+from torchpp.utils.validation import is_validating, set_validation
 from omegaconf import MISSING
 
 from torchpp.training.arch import ArchConfig
@@ -227,8 +228,16 @@ def _train_loop(
     resume: bool = False,
     checkpoint_freq: int = 0,
     verbose: bool = True,
+    validate_every_step: bool = False,
+    check_train_stream: bool = False,
+    check_val_stream: bool = False,
 ) -> FitResult:
-    """Optimisation loop behind :func:`fit` (data already in dataloaders)."""
+    """Optimisation loop behind :func:`fit` (data already in dataloaders).
+
+    ``check_train_stream`` / ``check_val_stream``: the data could not be checked up front (a
+    dataloader or iterable dataset), so the value checks stay on during the first epoch of the
+    training data and the first validation pass.
+    """
     log = print if verbose else (lambda *args, **kwargs: None)
     device = config.device
     model = model.to(device=device)
@@ -291,11 +300,15 @@ def _train_loop(
     # The dataloader is not fast-forwarded on resume: it restarts from a fresh shuffle.
     data_iter = iter(events_batch)
 
+    # fit() checks the data once up front; per-step value checks run only when asked
+    # (they force host syncs).
+    validating = is_validating()
     while global_step < config.training.num_steps:
         optim.zero_grad()
         accumulated_ll = 0.0
         accumulated_events = 0
 
+        set_validation(validating and (validate_every_step or (check_train_stream and epoch == 0)))
         for _ in range(accumulate_gradients):
             try:
                 batch = next(data_iter)
@@ -323,7 +336,8 @@ def _train_loop(
         if config.training.grad_clip > 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), config.training.grad_clip)
 
-        grad_ok = all(p.grad is None or torch.isfinite(p.grad).all() for p in model.parameters())
+        grads = [torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None]
+        grad_ok = not grads or bool(torch.stack(grads).all())  # one host sync
         if not grad_ok:
             print(f"  WARNING: NaN/Inf gradient at step {global_step}, skipping optimizer step.")
             optim.zero_grad()
@@ -342,6 +356,9 @@ def _train_loop(
         if test_events is not None and (
             global_step % config.training.eval_freq == 0 or global_step == config.training.num_steps - 1
         ):
+            if check_val_stream:  # the first validation pass checks the streamed data
+                set_validation(validating)
+                check_val_stream = False
             current_val_ll, n_nonfinite_val = _aggregate_val_ll(model, test_events, device)
             if n_nonfinite_val > 0:
                 print(
@@ -447,6 +464,42 @@ def _check_required(config: FitConfig) -> None:
         raise ValueError(f"Unset required config fields: {unset}. Use default_fit_config() or set them.")
 
 
+def _is_map_style(data) -> bool:
+    """A list or an indexable dataset (iterating it twice is cheap and gives the same items)."""
+    from torch.utils.data import IterableDataset
+
+    if data is None or isinstance(data, (list, tuple)):
+        return True
+    if isinstance(data, (DataLoader, IterableDataset)):
+        return False
+    return hasattr(data, "__len__") and hasattr(data, "__getitem__")
+
+
+def _check_data(model: TemporalPointProcess, data, name: str) -> None:
+    """One pass over ``data`` with the value checks the training loop then skips.
+
+    Raises ``ValueError`` for event types outside ``[0, D)``, negative or non-finite times,
+    and an observation end before the last event.
+    """
+    if data is None:
+        return
+    D = model.D
+    for i, item in enumerate(data):
+        types, times, mask = item.event_types, item.time_points, None
+        if hasattr(item, "event_mask"):  # a padded batch: padding (type -1) is not checked
+            mask = item.event_mask
+            types, times = types[mask], times[mask]
+        if types.numel() and (int(types.min()) < 0 or int(types.max()) >= D):
+            raise ValueError(f"{name} item {i}: event types must lie in [0, {D}); got {int(types.min())}..{int(types.max())}.")
+        if times.numel() and not bool((torch.isfinite(times) & (times >= 0)).all()):
+            raise ValueError(f"{name} item {i}: event times must be finite and >= 0.")
+        T_obs = getattr(item, "T_obs", None)
+        if T_obs is not None and times.numel():
+            last = item.last_event_time
+            if not bool((torch.as_tensor(T_obs, dtype=last.dtype, device=last.device) >= last).all()):
+                raise ValueError(f"{name} item {i}: T_obs lies before the last event.")
+
+
 def _as_loaders(
     train, val, config: FitConfig, verbose: bool = False, has_origin: bool = False
 ) -> tuple[DataLoader, Optional[DataLoader]]:
@@ -481,6 +534,7 @@ def fit(
     resume: bool = False,
     checkpoint_freq: int = 0,
     verbose: bool = False,
+    validate_every_step: bool = False,
 ) -> FitResult:
     """Train ``model`` and return it with the best validation weights.
 
@@ -507,6 +561,12 @@ def fit(
         resume: Continue from ``checkpoint_path`` if it exists.
         checkpoint_freq: Steps between resumable checkpoints; 0 disables them.
         verbose: Print progress (a progress bar, validation results, epochs).
+        validate_every_step: Check model inputs on every training step instead of checking the
+            training and validation data once before training (the checks need host syncs; see
+            :func:`torchpp.validation`). Lists and map-style datasets are checked up front;
+            dataloaders and iterable datasets are not iterated twice, they are checked during
+            the first training epoch and the first validation pass. Nothing is checked when
+            validation is switched off.
 
     Returns:
         :class:`FitResult`.  ``config`` is not modified.
@@ -525,15 +585,30 @@ def fit(
     loader_train, loader_val = _as_loaders(
         train, val, config, verbose=verbose, has_origin=getattr(model, "has_origin", False)
     )
-    return _train_loop(
-        model,
-        loader_train,
+    validating = is_validating()
+    # Lists and map-style datasets are checked once up front; a dataloader or an iterable dataset
+    # is not iterated twice, it is checked while the first epoch streams through.
+    stream_train, stream_val = not _is_map_style(train), val is not None and not _is_map_style(val)
+    if validating and not validate_every_step:
+        if not stream_train:
+            _check_data(model, train, "train")
+        if not stream_val:
+            _check_data(model, val, "val")
+    try:
+        return _train_loop(
+            model,
+            loader_train,
         config,
-        test_events=loader_val,
-        wandb_run=wandb_run,
-        profiler=profiler,
-        checkpoint_path=Path(checkpoint_path) if checkpoint_path is not None else None,
-        resume=resume,
-        checkpoint_freq=checkpoint_freq,
-        verbose=verbose,
-    )
+            test_events=loader_val,
+            wandb_run=wandb_run,
+            profiler=profiler,
+            checkpoint_path=Path(checkpoint_path) if checkpoint_path is not None else None,
+            resume=resume,
+            checkpoint_freq=checkpoint_freq,
+            verbose=verbose,
+            validate_every_step=validate_every_step,
+            check_train_stream=validating and stream_train,
+            check_val_stream=validating and stream_val,
+        )
+    finally:
+        set_validation(validating)

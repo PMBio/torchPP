@@ -1,10 +1,10 @@
-# ContTimeLSTMCell is adapted from EasyTPP (https://github.com/ant-research/EasyTemporalPointProcess), Copyright 2022
-# The EasyTPP Authors, Apache License 2.0; modified for TorchPP. See THIRD_PARTY_NOTICES.md.
+# ContTimeLSTMCell and GRUEncoder are adapted from EasyTPP (https://github.com/ant-research/EasyTemporalPointProcess),
+# Copyright 2022 The EasyTPP Authors, Apache License 2.0; modified for TorchPP. See THIRD_PARTY_NOTICES.md.
 """Abstract base class for sequence encoders used by neural TPPs.
 
 Any encoder that maps a :class:`~torchpp.utils.event_data.BatchedMVEventData`
 history to a dense context embedding can be plugged into
-:class:`~torchpp.tpp.neural.NeuralParametrizedTPP` by subclassing
+:class:`~torchpp.tpp.neural.NeuralTPP` by subclassing
 :class:`SequenceEncoder`.
 
 Contract
@@ -50,6 +50,10 @@ class SequenceEncoder(nn.Module, ABC):
 
     _tpp_recorded = True  # constructor arguments are recorded for checkpoints
     prepends_origin: bool = False
+    # True if the output at position k depends only on the events at positions <= k and on
+    # events with the same time as event k. Evaluation then encodes each sequence once for all
+    # its next-event histories.
+    causal: bool = False
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -105,6 +109,8 @@ class GRUEncoder(SequenceEncoder):
     hidden state after step ``l`` is the causal context for predicting the
     distribution of the next inter-event time.
     """
+
+    causal = True
 
     def __init__(
         self,
@@ -197,6 +203,8 @@ class ContTimeLSTMEncoder(SequenceEncoder):
     dimensionality is therefore ``n_embd = 4 * hidden_dim``; the NHP model decays
     this state to a query time and applies its own intensity head.
     """
+
+    causal = True
 
     def __init__(
         self, num_event_types: int, hidden_dim: int = 32, bias: bool = True, has_origin: bool = False

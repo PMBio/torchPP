@@ -44,6 +44,7 @@ from torchpp.tpp.neural import (
     NeuralPoissonProcess,
     NeuralSplineProcess,
     NHPProcess,
+    RMTPPProcess,
     SAHPProcess,
     THPProcess,
 )
@@ -139,6 +140,14 @@ def _nhp(arch, c):
     return NHPProcess(encoder, **c.kw)
 
 
+def _rmtpp(arch, c):
+    enc = arch.encoder
+    encoder = GRUEncoder(
+        num_event_types=c.D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout, has_origin=c.has_origin
+    )
+    return RMTPPProcess(encoder, w_init=arch.head.w_init, **c.kw)
+
+
 def _attnhp(arch, c):
     enc = arch.encoder
     encoder = AttNHPEncoder(
@@ -164,7 +173,7 @@ def _kernel_kw(arch, c) -> dict:
 
 def _spline_spline(cls, inhibitive: bool):
     def build(arch, c):
-        extra = dict(clamping_fn=arch.clamping_fn) if inhibitive else {}
+        extra = dict(link=arch.link) if inhibitive else {}
         return cls(D=c.D, **_baseline_kw(arch, c), **_kernel_kw(arch, c), dataset_stats=c.stats, **extra, **c.kw)
 
     return build
@@ -264,23 +273,23 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         InhibitiveConstBaselineExpKernelHawkesProcess, "Inhibitive Hawkes process, constant baseline + exponential kernel",
         A.InhibitiveArchConfig,
         lambda arch, c: InhibitiveConstBaselineExpKernelHawkesProcess(
-            D=c.D, clamping_fn=arch.clamping_fn, dataset_stats=c.stats, **c.kw
+            D=c.D, link=arch.link, dataset_stats=c.stats, **c.kw
         ),
-        lambda arch: f"inhibitive_{arch.clamping_fn}_const_exp_hawkes",
+        lambda arch: f"inhibitive_{arch.link}_const_exp_hawkes",
     ),
     "inhibitive_spline_exp_hawkes": _spec(
         InhibitiveSplineBaselineExpKernelHawkesProcess, "Inhibitive Hawkes process, spline baseline + exponential kernel",
         A.InhibitiveSplineBaselineArchConfig,
         lambda arch, c: InhibitiveSplineBaselineExpKernelHawkesProcess(
-            D=c.D, **_baseline_kw(arch, c), clamping_fn=arch.clamping_fn, dataset_stats=c.stats, **c.kw
+            D=c.D, **_baseline_kw(arch, c), link=arch.link, dataset_stats=c.stats, **c.kw
         ),
-        lambda arch: f"inhibitive_{arch.clamping_fn}_spline_K{_K(arch)}_exp_hawkes",
+        lambda arch: f"inhibitive_{arch.link}_spline_K{_K(arch)}_exp_hawkes",
     ),
     "inhibitive_spline_spline_hawkes": _spec(
         InhibitiveSplineBaselineSplineKernelHawkesProcess, "Inhibitive Hawkes process, spline baseline + spline kernel",
         A.InhibitiveSplineSplineArchConfig,
         _spline_spline(InhibitiveSplineBaselineSplineKernelHawkesProcess, inhibitive=True),
-        lambda arch: f"inhibitive_{arch.clamping_fn}_spline_K{_K(arch)}_spline_kK{_kK(arch)}_hawkes",
+        lambda arch: f"inhibitive_{arch.link}_spline_K{_K(arch)}_spline_kK{_kK(arch)}_hawkes",
     ),
     "inhibitive_spline_mlp_hawkes": _spec(
         InhibitiveSplineBaselineMLPKernelHawkesProcess,
@@ -289,7 +298,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         lambda arch, c: InhibitiveSplineBaselineMLPKernelHawkesProcess(
             D=c.D,
             **_baseline_kw(arch, c),
-            clamping_fn=arch.clamping_fn,
+            link=arch.link,
             dataset_stats=c.stats,
             kernel_emb_dim=arch.kernel.emb_dim,
             kernel_time_emb_dim=arch.kernel.time_emb_dim,
@@ -297,7 +306,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
             kernel_n_layers=arch.kernel.n_layers,
             **c.kw,
         ),
-        lambda arch: f"inhibitive_{arch.clamping_fn}_spline_K{_K(arch)}_mlp_hawkes",
+        lambda arch: f"inhibitive_{arch.link}_spline_K{_K(arch)}_mlp_hawkes",
         experimental=True,
     ),
     "inhibitive_spline_mlpspline_hawkes": _spec(
@@ -308,14 +317,14 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
             D=c.D,
             **_baseline_kw(arch, c),
             **_kernel_kw(arch, c),
-            clamping_fn=arch.clamping_fn,
+            link=arch.link,
             dataset_stats=c.stats,
             kernel_emb_dim=arch.kernel.emb_dim,
             kernel_n_hidden=arch.kernel.n_hidden,
             kernel_n_layers=arch.kernel.n_layers,
             **c.kw,
         ),
-        lambda arch: f"inhibitive_{arch.clamping_fn}_spline_K{_K(arch)}_mlpspline_kK{_kK(arch)}_hawkes",
+        lambda arch: f"inhibitive_{arch.link}_spline_K{_K(arch)}_mlpspline_kK{_kK(arch)}_hawkes",
         experimental=True,
     ),
     # --- Neural TPPs: shared transformer encoder + intensity head ---
@@ -364,6 +373,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "nhp": _spec(
         NHPProcess, "Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017)", A.NHPArchConfig,
         _nhp, lambda arch: "nhp",
+    ),
+    "rmtpp": _spec(
+        RMTPPProcess, "Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016)", A.RMTPPArchConfig,
+        _rmtpp, lambda arch: f"rmtpp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
     ),
     "attnhp": _spec(
         AttNHPProcess, "Attentive Neural Hawkes Process (Yang et al., 2022)", A.AttNHPArchConfig,

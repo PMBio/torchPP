@@ -71,7 +71,7 @@ def test_direct_model_round_trips_with_non_parameter_settings(tmp_path):
         kernel_num_knots=3,
         baseline_delta_t=0.5,
         kernel_delta_t=0.3,
-        clamping_fn="relu",
+        link="relu",
         ci_config=CIConfig("numerical", "interval", "trapezoidal", 37),
         sampling_config=SamplingConfig(mode="thinning"),
     )
@@ -79,7 +79,7 @@ def test_direct_model_round_trips_with_non_parameter_settings(tmp_path):
     assert type(loaded) is type(model)
     assert loaded.ci_config == model.ci_config
     assert loaded.sampling_config == model.sampling_config
-    assert loaded._init_args["clamping_fn"] == "relu"
+    assert loaded._init_args["link"] == "relu"
     with torch.no_grad():
         assert torch.equal(loaded.likelihood(_batch()), model.likelihood(_batch()))
 

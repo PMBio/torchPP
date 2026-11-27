@@ -41,14 +41,14 @@ from torchpp.tpp.neural import (
     IntensityFreeProcess,
     NeuralLogLinearProcess,
     NeuralMLPProcess,
-    NeuralParametrizedTPP,
     NeuralPiecewiseConstantProcess,
     NeuralPoissonProcess,
     NeuralSplineProcess,
+    NeuralTPP,
     NHPProcess,
+    RMTPPProcess,
     SAHPProcess,
     THPProcess,
-    TransformerParametrizedTPP,
 )
 
 __all__ = [
@@ -63,8 +63,7 @@ __all__ = [
     "BaselineTPP",
     "HawkesProcess",
     "InhibitiveHawkesProcess",
-    "NeuralParametrizedTPP",
-    "TransformerParametrizedTPP",
+    "NeuralTPP",
     # Poisson processes
     "PoissonProcess",
     "LogLinearPoissonProcess",
@@ -94,5 +93,6 @@ __all__ = [
     "SAHPProcess",
     "IntensityFreeProcess",
     "NHPProcess",
+    "RMTPPProcess",
     "AttNHPProcess",
 ]

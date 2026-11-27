@@ -18,6 +18,7 @@ A field the selected model does not have raises a ``ValueError`` that lists the 
 from __future__ import annotations
 
 import dataclasses
+import warnings
 import difflib
 import typing
 from dataclasses import dataclass, field
@@ -95,6 +96,24 @@ class CTLSTMEncoderConfig:
     """Continuous-time LSTM encoder of NHP."""
 
     hidden_dim: int = 64
+
+
+@dataclass
+class GRUEncoderConfig:
+    """GRU history encoder."""
+
+    n_embd: int = 32
+    """Hidden size of the GRU and of the type embedding."""
+    n_layers: int = 1
+    dropout: float = 0.0
+
+
+@dataclass
+class RMTPPHeadConfig:
+    """RMTPP head."""
+
+    w_init: float = 0.1
+    """Initial value of the shared time slope ``w``."""
 
 
 @dataclass
@@ -185,7 +204,7 @@ class SplineBaselineSplineKernelArchConfig(IntensityArchConfig):
 
 @dataclass
 class InhibitiveArchConfig(IntensityArchConfig):
-    clamping_fn: str = "softplus"
+    link: str = "softplus"
     """Positivity map applied to baseline + kernel sum: ``softplus``, ``relu`` or ``exp``."""
 
 
@@ -243,6 +262,12 @@ class IntensityFreeArchConfig(ArchConfig):
 @dataclass
 class NHPArchConfig(IntensityArchConfig):
     encoder: CTLSTMEncoderConfig = field(default_factory=CTLSTMEncoderConfig)
+
+
+@dataclass
+class RMTPPArchConfig(IntensityArchConfig):
+    encoder: GRUEncoderConfig = field(default_factory=GRUEncoderConfig)
+    head: RMTPPHeadConfig = field(default_factory=RMTPPHeadConfig)
 
 
 @dataclass
@@ -315,7 +340,11 @@ def build_arch(model_type: str, values: Union[None, dict, ArchConfig] = None, pr
         if type(values) is cls:
             return values
         values = dataclasses.asdict(values)
-    return _section_build(cls, dict(values), prefix, model_type)
+    values = dict(values)
+    if "clamping_fn" in values and "link" in {f.name for f in dataclasses.fields(cls)}:
+        warnings.warn(f"`{prefix}clamping_fn` is deprecated; use `{prefix}link`.", DeprecationWarning, stacklevel=2)
+        values.setdefault("link", values.pop("clamping_fn"))
+    return _section_build(cls, values, prefix, model_type)
 
 
 def merge_arch(model_type: str, arch: ArchConfig, overrides: dict) -> ArchConfig:

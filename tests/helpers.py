@@ -42,6 +42,7 @@ from torchpp.tpp.neural import (
     SAHPProcess,
     IntensityFreeProcess,
     NHPProcess,
+    RMTPPProcess,
     AttNHPProcess,
     NeuralMLPProcess,
 )
@@ -171,6 +172,7 @@ DEFECTIVE_CDF_MODEL_TYPES = {
 # far before T=1e6 — finiteness at extreme T is mathematically unsatisfiable.
 DIVERGENT_INTENSITY_MODEL_TYPES = {
     "neural_log_linear",
+    "rmtpp",
 }
 
 # Heads whose parameters ARE the rate (no exp remapping of column 0): the zeros
@@ -300,6 +302,9 @@ _BUILDERS = {
         GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), num_mix_components=4, terminating=t, seed=s
     ),
     "nhp": lambda d, s, t: NHPProcess(ContTimeLSTMEncoder(num_event_types=d, hidden_dim=16), terminating=t, seed=s),
+    "rmtpp": lambda d, s, t: RMTPPProcess(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), terminating=t, seed=s
+    ),
     "attnhp": lambda d, s, t: AttNHPProcess(
         AttNHPEncoder(num_event_types=d, d_model=16, d_time=8, n_layers=1, n_head=2), terminating=t, seed=s
     ),

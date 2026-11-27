@@ -56,6 +56,7 @@ that declare their keys all raise a :class:`ConfigError`.
 from __future__ import annotations
 
 import dataclasses
+import warnings
 import random
 import os
 import sys
@@ -213,6 +214,21 @@ def _resolve_config_path(raw: str, configs_dir: Path) -> Path:
     close = difflib.get_close_matches(raw, known, n=1)
     hint = f" Did you mean '{close[0]}'?" if close else " See --help for the presets."
     raise FileNotFoundError(f"Preset '{raw}' not found under {configs_dir}.{hint}")
+
+
+#: Renamed config keys: (section, old name, new name).
+_DEPRECATED_KEYS = (("arch", "clamping_fn", "link"),)
+
+
+def _rename_deprecated_keys(layer: DictConfig) -> None:
+    """Rename deprecated keys in one config layer (before layers are merged, so precedence holds)."""
+    for section, old, new in _DEPRECATED_KEYS:
+        sub = layer.get(section) if isinstance(layer, DictConfig) else None
+        if isinstance(sub, DictConfig) and old in sub:
+            warnings.warn(f"`{section}.{old}` is deprecated; use `{section}.{new}`.", DeprecationWarning, stacklevel=3)
+            value = sub.pop(old)
+            if new not in sub:
+                sub[new] = value
 
 
 def _load_yaml_with_defaults(yaml_path: Path, configs_dir: Path) -> DictConfig:
@@ -377,6 +393,8 @@ def load_config(
         _load_yaml_with_defaults(_resolve_config_path(p, configs_root), configs_root) for p in config_paths
     ]
     cli_cfg: Optional[DictConfig] = OmegaConf.from_dotlist(overrides) if overrides else None  # type: ignore[assignment]
+    for layer in file_cfgs + ([cli_cfg] if cli_cfg is not None else []):
+        _rename_deprecated_keys(layer)
 
     # A model preset names its family's training defaults (``training_preset: neural``).
     # They are merged before every -c file, so an explicit -c training/... or

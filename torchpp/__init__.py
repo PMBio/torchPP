@@ -41,6 +41,7 @@ from torchpp.training import (
 from torchpp.data.base_dataset import TPPDataset
 from torchpp.data.benchmark_data import BenchmarkDataset
 from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.utils.validation import is_validating, set_validation, validation
 
 __all__ = [
     "__version__",
@@ -69,4 +70,7 @@ __all__ = [
     "VALID_MODEL_TYPES",
     "TPPDataset",
     "BenchmarkDataset",
+    "set_validation",
+    "validation",
+    "is_validating",
 ]

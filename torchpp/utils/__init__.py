@@ -18,8 +18,13 @@ from torchpp.utils.batching import (
     print_length_analysis,
 )
 from torchpp.utils.evaluation import evaluate_tpp, format_metrics
+from torchpp.utils.validation import is_validating, set_validation, validation
 
 __all__ = [
+    # Input validation switch
+    "is_validating",
+    "set_validation",
+    "validation",
     # Event data
     "MVEventData",
     "TokenRoles",

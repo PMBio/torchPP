@@ -14,7 +14,9 @@ from tqdm import tqdm
 from ..tpp.base_tpp import TemporalPointProcess, IntensityBasedTPP, DensityBasedTPP
 from .event_data import MVEventData, BatchedMVEventData, TokenRoles, scored_event_mask
 from ..data.base_dataset import TPPDataset
+from .cache_scope import cache_scope, cached, scoped
 from .math import IntensityGrid
+from .single_pass import evaluate_single_pass, single_pass_is_faster, supports_single_pass
 
 
 # Numerical-stability constants (guards, not tuning knobs).  The integration-grid
@@ -24,6 +26,7 @@ _EVAL_SNAP_ATOL = 1e-8  # snap a query time within this of t_last onto t_last
 _COND_TYPE_INTENSITY_FLOOR = 1e-12  # floor on the conditional-type-distribution divisor
 
 
+@scoped
 def evaluate_at_time(
     model: IntensityBasedTPP,
     T: torch.Tensor,
@@ -42,10 +45,7 @@ def evaluate_at_time(
     mean and median next-event time and marginal type distribution
     :math:`p(m | H)` (integrated over future time).
 
-    Neural models that implement ``prepare_batch`` / ``clear_batch`` for
-    lazy parameter caching are handled transparently via duck-typing:
-    the cache is populated before each computation phase and cleared
-    afterwards.
+    The whole call runs in one cache scope, so a neural encoder runs once per batch.
 
     Args:
         model: The TPP model to query.
@@ -100,19 +100,10 @@ def evaluate_at_time(
     context = (~model.predictable_mask).nonzero(as_tuple=True)[0].tolist()
     ignore = sorted(set(ignored_types or []) | set(context))
 
-    # --- Point evaluation (intensity + CI) ---
-    # Neural models cache transformer outputs per batch; handle via duck-typing.
-    prepare = getattr(model, "prepare_batch", None)
-    clear = getattr(model, "clear_batch", None)
-    if prepare is not None:
-        prepare(ts)
-    try:
-        intensity = model.intensity(T, ts)  # (B, D)
-        # Window CI over [origin, T] with the model's deterministic predictive scheme.
-        ci = model.cumulative_intensity(T, ts, T_low=origin, ci_config=model._predictive_ci_config())  # (B, D)
-    finally:
-        if clear is not None:
-            clear()
+    # --- Point evaluation (intensity + CI); one encoder pass per batch (cache scope) ---
+    intensity = model.intensity(T, ts)  # (B, D)
+    # Window CI over [origin, T] with the model's deterministic predictive scheme.
+    ci = model.cumulative_intensity(T, ts, T_low=origin, ci_config=model._predictive_ci_config())  # (B, D)
 
     # --- Apply the (context ∪ ignore) mask ---
     # Setting λ_k = 0 and Λ_k = 0 is equivalent to removing those types
@@ -144,8 +135,6 @@ def evaluate_at_time(
         return result
 
     # --- Grid-based marginal quantities ---
-    # model._build_integration_grid handles its own prepare_batch via the
-    # neural override, so no extra wrapping is needed here.
     # The integration grid runs in the model's internal SCALED units:
     # ``_build_integration_grid`` uses the scaled cores, so it must be fed the scaled
     # history and grows a scale-covariant grid.  Grid-derived TIMES are converted back
@@ -176,6 +165,7 @@ def _build_prediction_items(
     ignore_indices: Optional[List[int]] = None,
     has_origin: bool = False,
     predictable_mask: Optional[torch.Tensor] = None,
+    strict_history: bool = False,
 ) -> List[dict]:
     """Flatten sequences into next-event prediction items, one per scored event.
 
@@ -186,14 +176,18 @@ def _build_prediction_items(
     event and events tied with it are history only. Context types stay in the history
     but are never targets.
 
+    With ``strict_history=True`` (density-based models) the history of a target tied with
+    earlier events holds only the events strictly before its time, the convention their
+    likelihood uses for ties; otherwise it holds every event before the target's position.
+
     Each item holds ``history`` (the events before the target), ``target_time``,
-    ``target_type``, ``valid`` (False for a type in ``ignore_indices``) and
-    ``history_length``. Items are sorted by descending history length so batches pad
-    little.
+    ``target_type``, ``valid`` (False for a type in ``ignore_indices``), ``history_length``,
+    ``seq_index`` and ``shareable`` (whether the history's encoding can be read from the full
+    sequence's). Items are sorted by descending history length so batches pad little.
     """
     _ignore = set(ignore_indices) if ignore_indices else set()
     items = []
-    for ts_all in sequences:
+    for seq_index, ts_all in enumerate(sequences):
         if len(ts_all) == 0:
             continue
         predictable = predictable_mask
@@ -203,18 +197,26 @@ def _build_prediction_items(
         scored = scored_event_mask(ts_all.to_batch(), predictable.to(device), has_origin)[0]
         for idx in torch.nonzero(scored, as_tuple=False).flatten().tolist():
             target_type = ts_all.event_types[idx]
+            n_hist = idx
+            if strict_history:
+                n_hist = int((ts_all.time_points[:idx] < ts_all.time_points[idx]).sum())
             items.append(
                 {
                     "history": MVEventData(
-                        ts_all.time_points[:idx],
-                        ts_all.event_types[:idx],
+                        ts_all.time_points[:n_hist],
+                        ts_all.event_types[:n_hist],
                         covariates=getattr(ts_all, "covariates", None),
                     ),
                     "target_time": ts_all.time_points[idx],
                     "target_type": target_type,
                     # int(): a 0-d tensor never compares equal to the ints in the set.
                     "valid": bool(int(target_type) not in _ignore),
-                    "history_length": idx,
+                    "history_length": n_hist,
+                    "seq_index": seq_index,
+                    # The full-sequence encoding of the history equals the history's own one
+                    # unless the last history event is tied with the target (an inclusive time
+                    # mask then lets it see the target).
+                    "shareable": n_hist == 0 or bool(ts_all.time_points[n_hist - 1] < ts_all.time_points[idx]),
                 }
             )
 
@@ -252,6 +254,7 @@ def evaluate_tpp(
     integrate_marginal_via_grid: bool = True,
     grid_points_per_unit_time: Optional[float] = None,
     verbose: bool = False,
+    method: str = "auto",
 ) -> Dict[str, Any]:
     """
     Evaluate a temporal point process model on sequences.
@@ -292,6 +295,14 @@ def evaluate_tpp(
             Larger = faster but more memory. None = auto-select based on
             median history length and num_event_types.
         verbose: Show a progress bar.
+        method: ``"per_prefix"`` re-runs the model on each target's history. ``"single_pass"``
+            computes from one pass over each full sequence instead: without grid metrics every
+            next-event quantity is read from that pass (intensity-based models); with grid
+            metrics a :class:`~torchpp.tpp.neural.NeuralTPP` with a causal encoder encodes each
+            sequence once and builds every target's grid from it. All give the same metrics.
+            ``"auto"`` (default) uses single pass wherever it is faster: without grid metrics
+            for neural and per-interval models and Poisson baselines, with grid metrics for
+            ``NeuralTPP`` models; otherwise per prefix.
 
     Targets:
         The next-event metrics use one prediction per scored event (the events the
@@ -333,6 +344,17 @@ def evaluate_tpp(
             f"roles {roles} disagree with the model's {model_roles}: only ignored_types may differ."
         )
     ignore_indices = list(roles.ignored_types)
+    if method not in ("auto", "single_pass", "per_prefix"):
+        raise ValueError(f"method must be 'auto', 'single_pass' or 'per_prefix', got {method!r}.")
+    share_encoder = compute_marginals and method in ("auto", "single_pass") and _can_share_encoder(model)
+    single_pass = not compute_marginals and (
+        method == "single_pass" or (method == "auto" and single_pass_is_faster(model))
+    )
+    if method == "single_pass" and not (single_pass and supports_single_pass(model)) and not share_encoder:
+        raise ValueError(
+            "method='single_pass' needs an intensity-based model; with compute_marginals=True a "
+            "NeuralTPP with a causal encoder."
+        )
 
     # Evaluate in eval mode on ``device``; the caller's mode and device are restored afterwards.
     was_training = model.training
@@ -354,11 +376,20 @@ def evaluate_tpp(
             integrate_marginal_via_grid,
             grid_points_per_unit_time,
             verbose,
+            single_pass,
+            share_encoder,
         )
     finally:
         model.train(was_training)
         if original_device is not None:
             model.to(original_device)
+
+
+def _can_share_encoder(model) -> bool:
+    """Whether evaluation can encode each sequence once for all its next-event histories."""
+    from ..tpp.neural import NeuralTPP
+
+    return isinstance(model, NeuralTPP) and bool(getattr(model.encoder, "causal", False))
 
 
 def _evaluate_items(
@@ -372,6 +403,8 @@ def _evaluate_items(
     integrate_marginal_via_grid,
     grid_points_per_unit_time,
     verbose=False,
+    single_pass=False,
+    share_encoder=False,
 ) -> Dict[str, Any]:
     """Body of :func:`evaluate_tpp` (model already in eval mode on ``DEVICE``)."""
 
@@ -393,8 +426,15 @@ def _evaluate_items(
         "num_sequences": len(sequences),
     }
 
+    if single_pass:
+        return {**sequence_metrics, **_single_pass_metrics(model, sequences, DEVICE, ignore_indices)}
+
     all_items = _build_prediction_items(
-        sequences, ignore_indices, has_origin=model.has_origin, predictable_mask=model.predictable_mask
+        sequences,
+        ignore_indices,
+        has_origin=model.has_origin,
+        predictable_mask=model.predictable_mask,
+        strict_history=isinstance(model, DensityBasedTPP),
     )
     if len(all_items) == 0:
         return {**sequence_metrics, "num_predictions": 0}
@@ -459,16 +499,33 @@ def _evaluate_items(
     time_mean_sq_errors = []
     time_median_sq_errors = []
 
-    num_batches = (len(items_to_eval) + eval_batch_size - 1) // eval_batch_size
+    if share_encoder:
+        # Sequences are encoded once per chunk (bounded memory); inside a chunk the targets are
+        # sorted by history length as below, so the batches pad as little as per prefix.
+        # Targets tied with the last history event keep their own history encoding.
+        chunks = _encoding_chunks(model, sequences, [it for it in items_to_eval if it["shareable"]], DEVICE)
+        batches = []
+        for chunk_id, (_, chunk_items) in enumerate(chunks):
+            chunk_items.sort(key=lambda it: -it["history_length"])
+            batches += [(chunk_items[i : i + eval_batch_size], chunk_id) for i in range(0, len(chunk_items), eval_batch_size)]
+        own = [it for it in items_to_eval if not it["shareable"]]
+        batches += [(own[i : i + eval_batch_size], None) for i in range(0, len(own), eval_batch_size)]
+        encodings: Dict[int, torch.Tensor] = {}
+        encoded_chunk = None
+    else:
+        batches = [(items_to_eval[i : i + eval_batch_size], None) for i in range(0, len(items_to_eval), eval_batch_size)]
+    num_batches = len(batches)
 
 
     # Deterministic CI for evaluation (intensity family): the model's own scheme with a
     # trapezoid rule in place of a Monte-Carlo training rule, as in the predictive methods.
     eval_ci_config = None if is_density else model._predictive_ci_config()
 
-    for batch_start in tqdm(range(0, len(items_to_eval), eval_batch_size), total=num_batches, desc="Evaluating", disable=not verbose):
-        batch_items = items_to_eval[batch_start : batch_start + eval_batch_size]
+    for batch_items, chunk_id in tqdm(batches, total=num_batches, desc="Evaluating", disable=not verbose):
         B = len(batch_items)
+        if chunk_id is not None and chunk_id != encoded_chunk:
+            encodings = _encode_sequences(model, sequences, chunks[chunk_id][0], DEVICE)
+            encoded_chunk = chunk_id
 
         histories = [item["history"] for item in batch_items]
         batch = BatchedMVEventData(mv_events=histories)
@@ -481,19 +538,12 @@ def _evaluate_items(
         if is_density:
             # --- Density family: everything via the contract (no intensity / CI) ---
             with torch.no_grad():
-                prepare = getattr(model, "prepare_batch", None)
-                if prepare is not None:
-                    prepare(batch)  # cache the encoder pass for the whole batch's queries
-                try:
+                with cache_scope():  # one encoder pass for the whole batch's queries
                     log_joint = model.density_joint(target_time, batch, log=True)  # (B, D)
                     log_pm = model.prob_mark(batch, log=True)  # (B, D) = p(m | t) too (mark ⟂ time)
                     if compute_marginals:
                         mean_time_pred = model.time_mean(batch)  # (B,)
                         median_time_pred = model.time_quantile(0.5, batch)  # (B,)
-                finally:
-                    clear = getattr(model, "clear_batch", None)
-                    if clear is not None:
-                        clear()
 
                 if density_ignore:
                     # Restrict to retained types (ignored + context): mask their mark columns and renormalise.
@@ -512,7 +562,9 @@ def _evaluate_items(
                 type_distribution_at_t = log_pm.exp()  # (B, D)
                 marginal_type_probs = type_distribution_at_t
         else:
-            with torch.no_grad(), model.use_ci(eval_ci_config):
+            with torch.no_grad(), model.use_ci(eval_ci_config), cache_scope():
+                if chunk_id is not None:
+                    _seed_history_params(model, batch, batch_items, encodings)
                 # Single call returns point-wise quantities and grid-based marginals.
                 eval_result = evaluate_at_time(
                     model,
@@ -653,6 +705,100 @@ def _evaluate_items(
         metrics["time_rmse_median"] = float(torch.sqrt(torch.mean(torch.cat(time_median_sq_errors))))
 
     return metrics
+
+
+_ENCODING_BUDGET_BYTES = 256 * 2**20  # full-sequence parameters kept per chunk
+_ENCODE_BATCH_EVENTS = 10_000
+
+
+@torch.no_grad()
+def _encode_sequences(model, sequences, seq_indices, device) -> Dict[int, torch.Tensor]:
+    """``(L + 1, ...)`` history parameters of each listed sequence, from batched full encodings."""
+    out: Dict[int, torch.Tensor] = {}
+    order = sorted(seq_indices, key=lambda j: -len(sequences[j]))
+    start = 0
+    while start < len(order):
+        size = max(1, _ENCODE_BATCH_EVENTS // max(len(sequences[order[start]]), 1))
+        part = order[start : start + size]
+        start += size
+        full_batch = BatchedMVEventData(mv_events=[sequences[j] for j in part]).to(device)
+        params = model._full_params(model._scaled_ts(full_batch))  # (S, L + 1, ...)
+        for k, j in enumerate(part):
+            out[j] = params[k, : len(sequences[j]) + 1].clone()
+    return out
+
+
+def _encoding_chunks(model, sequences, items, device) -> List[tuple]:
+    """Split the shared targets into chunks of sequences whose encodings fit the memory budget."""
+    by_seq: Dict[int, List[dict]] = {}
+    for it in items:
+        by_seq.setdefault(it["seq_index"], []).append(it)
+    if not by_seq:
+        return []
+    probe = next(iter(by_seq))
+    per_position = _encode_sequences(model, sequences, [probe], device)[probe]
+    bytes_per_event = per_position[0].numel() * per_position.element_size()
+    budget_events = max(1, _ENCODING_BUDGET_BYTES // max(bytes_per_event, 1))
+    chunks, current, current_items, events = [], [], [], 0
+    for j in sorted(by_seq, key=lambda j: -len(sequences[j])):
+        n = len(sequences[j]) + 1
+        if current and events + n > budget_events:
+            chunks.append((current, current_items))
+            current, current_items, events = [], [], 0
+        current.append(j)
+        current_items.extend(by_seq[j])
+        events += n
+    chunks.append((current, current_items))
+    return chunks
+
+
+def _seed_history_params(model, batch, batch_items, encodings) -> None:
+    """Fill the cache with the history parameters of ``batch``, read from full-sequence encodings.
+
+    The first ``n + 1`` columns of a sequence's ``(L + 1, ...)`` parameters are those of its
+    first ``n`` events, which is the history of a target at position ``n``.
+    """
+    L = batch.time_points.shape[1]
+    first = encodings[batch_items[0]["seq_index"]]
+    seeded = first.new_zeros((len(batch_items), L + 1, *first.shape[1:]))
+    for r, it in enumerate(batch_items):
+        n = it["history_length"]
+        seeded[r, : n + 1] = encodings[it["seq_index"]][: n + 1]
+    cached(model, "full_params", model._scaled_ts(batch), lambda: seeded)
+
+
+def _single_pass_metrics(model, sequences, DEVICE, ignore_indices) -> Dict[str, Any]:
+    """Next-event metrics of :func:`evaluate_tpp` from one pass per sequence."""
+    predictable = model.predictable_mask
+    n_all = n_valid = 0
+    ignored = set(ignore_indices or [])
+    for seq in sequences:
+        if len(seq) == 0:
+            continue
+        sc = scored_event_mask(seq.to_batch(), predictable.to(seq.event_types.device), model.has_origin)[0]
+        types = seq.event_types[sc].tolist()
+        n_all += len(types)
+        n_valid += sum(1 for k in types if k not in ignored)
+    if n_all > n_valid:
+        warnings.warn(
+            f"evaluate_tpp dropped {n_all - n_valid}/{n_all} prediction items whose target type is in "
+            f"roles.ignored_types (see the per-prefix path for details).",
+            stacklevel=3,
+        )
+    if n_valid == 0:
+        return {"num_predictions": 0}
+    context = (~model.predictable_mask).nonzero(as_tuple=True)[0].tolist()
+    ignore = sorted(ignored | set(context))
+    out, num_floored = evaluate_single_pass(model, sequences, DEVICE, ignore, list(ignore_indices or []))
+    return {
+        "marginal_time_ll": float(torch.mean(torch.cat(out["time"]))),
+        "cond_type_ll": float(torch.mean(torch.cat(out["cond"]))),
+        "joint_ll": float(torch.mean(torch.cat(out["joint"]))),
+        "cond_top1_accuracy": float(torch.cat(out["top1"]).float().mean()),
+        "cond_top5_accuracy": float(torch.cat(out["top5"]).float().mean()),
+        "num_predictions": n_valid,
+        "num_floored_intensity": num_floored,
+    }
 
 
 def format_metrics(metrics: Dict[str, Union[float, torch.Tensor]], prefix: str = "") -> str:

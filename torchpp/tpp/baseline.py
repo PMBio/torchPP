@@ -12,10 +12,11 @@ from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple
 import torch
 
+from ..utils.cache_scope import drop_since, step_mark
 from ..utils.event_data import MVEventData, BatchedMVEventData, DatasetStats, TokenRoles, extend_T_obs
 from ..utils.math import LinearSpline, PiecewiseConstant
 from . import _inspection
-from .base_tpp import CIConfig, IntensityBasedTPP, Sample, SamplingConfig
+from .base_tpp import CIConfig, IntensityBasedTPP, SamplingConfig
 from ..modules.intensity import (
     BaselineIntensityModule,
     ConstantBaselineModule,
@@ -48,6 +49,8 @@ class BaselineTPP(IntensityBasedTPP, ABC):
     Any of these can be overridden in a subclass when the process requires
     additional logic (e.g. the terminating spline/piecewise fallback).
     """
+
+    _defines_contract = ("baseline_values",)
 
     baseline: BaselineIntensityModule
 
@@ -266,44 +269,20 @@ class PoissonProcess(BaselineTPP):
 
         return t_star
 
-    @torch.no_grad()
-    def sample(
+    def _sample_inversion(
         self,
-        ts: Optional[MVEventData] = None,
-        num_steps: int = 1,
-        rng: Optional[torch.Generator | int] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ) -> Sample:
-        """Closed-form sampling for homogeneous Poisson processes; returns a :class:`Sample`.
+        ts: MVEventData,
+        num_steps: int,
+        rng: Optional[torch.Generator | int],
+        cfg: SamplingConfig,
+    ):
+        """Closed-form inversion sampler: exponential inter-arrival times (scaled units).
 
-        The inter-arrival times follow an exponential distribution, so exact
-        inversion sampling is used instead of the general base-class method.  This
-        is the ``inversion_method="closed_form"`` path; ``thinning`` delegates to the
-        base Ogata sampler (no closed-form shortcut).
-
-        For terminating processes, sampling stops when all event types have occurred.
-
-        Args:
-            ts (MVEventData): Conditioned past events.
-            num_steps (int, optional): Number of steps for generation (for terminating: min(num_steps, remaining types)). Defaults to 1.
-            rng (Optional[torch.Generator  |  int], optional): Random state. Defaults to None.
-            sampling_config: Optional per-call SamplingConfig override (only the draw
-                ``mode`` is consulted; this closed-form sampler ignores the inversion knobs).
+        Replaces the general inversion loop of :meth:`IntensityBasedTPP.sample`; thinning still
+        uses the general Ogata sampler.  For terminating processes it stops once every type
+        has occurred.
         """
-        ts = self._resolve_sample_history(ts)
-        cfg = sampling_config if sampling_config is not None else self.sampling_config
-        if cfg.mode == "thinning":
-            # Ogata thinning has no closed-form shortcut — use the base implementation.
-            return super().sample(ts, num_steps=num_steps, rng=rng, sampling_config=cfg)
-
-        # Native shell, as in :meth:`IntensityBasedTPP.sample`: ``transform_params`` returns the
-        # rate of the SCALED core, so the inversion below must run on a scaled history and its
-        # absolute times be de-scaled on the way out.  Inert at time_scale == 1; without it every
-        # sampled time is off by 1 / time_scale.
-        ts = self._to_internal_time(ts)
         T_obs = getattr(ts, "T_obs", None)
-
-        step = 0
         time_samples = []
         dist_samples = []
 
@@ -318,7 +297,9 @@ class PoissonProcess(BaselineTPP):
         if isinstance(rng, int):
             rng = torch.Generator(device=device).manual_seed(rng)
 
+        mark = step_mark()  # forget each step's history once the next step starts
         for step in range(0, num_steps):
+            drop_since(mark)
             if self.terminating:
                 batched = BatchedMVEventData([ts.time_points], [ts.event_types])
                 mask = self._get_termination_mask(batched)[0]  # (D,)
@@ -360,15 +341,7 @@ class PoissonProcess(BaselineTPP):
 
             ts = MVEventData(new_time_points, new_event_types, T_obs=extend_T_obs(T_obs, new_time_points))
 
-        # De-scale back to native units.  Done inline rather than via ``_to_native_sample`` so the
-        # float entries of ``time_samples`` stay floats (this sampler's documented shape).
-        scale = float(self.time_scale)
-        if scale != 1.0:
-            ts = MVEventData(
-                ts.time_points * scale, ts.event_types, T_obs=None if T_obs is None else float(ts.T_obs) * scale
-            )
-            time_samples = [t * scale for t in time_samples]
-        return Sample(ts, time_samples, dist_samples)
+        return ts, time_samples, dist_samples
 
 
 @dataclass

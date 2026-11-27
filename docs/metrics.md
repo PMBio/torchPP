@@ -44,6 +44,34 @@ All metrics are means over targets, in the native time units of the data. The no
   printout says when a subset was used. Use `-c eval/full` (all test sequences) for reported
   numbers.
 
+## How targets are scored
+
+`evaluate_tpp(..., method=...)` computes the metrics in one of two ways; both give the same
+numbers (up to floating-point rounding).
+
+- **`single_pass`** runs the model once over each full sequence and reads, for every target
+  $t_i$, the intensity at $t_i$ (from the events strictly before $t_i$) and the cumulative
+  intensity since the event before it. Cost: one forward pass per sequence.
+- **`per_prefix`** builds each target's history (the events before it) and runs the model on
+  it. Cost: one forward pass per target; on long sequences this is much slower.
+- **`auto`** (default) uses single pass where it is faster:
+  - **Without grid metrics** (`compute_marginals=False`): Poisson models and models whose
+    cumulative intensity comes per inter-event interval (additive Hawkes, `NeuralTPP` models
+    including NHP, AttNHP, and the two MLP-kernel inhibitive Hawkes models, which integrate per
+    interval). The other inhibitive Hawkes models (integrated over the whole window) and
+    IntensityFree use the per-prefix path.
+  - **With grid metrics** (the default): `NeuralTPP` models whose encoder is causal (the
+    built-in transformer, GRU and CT-LSTM encoders) encode each sequence once and read every
+    target's history from that pass; the grids are then built per target as on the
+    per-prefix path. A target tied with the previous event keeps its own history encoding,
+    because the inclusive time mask lets the previous event see it. All other models use
+    the per-prefix path.
+
+**Tied events.** A target that shares its time with an earlier event of the same sequence is
+predicted from the events strictly before that time, for every model (also the
+density-based IntensityFree). So the sum of the next-event log-densities plus the censored
+tails equals the log-likelihood on data with ties too.
+
 ## Validation log-likelihood during training
 
 `train.py` prints `Val LL (per event)`. This is the full-sequence log-likelihood (positive term

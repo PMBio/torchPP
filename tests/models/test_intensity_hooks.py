@@ -19,7 +19,6 @@ flat and structured conventions coincide, so the comparisons are well-posed.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
@@ -35,7 +34,7 @@ from helpers import create_model, MODEL_TYPES, DEVICE, skip_if_density
 
 def _fix(model, ts):
     """Cache encoder params for neural models; a no-op for classical ones."""
-    return model.fix_context(ts) if hasattr(model, "fix_context") else nullcontext()
+    return model.conditioned_on(ts)
 
 
 def _batch(device="cpu"):
@@ -167,7 +166,7 @@ def test_attnhp_flat_override_matches_per_query_f64():
     m = _attnhp_f64()
     ts = _batch()
     q = torch.tensor([[0.7, 1.6, 2.5, 3.4], [0.4, 1.1, 1.8, 2.2]], dtype=torch.float64)
-    with m.fix_context(ts), torch.no_grad():
+    with m.conditioned_on(ts), torch.no_grad():
         override = m._intensities_at_queries(q, ts)  # batched multi-query
         loop = torch.stack(
             [m._intensities_at_queries(q[:, k].unsqueeze(1), ts).squeeze(1) for k in range(q.shape[1])], dim=1
@@ -180,20 +179,18 @@ def test_attnhp_structured_override_matches_default_f64():
     ts = _batch()
     q = torch.tensor([[0.7, 1.6, 2.5, 3.4], [0.4, 1.1, 1.8, 2.2]], dtype=torch.float64)
     grid = q.unsqueeze(1).expand(2, 2, 4).contiguous()
-    with m.fix_context(ts), torch.no_grad():
+    with m.conditioned_on(ts), torch.no_grad():
         override = m._interval_intensities(grid, ts)
         default = IntensityBasedTPP._interval_intensities(m, grid, ts)
     assert torch.allclose(override, default, rtol=0, atol=1e-12), (override - default).abs().max().item()
 
 
-def test_attnhp_structured_chunk_invariance_f64():
+def test_attnhp_ci_chunk_invariance_f64():
     m = _attnhp_f64()
     ts = _batch()
-    q = torch.tensor([[0.7, 1.6, 2.5, 3.4], [0.4, 1.1, 1.8, 2.2]], dtype=torch.float64)
-    grid = q.unsqueeze(1).expand(2, 2, 4).contiguous()
-    with m.fix_context(ts), torch.no_grad():
-        m.quadrature_chunk_size = None
-        full = m._interval_intensities(grid, ts)
-        m.quadrature_chunk_size = 3
-        chunked = m._interval_intensities(grid, ts)
-    assert torch.equal(full, chunked)  # chunking only changes the fold grouping, not the math
+    T = torch.tensor([3.5, 2.4], dtype=torch.float64)
+    with torch.no_grad():
+        full = m.cumulative_intensity(T, ts, ci_config=replace(m.ci_config, chunk_size=None))
+        chunked = m.cumulative_intensity(T, ts, ci_config=replace(m.ci_config, chunk_size=3))
+    # chunking only splits the quadrature nodes into passes; the sum is the same up to rounding
+    assert torch.allclose(full, chunked, rtol=1e-12, atol=0)

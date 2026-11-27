@@ -163,12 +163,26 @@ def test_neural_seed_controls_init_and_leaves_global_rng():
 # ----------------------------------------------------------------------------- smaller fixes
 
 
-def test_clamping_fn_case_insensitive():
+def test_link_case_insensitive():
     from torchpp.tpp.hawkes import InhibitiveConstBaselineExpKernelHawkesProcess
 
-    upper = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, clamping_fn="ReLU")
-    ref = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, clamping_fn="relu")
+    upper = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, link="ReLU")
+    ref = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, link="relu")
     assert all(torch.equal(p, q) for p, q in zip(upper.state_dict().values(), ref.state_dict().values()))
+
+
+def test_clamping_fn_is_a_deprecated_alias_of_link():
+    from torchpp.tpp.hawkes import InhibitiveConstBaselineExpKernelHawkesProcess
+    from torchpp.training.arch import build_arch
+
+    with pytest.warns(DeprecationWarning, match="link"):
+        old = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, clamping_fn="relu")
+    new = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, link="relu")
+    assert old.link_name == new.link_name == "relu"
+    assert all(torch.equal(p, q) for p, q in zip(old.state_dict().values(), new.state_dict().values()))
+    with pytest.warns(DeprecationWarning, match="arch.link"):
+        arch = build_arch("inhibitive_const_exp_hawkes", {"clamping_fn": "exp"})
+    assert arch.link == "exp"
 
 
 def test_default_kernel_event_intensities_handle_padding():
@@ -374,3 +388,34 @@ def test_relative_save_path_is_relative_to_the_working_directory(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     path = resolve_save_path(SaveConfig(path="runs/m.pth"), Path("/elsewhere"), "run", "benchmark")
     assert path == tmp_path / "runs" / "m.pth"
+
+
+def test_fit_does_not_iterate_a_stream_twice_and_still_checks_it():
+    """An iterable dataset is consumed once; a bad item in it is caught during the first epoch."""
+    import torch
+    from torch.utils.data import IterableDataset
+
+    import torchpp as tpp
+    from torchpp.training import default_fit_config
+
+    good = [tpp.MVEventData(torch.tensor([0.1, 0.4, 0.9]), torch.tensor([0, 1, 0])) for _ in range(4)]
+
+    class Stream(IterableDataset):
+        def __init__(self, items):
+            self.items, self.passes = items, 0
+
+        def __iter__(self):
+            self.passes += 1
+            return iter(self.items)
+
+    model = tpp.create_model("poisson", 2, seed=0)
+    stream = Stream(good)
+    loader = torch.utils.data.DataLoader(stream, batch_size=2, collate_fn=tpp.BatchedMVEventData.from_sequences)
+    tpp.fit(model, loader, config=default_fit_config(num_steps=2, eval_freq=100, batch_size=2))
+    assert stream.passes == 1  # no extra pass for the up-front check
+
+    bad = good[:3] + [tpp.MVEventData(torch.tensor([0.1, 0.4]), torch.tensor([0, 5]))]
+    loader = torch.utils.data.DataLoader(Stream(bad), batch_size=2, collate_fn=tpp.BatchedMVEventData.from_sequences)
+    import pytest
+    with pytest.raises(ValueError, match="type"):
+        tpp.fit(model, loader, config=default_fit_config(num_steps=4, eval_freq=100, batch_size=2))

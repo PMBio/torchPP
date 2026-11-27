@@ -43,6 +43,8 @@ from ..utils.event_data import (
 from ..utils.math import invert_CI, numerical_integration, IntensityGrid, right_limit
 from ..utils.init_record import record_init
 from ..utils.seeding import seeded_init
+from ..utils.cache_scope import cache_scope, cached, drop_since, step_mark
+from ..utils.validation import is_validating
 
 
 # Map the public quadrature-rule names (CIConfig.rule) onto the numerical_integration
@@ -231,6 +233,8 @@ _CHECKED_ENTRY_POINTS = (
     "time_quantile",
 )
 _TIME_ARGS = ("t", "T", "T_low")
+# Public methods without a ``ts`` argument check that still run inside one cache scope.
+_SCOPED_ENTRY_POINTS = ("sample", "regularization")
 
 
 def _checked_entry(fn):
@@ -241,36 +245,90 @@ def _checked_entry(fn):
 
     @functools.wraps(fn)
     def wrapper(self, *args, **kwargs):
-        bound = sig.bind(self, *args, **kwargs)
-        ts = bound.arguments["ts"]
-        if isinstance(ts, MVEventData):
-            ts = ts.to_batch()
-        elif not isinstance(ts, BatchedMVEventData):
-            raise TypeError(f"ts must be a BatchedMVEventData or MVEventData, got {type(ts).__name__}.")
-        et = ts.event_types
-        if et.numel() and int(et.max()) >= self.D:
-            raise ValueError(f"Event type {int(et.max())} is out of range for a model with D={self.D} types.")
-        bound.arguments["ts"] = ts
-        for name in _TIME_ARGS:
-            v = bound.arguments.get(name)
-            if v is None or (isinstance(v, torch.Tensor) and v.dim() > 0):
-                continue
-            v = torch.as_tensor(v, dtype=ts.time_points.dtype, device=ts.time_points.device)
-            if v.dim() == 0:
-                v = v.expand(ts.time_points.shape[0])
-            bound.arguments[name] = v
-        return fn(*bound.args, **bound.kwargs)
+        with cache_scope():
+            return _checked_call(self, sig, fn, args, kwargs)
 
     wrapper._tpp_checked = True
     return wrapper
 
 
-def _wrap_entry_points(cls) -> None:
-    for name in _CHECKED_ENTRY_POINTS:
-        fn = cls.__dict__.get(name)
-        if fn is None or getattr(fn, "_tpp_checked", False) or getattr(fn, "__isabstractmethod__", False):
+def _checked_call(self, sig, fn, args, kwargs):
+    bound = sig.bind(self, *args, **kwargs)
+    ts = bound.arguments["ts"]
+    if isinstance(ts, MVEventData):
+        original = ts
+        ts = cached(self, "batch", original, original.to_batch)
+    elif not isinstance(ts, BatchedMVEventData):
+        raise TypeError(f"ts must be a BatchedMVEventData or MVEventData, got {type(ts).__name__}.")
+    et = ts.event_types
+    if is_validating() and et.numel() and int(et.max()) >= self.D:
+        raise ValueError(f"Event type {int(et.max())} is out of range for a model with D={self.D} types.")
+    bound.arguments["ts"] = ts
+    for name in _TIME_ARGS:
+        v = bound.arguments.get(name)
+        if v is None or (isinstance(v, torch.Tensor) and v.dim() > 0):
             continue
-        setattr(cls, name, _checked_entry(fn))
+        v = torch.as_tensor(v, dtype=ts.time_points.dtype, device=ts.time_points.device)
+        if v.dim() == 0:
+            v = v.expand(ts.time_points.shape[0])
+        bound.arguments[name] = v
+    return fn(*bound.args, **bound.kwargs)
+
+
+def _scoped_entry(fn):
+    """Wrap a public method so all queries inside it share one cache scope."""
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with cache_scope():
+            return fn(self, *args, **kwargs)
+
+    wrapper._tpp_checked = True
+    return wrapper
+
+
+# The public contract: defined once on the family bases, never overridden by a model.
+_CONTRACT_METHODS = frozenset(
+    _CHECKED_ENTRY_POINTS
+    + _SCOPED_ENTRY_POINTS
+    + ("density_time_given_mark", "baseline_values", "kernel_values", "branching_matrix")
+)
+# Where a model implements what a public method computes.
+_CONTRACT_HOOKS = {
+    "likelihood": "_log_prob_events (or the family hooks it is built from)",
+    "loss": "the likelihood hooks; a new training objective needs a new family base",
+    "regularization": "_regularization",
+    "intensity": "_intensities_at_queries (intensity family) or _hazard_scaled (density family)",
+    "cumulative_intensity": "_closed_form_ci / _interval_ci, or a numerical CIConfig",
+    "sample": "_sample_inversion / _sample_thinning (intensity family) or _draw_next (density family)",
+    "time_mean": "_time_mean_scaled (density family)",
+}
+
+
+def _may_define(owner, name: str) -> bool:
+    allowed = owner.__dict__.get("_defines_contract", ())
+    return allowed == "all" or name in allowed
+
+
+def _check_contract_overrides(cls) -> None:
+    """Reject a subclass whose public contract methods do not come from a family base.
+
+    Checks where each public method resolves in the MRO, so a mixin listed before the base
+    cannot replace one either.
+    """
+    if cls.__dict__.get("_defines_contract", ()) == "all":
+        return
+    for name in sorted(_CONTRACT_METHODS):
+        owner = next((k for k in cls.__mro__ if name in k.__dict__), None)
+        if owner is None or _may_define(owner, name):
+            continue
+        hook = _CONTRACT_HOOKS.get(name, "the family's internal hooks")
+        where = cls.__qualname__ if owner is cls else f"{cls.__qualname__} (through {owner.__qualname__})"
+        raise TypeError(
+            f"{where} overrides the public method {name!r}. Public methods are defined once on "
+            f"the family bases (they validate, convert units and cache); implement {hook} instead. "
+            "See the hook table in docs/extending.md."
+        )
 
 
 def _seeded_constructor(init):
@@ -305,13 +363,23 @@ class TemporalPointProcess(nn.Module, ABC):
     ``time_*`` methods, with the mark-axis identities as fallbacks each family base
     overrides for the subset it roots.  Each family *realizes* the contract (intensity
     via λ/Λ, density via the inter-event density + mark head).
+
+    The public methods are defined only on the family bases.  Each checks its input,
+    converts native times to internal units, opens one cache scope and calls a hook that
+    works in internal units; a model implements hooks only (``_intensities_at_queries``,
+    ``_closed_form_ci``, ``_sample_inversion``, ``_regularization``; density family:
+    ``_log_density_time_given_mark``, ``_log_prob_mark``, ``_time_mean_scaled``, ``_draw_next``, …).
+    Defining a public method on a model raises ``TypeError``; the full hook table is in
+    ``docs/extending.md``.  Value checks on the inputs follow :func:`torchpp.validation`.
     """
 
     _tpp_recorded = True  # constructor arguments are recorded for checkpoints
 
+    _defines_contract = "all"
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        _wrap_entry_points(cls)
+        _check_contract_overrides(cls)
         init = cls.__dict__.get("__init__")
         if init is not None and not getattr(init, "_tpp_seeded", False):
             cls.__init__ = record_init(_seeded_constructor(init))
@@ -382,12 +450,29 @@ class TemporalPointProcess(nn.Module, ABC):
     def _scaled_ts(self, ts: BatchedMVEventData) -> BatchedMVEventData:
         """The event batch in internal (scaled) time units: every time field ÷ s.
 
-        Deterministic: the same ``ts`` always yields the same scaled content.  The
-        neural / kernel per-batch caches are keyed on scaled CONTENT (not object
-        identity), so priming them on ``_scaled_ts(ts)`` matches the scaled queries
-        the core issues here — even though each call builds a distinct scaled object.
+        Inside a cache scope the same ``ts`` object maps to the same scaled object, so
+        values cached on the scaled batch are shared by every query of one public call.
         """
-        return ts.rescale_time(1.0 / float(self.time_scale))
+        return cached(self, "scaled", ts, lambda: ts.rescale_time(1.0 / float(self.time_scale)))
+
+    @contextmanager
+    def conditioned_on(self, ts) -> Iterator[None]:
+        """Share one computation of the history ``ts`` across several public calls.
+
+        Inside the block, every query on the same ``ts`` object reuses the encoder
+        output (neural models) and other batch-dependent intermediates::
+
+            with model.conditioned_on(batch):
+                p = model.density_joint(t, batch)
+                m = model.time_mean(batch)
+
+        Outputs are identical with or without the block; it only saves computation. Editing
+        or reassigning the batch's times, types, ``T_obs`` or covariates, switching
+        ``train()``/``eval()``, updating weights or buffers, or changing the grad mode inside
+        the block recomputes rather than reusing a stale value.
+        """
+        with cache_scope():
+            yield
 
     def _to_internal_time(self, ts: MVEventData) -> MVEventData:
         """Single-sequence history in scaled units (for the samplers)."""
@@ -496,6 +581,7 @@ class TemporalPointProcess(nn.Module, ABC):
         """
         raise NotImplementedError
 
+    @_scoped_entry
     def regularization(self, ts: BatchedMVEventData) -> torch.Tensor:
         """Scalar training penalty added to the reduced :meth:`loss` (``0`` by default).
 
@@ -504,6 +590,10 @@ class TemporalPointProcess(nn.Module, ABC):
         normalised per event.  Models with a regulariser (e.g. spline smoothness)
         override this.
         """
+        return self._regularization(ts)
+
+    def _regularization(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """Hook behind :meth:`regularization`; ``0`` unless a model adds a penalty."""
         return self.time_scale.new_zeros(())
 
     @abstractmethod
@@ -556,6 +646,7 @@ class TemporalPointProcess(nn.Module, ABC):
 
     # -- density_joint hub + exact mark-axis fallbacks ----------------------
 
+    @_checked_entry
     def density_joint(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(t, m | H) — the joint next-event density over (time, mark).  ``(B,[Q,]D)``.
 
@@ -567,17 +658,20 @@ class TemporalPointProcess(nn.Module, ABC):
         lj = lt.unsqueeze(-1) + lc
         return lj if log else lj.exp()
 
+    @_checked_entry
     def density_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(t | H) = Σ_m p(t, m | H) — the time-marginal density.  ``(B,[Q])``. Exact."""
         if log:
             return torch.logsumexp(self.density_joint(t, ts, log=True), dim=-1)
         return self.density_joint(t, ts, log=False).sum(dim=-1)
 
+    @_checked_entry
     def prob_mark_given_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(m | t, H) = p(t, m) / p(t) — the conditional mark distribution.  ``(B,[Q,]D)``. Exact."""
         lr = self.density_joint(t, ts, log=True) - self.density_time(t, ts, log=True).unsqueeze(-1)
         return lr if log else lr.exp()
 
+    @_checked_entry
     def density_time_given_mark(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(t | m, H) = p(t, m) / p(m) — the mark-conditional time density.  ``(B,[Q,]D)``."""
         lj = self.density_joint(t, ts, log=True)  # (B,[Q,]D)
@@ -587,22 +681,27 @@ class TemporalPointProcess(nn.Module, ABC):
 
     # -- integrated quantities (family-specific; overridden by every family) --
 
+    @_checked_entry
     def prob_mark(self, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(m | H) — the mark marginal, integrated over the next-event time.  ``(B, D)``."""
         raise NotImplementedError(f"{type(self).__name__} must implement prob_mark.")
 
+    @_checked_entry
     def survival_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """S(t) = P(t_next ≥ t | H) — the survival function.  ``(B,[Q])``."""
         raise NotImplementedError(f"{type(self).__name__} must implement survival_time.")
 
+    @_checked_entry
     def cdf_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """P(t_next < t | H) = 1 − S(t) — the time CDF.  ``(B,[Q])``."""
         raise NotImplementedError(f"{type(self).__name__} must implement cdf_time.")
 
+    @_checked_entry
     def time_mean(self, ts: BatchedMVEventData) -> torch.Tensor:
         """E[t_next | H] — the expected next-event time.  ``(B,)``."""
         raise NotImplementedError(f"{type(self).__name__} must implement time_mean.")
 
+    @_checked_entry
     def time_quantile(self, u, ts: BatchedMVEventData) -> torch.Tensor:
         """Inverse time CDF: t such that P(t_next < t | H) = u (median = ``u=0.5``).  ``(B,)``."""
         raise NotImplementedError(f"{type(self).__name__} must implement time_quantile.")
@@ -658,6 +757,8 @@ class AutoregressiveTPP(TemporalPointProcess):
     :meth:`_log_prob_events` (in scaled units); :meth:`likelihood` and the default
     :meth:`loss` (= ``−likelihood``) are derived from it.
     """
+
+    _defines_contract = "all"
 
     def __init_subclass__(cls, **kwargs):
         """Fail-fast root-sufficiency guard for the AR next-event decomposition.
@@ -722,6 +823,7 @@ class AutoregressiveTPP(TemporalPointProcess):
         """Scaled-unit autoregressive log-density ``Σ_i log p(event_i | H_i) + log S(T | H_last)`` ``(B,)``, in SCALED units (the native-unit −log s Jacobian is applied by ``likelihood``)."""
         raise NotImplementedError
 
+    @_checked_entry
     def num_scored_events(self, ts: BatchedMVEventData) -> torch.Tensor:
         """Number of scored events per sequence ``(B,)``.
 
@@ -732,6 +834,7 @@ class AutoregressiveTPP(TemporalPointProcess):
         """
         return self._scored_mask(ts).sum(dim=1)
 
+    @_checked_entry
     def likelihood(
         self, ts: BatchedMVEventData, T: Optional[torch.Tensor] = None, *, log: bool = True
     ) -> torch.Tensor:
@@ -763,7 +866,7 @@ class AutoregressiveTPP(TemporalPointProcess):
         """
         if T is None:
             T = ts.T_obs
-        if not bool((T >= self._last_event_time(ts)).all()):
+        if is_validating() and not bool((T >= self._last_event_time(ts)).all()):
             raise ValueError("Likelihood is only defined for T >= the last event time.")
         s = self.time_scale
         ts_s = self._scaled_ts(ts)
@@ -772,6 +875,7 @@ class AutoregressiveTPP(TemporalPointProcess):
         log_lik = log_lik - n_events * torch.log(s)
         return log_lik if log else torch.exp(log_lik)
 
+    @_checked_entry
     def loss(self, ts: BatchedMVEventData) -> torch.Tensor:
         """AR models train by maximum likelihood, so the objective is ``−likelihood``."""
         return -self.likelihood(ts)
@@ -820,6 +924,8 @@ class IntensityBasedTPP(AutoregressiveTPP):
     the primitive automatically.
     """
 
+    _defines_contract = "all"
+
     def _time_compare_dtype(self, ts: BatchedMVEventData) -> torch.dtype:
         """Precision at which the model compares query and event times.
 
@@ -840,7 +946,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
         default only raises.  This guard rejects a concrete subclass that never
         overrides it, surfacing the omission at class-creation time instead of a
         bare ``NotImplementedError`` at first use.  Abstract intermediate bases
-        (e.g. ``NeuralParametrizedTPP``) are skipped — ``inspect.isabstract``
+        (e.g. ``_EncoderIntensityTPP``) are skipped — ``inspect.isabstract``
         scans manually during class creation, before ``__abstractmethods__`` is set.
         """
         super().__init_subclass__(**kwargs)
@@ -1030,7 +1136,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
         the unit conversion; every internal caller (numerical CI, grids, inversion,
         sampling) uses this core directly to avoid double-converting.
         """
-        if not bool((t >= 0.0).all()):
+        if is_validating() and not bool((t >= 0.0).all()):
             raise ValueError("Intensity is only defined for t >= 0.")
 
         if t.dim() == 1:
@@ -1048,6 +1154,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
             intensities = intensities.masked_fill(~mask, 0.0)
         return intensities
 
+    @_checked_entry
     def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """
         Compute the intensity function λ_d(t) for each event type d.
@@ -1428,13 +1535,13 @@ class IntensityBasedTPP(AutoregressiveTPP):
         # Check legality of T:
         if T.shape[0] != ts.time_points.shape[0]:
             raise ValueError(f"T must have one entry per sequence: got {T.shape[0]} for a batch of {ts.time_points.shape[0]}.")
-        if not bool((T >= 0.0).all()):
+        if is_validating() and not bool((T >= 0.0).all()):
             raise ValueError("Cumulative intensity is only defined for T >= 0.")
 
         if T_low is not None:
             if T_low.shape[0] != ts.time_points.shape[0]:
                 raise ValueError("T_low must have one entry per sequence.")
-            if not bool((T_low >= 0.0).all()) or not bool((T >= T_low).all()):
+            if is_validating() and (not bool((T_low >= 0.0).all()) or not bool((T >= T_low).all())):
                 raise ValueError("Cumulative intensity requires 0 <= T_low <= T.")
 
         cfg = ci_config if ci_config is not None else self.ci_config
@@ -1448,6 +1555,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
             )
         return self._numerical_interval_ci(T, ts, T_low, cfg)
 
+    @_checked_entry
     def cumulative_intensity(
         self,
         T: torch.Tensor,
@@ -1885,7 +1993,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
         mx_b = mx.unsqueeze(1) if t.dim() == 2 else mx
         close = torch.abs(t - mx_b) < atol
         t = torch.where(close, mx_b.expand_as(t), t)
-        if not bool((t >= mx_b).all()):
+        if is_validating() and not bool((t >= mx_b).all()):
             raise ValueError("Predictive densities are only defined for t >= T_obs (the last event by default).")
         return t
 
@@ -1924,6 +2032,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
         ]
         return torch.stack(cols, dim=1)  # (B, Q)
 
+    @_checked_entry
     def density_joint(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(t, m | H) = λ_m(t)·S(t) — the intensity family's rooted joint density.
 
@@ -1943,6 +2052,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
         out = lam * torch.exp(-total_ci).unsqueeze(-1)
         return out.masked_fill(at_inf.unsqueeze(-1), 0.0) if at_inf is not None else out
 
+    @_checked_entry
     def survival_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """S(t) = exp(−Σ_d Λ_d(t_last → t)).  ``(B,[Q])``.  ``log=False`` == ``1 − CDF``."""
         t, at_inf = self._finite_queries(t, ts)
@@ -1956,11 +2066,13 @@ class IntensityBasedTPP(AutoregressiveTPP):
         return -total_ci if log else torch.exp(-total_ci)
 
 
+    @_checked_entry
     def cdf_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """P(t_next < t | H) = 1 − S(t).  ``(B,[Q])``.  ``log=False`` equals ``CDF``."""
         cdf = 1.0 - self.survival_time(t, ts, log=False)
         return torch.log(cdf.clamp(min=torch.finfo(cdf.dtype).tiny)) if log else cdf
 
+    @_checked_entry
     def prob_mark(self, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(m | H) — the time-integrated mark marginal (grid).  ``(B, D)``."""
         # Native shell: the grid runs in scaled units; the mark distribution is
@@ -1968,12 +2080,14 @@ class IntensityBasedTPP(AutoregressiveTPP):
         p = self._marginal_class_distribution(self._scaled_ts(ts))  # (B, D), linear
         return torch.log(p.clamp(min=torch.finfo(p.dtype).tiny)) if log else p
 
+    @_checked_entry
     @torch.no_grad()  # point estimate from grid inversion / bisection: no gradient
     def time_mean(self, ts: BatchedMVEventData) -> torch.Tensor:
         """E[t_next | H] — the grid survival-integral mean.  ``(B,)``."""
         # Native shell: scaled-grid mean × s (a time).
         return self._mean_next_event_time(self._scaled_ts(ts)) * self.time_scale
 
+    @_checked_entry
     @torch.no_grad()  # point estimate from grid inversion / bisection: no gradient
     def time_quantile(self, u, ts: BatchedMVEventData) -> torch.Tensor:
         """Inverse time CDF (median = ``u=0.5``).  ``(B,)``.  ``u`` is a scalar or ``(B,)``."""
@@ -2252,6 +2366,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
     # Sampling
     # =========================================================================
 
+    @_scoped_entry
     @torch.no_grad()
     def sample(
         self,
@@ -2281,13 +2396,9 @@ class IntensityBasedTPP(AutoregressiveTPP):
             at each sampled time. Fewer than ``num_steps`` events are returned when a
             terminating process has used up its types or the next event has no finite time.
         """
-        # Resolve the config (call-arg > active context > instance default) and set it
-        # active for the duration so the inversion helpers (which read
-        # self.sampling_config) honour a per-call override.  Dispatch straight to the
-        # mode implementation — never re-call self.sample, which would recurse through
-        # subclass overrides (e.g. PoissonProcess.sample delegating thinning to super()).
-        # Native shell: draw in scaled time (the inner loop uses the scaled cores), then
-        # de-scale the returned event times back to native units (× s).
+        # Resolve the config (call-arg > active context > instance default) and keep it active
+        # so the samplers, which read self.sampling_config, honour a per-call override.  The
+        # draw runs in scaled time; the returned event times are converted back (× s).
         ts = self._resolve_sample_history(ts)
         cfg = sampling_config if sampling_config is not None else self.sampling_config
         ts_internal = self._to_internal_time(ts)
@@ -2321,7 +2432,9 @@ class IntensityBasedTPP(AutoregressiveTPP):
         time_samples = []
         dist_samples = []
 
+        mark = step_mark()  # forget each step's history once the next step starts
         for step in range(num_steps):
+            drop_since(mark)
             # For terminating processes, check if all types have occurred
             if self.terminating:
                 mask = self._get_termination_mask(batched)  # (1, D)
@@ -2397,7 +2510,9 @@ class IntensityBasedTPP(AutoregressiveTPP):
         time_samples: List[torch.Tensor] = []
         dist_samples: List[torch.Tensor] = []
 
+        mark = step_mark()  # forget each step's history once the next step starts
         for _ in range(num_steps):
+            drop_since(mark)
             if self.terminating:
                 mask = self._get_termination_mask(batched)  # (1, D)
                 if mask[0].sum().item() == 0:
@@ -2600,7 +2715,7 @@ class DensityBasedTPP(AutoregressiveTPP):
 
     A concrete model roots the family by implementing the per-mark density hooks
     (``_log_prob_mark`` / ``_log_density_time_given_mark`` / ``_log_survival_time_given_mark`` /
-    ``_event_log_density_sum`` / ``_draw_next`` / ``time_mean``); everything else is derived
+    ``_event_log_density_sum`` / ``_draw_next`` / ``_time_mean_scaled``); everything else is derived
     here.  The independent-mark model (mark ⟂ time given history, IFTPP Appendix F.2) is the
     special case ``p(t | m, H) = f(τ)`` for every ``m``: :class:`IntensityFreeProcess` roots
     the per-mark hooks with that broadcast form (plus its terminating reshaping), and then
@@ -2608,6 +2723,8 @@ class DensityBasedTPP(AutoregressiveTPP):
     :class:`IntensityBasedTPP` there is no intensity / cumulative intensity — a subclass may
     expose a diagnostic hazard off the contract path, but nothing here depends on it.
     """
+
+    _defines_contract = "all"
 
     def __init__(
         self,
@@ -2672,9 +2789,13 @@ class DensityBasedTPP(AutoregressiveTPP):
         raise NotImplementedError
 
     @abstractmethod
-    def time_mean(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """E[t_next | H].  ``(B,)``."""
+    def _time_mean_scaled(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """E[t_next | H] on a scaled history, in scaled units.  ``(B,)``."""
         raise NotImplementedError
+
+    def _hazard_scaled(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Optional diagnostic hazard ``λ_d(t)`` in scaled units, behind :meth:`intensity`."""
+        raise NotImplementedError(f"{type(self).__name__} has no diagnostic hazard (intensity).")
 
     # =========================================================================
     # Realized contract
@@ -2691,7 +2812,7 @@ class DensityBasedTPP(AutoregressiveTPP):
         mx_b = mx.unsqueeze(1) if t.dim() == 2 else mx
         close = torch.abs(t - mx_b) < atol
         t = torch.where(close, mx_b.expand_as(t), t)
-        if not bool((t >= mx_b).all()):
+        if is_validating() and not bool((t >= mx_b).all()):
             raise ValueError("Predictive densities are only defined for t >= T_obs (the last event by default).")
         return t
 
@@ -2750,6 +2871,20 @@ class DensityBasedTPP(AutoregressiveTPP):
         done = (done.unsqueeze(1) if ls.dim() == 2 else done).expand_as(ls)
         return torch.where(at_inf, torch.where(done, 0.0, float("-inf")).to(ls.dtype), ls)
 
+    @_checked_entry
+    def time_mean(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """E[t_next | H].  ``(B,)``."""
+        return self._time_mean_scaled(self._scaled_ts(ts)) * self.time_scale
+
+    @_checked_entry
+    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Diagnostic hazard ``λ_d(t)`` for plotting; not used by the likelihood, predictions or sampling."""
+        if is_validating() and not bool((t >= 0.0).all()):
+            raise ValueError("Intensity is only defined for t >= 0.")
+        s = self.time_scale
+        return self._hazard_scaled(self._to_internal(t, ts), self._scaled_ts(ts)) / s  # rate per native time unit
+
+    @_checked_entry
     def density_joint(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(t, m | H) = p(m | H) · p(t | m, H).  ``(B,[Q,]D)``."""
         s = self.time_scale
@@ -2760,6 +2895,7 @@ class DensityBasedTPP(AutoregressiveTPP):
         lj = lj - (ls0.view(-1, *([1] * (lj.dim() - 1)))).to(lj.dtype) - torch.log(s)  # condition; density → ÷ s
         return lj if log else lj.exp()
 
+    @_checked_entry
     def density_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(t | H) = Σ_m p(m | H)·p(t | m, H) — mark-marginal, a finite sum (no integration).  ``(B,[Q])``."""
         s = self.time_scale
@@ -2770,6 +2906,7 @@ class DensityBasedTPP(AutoregressiveTPP):
         lt = lt - (ls0.unsqueeze(1) if lt.dim() == 2 else ls0).to(lt.dtype) - torch.log(s)  # condition; ÷ s
         return lt if log else lt.exp()
 
+    @_checked_entry
     def survival_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """S(t) = Σ_m p(m | H)·S(t | m, H).  ``(B,[Q])``."""
         t, ts = self._to_internal(t, ts), self._scaled_ts(ts)
@@ -2778,6 +2915,7 @@ class DensityBasedTPP(AutoregressiveTPP):
         ls = self._log_survival_with_limit(self._conditional_log_survival(t, ts), at_inf, ts)  # dimensionless
         return ls if log else ls.exp()
 
+    @_checked_entry
     def cdf_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """P(t_next < t | H) = 1 − S(t).  ``(B,[Q])``."""
         t, ts = self._to_internal(t, ts), self._scaled_ts(ts)
@@ -2788,6 +2926,7 @@ class DensityBasedTPP(AutoregressiveTPP):
             return -torch.expm1(ls)  # 1 − exp(log S), stable
         return _log1mexp(ls)
 
+    @_checked_entry
     def prob_mark(self, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(m | H) (given no event before the forecast origin).  ``(B, D)``."""
         ts = self._scaled_ts(ts)
@@ -2796,6 +2935,7 @@ class DensityBasedTPP(AutoregressiveTPP):
         lp = lp + (lsgm0 - ls0.unsqueeze(1)).to(lp.dtype)  # p(m)·S_m(origin) / S(origin)
         return lp if log else lp.exp()
 
+    @_checked_entry
     def prob_mark_given_time(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(m | t, H) = p(t, m | H) / p(t | H).  ``(B,[Q,]D)``.
 
@@ -2811,6 +2951,7 @@ class DensityBasedTPP(AutoregressiveTPP):
         lr = torch.where(torch.isneginf(lt).expand_as(lj), lj, lj - lt)
         return lr if log else lr.exp()
 
+    @_checked_entry
     def density_time_given_mark(self, t: torch.Tensor, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
         """p(t | m, H) — the rooted per-mark inter-event density.  ``(B,[Q,]D)``."""
         s = self.time_scale
@@ -2825,6 +2966,7 @@ class DensityBasedTPP(AutoregressiveTPP):
         """Autoregressive per-event conditional: observed-event density sum + censoring survival ``(B,)``."""
         return self._event_log_density_sum(ts_scaled) + self._log_survival_marginal(T_scaled, ts_scaled)
 
+    @_checked_entry
     @torch.no_grad()  # point estimate from grid inversion / bisection: no gradient
     def time_quantile(self, u, ts: BatchedMVEventData) -> torch.Tensor:
         """Inverse time CDF via bisection over ``[origin, hi]`` (median = ``u=0.5``).  ``(B,)``.
@@ -2873,6 +3015,7 @@ class DensityBasedTPP(AutoregressiveTPP):
     # Sampling — direct draw from the density + mark head
     # =========================================================================
 
+    @_scoped_entry
     @torch.no_grad()
     def sample(
         self,
@@ -2912,7 +3055,9 @@ class DensityBasedTPP(AutoregressiveTPP):
         T_obs = getattr(ts, "T_obs", None)
         time_samples: List[torch.Tensor] = []
         dist_samples: List[torch.Tensor] = []
+        mark = step_mark()  # forget each step's history once the next step starts
         for _ in range(num_steps):
+            drop_since(mark)
             if self.terminating:
                 batched = BatchedMVEventData([ts.time_points], [ts.event_types])
                 if self._get_termination_mask(batched)[0].sum().item() == 0:
@@ -2955,5 +3100,4 @@ class DensityBasedTPP(AutoregressiveTPP):
         return t_next, type_idx, probs
 
 
-_wrap_entry_points(TemporalPointProcess)
 TemporalPointProcess.__init__ = _seeded_constructor(TemporalPointProcess.__init__)

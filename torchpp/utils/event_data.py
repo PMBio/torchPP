@@ -515,15 +515,13 @@ class EventSequence(TensorDict):
         """Times + inclusive attention mask for a ``<bos>``-prefixed ``(L+1)`` sequence.
 
         Returns ``(aug_times, aug_mask)``:
-          - ``aug_times`` ``(..., L+1)`` — position 0 is a synthetic ``<bos>`` time placed
-            strictly before the first real event (:func:`bos_time`), positions 1..L are
-            the real event times.
-          - ``aug_mask`` ``(..., L+1, L+1)`` — the standard inclusive causal mask
-            (``time[q] >= time[k]``, padding excluded) over the augmented sequence.
+          - ``aug_times`` ``(..., L+1)`` — position 0 is the ``<bos>`` origin at time 0
+            (:func:`bos_time`), positions 1..L are the real event times.
+          - ``aug_mask`` ``(..., L+1, L+1)`` — the inclusive causal mask
+            (``time[q] >= time[k]``, padding excluded) over the augmented sequence, except
+            that ``<bos>`` attends only to itself.
 
-        With the strict-before placement, this reuses ``attention_mask``'s logic so
-        ``<bos>`` attends only to itself and every real event attends to ``<bos>`` plus its
-        own history.  Times only — no ``D+1``-typed batch is built; the encoders supply the
+        Every real event attends to ``<bos>`` plus its own history.  Times only — no ``D+1``-typed batch is built; the encoders supply the
         learned ``<bos>`` embedding.
         """
         tp = self.time_points  # (..., L)
@@ -534,6 +532,9 @@ class EventSequence(TensorDict):
         bos_real = torch.ones(mask.shape[:-1] + (1,), dtype=torch.bool, device=tp.device)
         aug_real = torch.cat([bos_real, mask], dim=-1)  # (..., L+1)
         causal = aug_times.unsqueeze(-1) >= aug_times.unsqueeze(-2)  # (..., L+1, L+1): time[q] >= time[k]
+        # <bos> sits at 0 and is visible to every token (times are >= 0), but attends only to
+        # itself — also when real events sit at exactly t = 0.
+        causal[..., 0, 1:] = False
         padding = aug_real.unsqueeze(-1) & aug_real.unsqueeze(-2)
         return aug_times, causal & padding
 
@@ -974,26 +975,14 @@ class BatchedMVEventData(EventSequence):
 
 
 def bos_time(time_points: Tensor, event_mask: Tensor) -> Tensor:
-    """Synthetic ``<bos>`` time placed strictly before the first real event, per sequence.
+    """Time of the synthetic ``<bos>`` origin token, per sequence: always ``0``.
 
-    Reduces over the last (event) axis, so it works for a single sequence ``(L,)`` and
-    a padded batch ``(B, L)``.  Returns ``0`` when the first real event is ``> 0``
-    (robust — no float cancellation), else ``t_first - eps``.  A sequence with no real
-    event returns ``0``.  Used by the ``<bos>``-augmenting encoders so the standard
-    inclusive attention mask lets ``<bos>`` attend only to itself while every real event
-    attends to it.
+    Reduces over the last (event) axis, so it works for a single sequence ``(L,)`` and a
+    padded batch ``(B, L)``.  The origin is time 0 by definition; the ``<bos>``-augmenting
+    encoders make it visible to every real event and query (also at ``t = 0``) through their
+    attention masks, while ``<bos>`` itself attends only to itself.
     """
-    dtype, device = time_points.dtype, time_points.device
-    if time_points.shape[-1] == 0:
-        return torch.zeros(time_points.shape[:-1], dtype=dtype, device=device)
-    inf = torch.full((), float("inf"), dtype=dtype, device=device)
-    t_first = torch.where(event_mask, time_points, inf).min(dim=-1).values  # inf where no real event
-    has_event = torch.isfinite(t_first)
-    t_first = torch.where(has_event, t_first, torch.zeros_like(t_first))
-    eps = 1e-6
-    result = torch.where(t_first > 0, torch.zeros_like(t_first), t_first - eps)
-    # No real event → 0 (the docstring contract; guards the -eps that t_first=0 would give).
-    return torch.where(has_event, result, torch.zeros_like(result))
+    return torch.zeros(time_points.shape[:-1], dtype=time_points.dtype, device=time_points.device)
 
 
 # =============================================================================

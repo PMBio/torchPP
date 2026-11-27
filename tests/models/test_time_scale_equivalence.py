@@ -30,15 +30,12 @@ K = 2.0  # power-of-two scale factor (exact ×/÷)
 ATOL = 1e-4  # generous; scaling bugs are off by a factor of K
 
 # ScaledSoftplus (numerical), closed-form, and density controls; terminating both ways.
-# The three closed-form neural heads (log_linear / spline / piecewise_constant) are
-# included to guard the positive-term cache seam: their ``_sequence_intensities`` must
-# read the content-key-validated cache (``_get_cached_params``) so the native-primed
-# cache is never applied to the scaled relative times — otherwise ll is off by a factor
-# at ``time_scale != 1`` (a bug the earlier omission of these three let through).
+# The three closed-form neural heads (log_linear / spline / piecewise_constant) guard the
+# positive-term path: their ``_sequence_intensities`` read the per-call encoder cache, which
+# must hold the SCALED batch's params — otherwise ll is off by a factor at ``time_scale != 1``.
 #
-# ``inhibitive_spline_mlpspline_hawkes`` guards the *kernel* cache seam: its ``fix_context`` MLP
-# cache is primed on the scaled batch and content-keyed, so the scaled core hits it
-# instead of tripping the wrong-batch guard — the model was uncomputable at ``s != 1``.
+# ``inhibitive_spline_mlpspline_hawkes`` guards the kernel's per-call type table, built on the
+# scaled batch the core queries.
 _MODELS = [
     "nhp",
     "thp",

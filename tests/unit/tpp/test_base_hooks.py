@@ -91,8 +91,10 @@ def _root_stub(*args, **kwargs):
 
 def _concrete_ar(**decomposition):
     """A concrete ``AutoregressiveTPP`` subclass with the non-decomposition abstract
-    methods stubbed and whatever decomposition roots are passed in."""
+    methods stubbed and whatever decomposition roots are passed in.  Defining these
+    public methods makes it a new family base (``_defines_contract``)."""
     ns = {
+        "_defines_contract": "all",
         "sample": lambda self, ts, num_steps=1, rng=None, sampling_config=None: ts,
         "_log_prob_events": lambda self, ts_s, T_s: torch.zeros(1),
         **decomposition,
@@ -123,6 +125,7 @@ def test_decomposition_guard_is_off_the_root():
         "_Flow",
         (TemporalPointProcess,),
         {
+            "_defines_contract": "all",
             "likelihood": lambda self, ts, T=None, log=True: torch.zeros(1),
             "loss": lambda self, ts: torch.zeros(1),
             "sample": lambda self, ts, num_steps=1, rng=None, sampling_config=None: ts,
@@ -143,7 +146,7 @@ def test_use_ci_context_and_resolution_order():
     with m.use_ci(glob):
         assert m.ci_config == glob  # context overrides instance default
         # an explicit call-arg still wins over the context
-        with m.fix_context(ts), torch.no_grad():
+        with m.conditioned_on(ts), torch.no_grad():
             a = m.cumulative_intensity(T, ts, T_low=ts.last_event_time)  # uses glob
             b = m.cumulative_intensity(
                 T, ts, T_low=ts.last_event_time,

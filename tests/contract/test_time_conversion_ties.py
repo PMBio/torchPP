@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from torchpp import create_model
+from torchpp.tpp.base_tpp import DensityBasedTPP
 from torchpp.utils.event_data import MVEventData, scored_event_mask
 from torchpp.utils.evaluation import evaluate_tpp
 
@@ -66,18 +67,21 @@ def test_float32_evaluation_matches_float64(model_type, time_scale):
 @pytest.mark.parametrize("time_scale", [1.0, 2.9])
 @pytest.mark.parametrize("model_type", CLOSED_FORM)
 def test_next_event_densities_add_up_to_the_likelihood(model_type, time_scale, dtype, ties):
-    """Σ log p(t_i, m_i | prefix) + log S(T_obs | full history) == likelihood."""
-    if ties and model_type == "intensity_free":
-        pytest.skip("IntensityFree scores a tied event from the history strictly before it, "
-                    "while its predictive density conditions on the whole prefix")
+    """Σ log p(t_i, m_i | prefix) + log S(T_obs | full history) == likelihood.
+
+    For density-based models the prefix of a tied target holds the events strictly before
+    its time (their likelihood's tie convention, also used by ``evaluate_tpp``).
+    """
     model = _model(model_type, time_scale)
+    strict = isinstance(model, DensityBasedTPP)
     roles = model.token_roles
     with torch.no_grad():
         for seq in _sequences(dtype, ties=ties):
             scored = scored_event_mask(seq.to_batch(), model.predictable_mask, roles.has_origin)[0]
             total = torch.zeros((), dtype=torch.float64)
             for i in torch.nonzero(scored).flatten().tolist():
-                prefix = MVEventData(seq.time_points[:i], seq.event_types[:i])
+                n = int((seq.time_points[:i] < seq.time_points[i]).sum()) if strict else i
+                prefix = MVEventData(seq.time_points[:n], seq.event_types[:n])
                 log_p = model.density_joint(seq.time_points[i : i + 1], prefix, log=True)
                 total = total + log_p[0, seq.event_types[i]].double()
             T = torch.tensor([seq.T_obs], dtype=torch.float64)

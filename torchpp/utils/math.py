@@ -116,15 +116,19 @@ def loglinear_cumulative_intensity(
 
         = e^{\\mu_d} \\cdot \\frac{e^{b_d T} - 1}{b_d}
 
-    for each dimension ``d`` independently.  A Taylor expansion guards against
-    numerical instability when ``|b_d| < 1e-8``:
+    for each dimension ``d`` independently, using ``expm1`` so a small slope keeps full
+    precision. Where ``|b_d T|`` is so small that the third-order expansion
 
     .. math::
 
-        \\frac{e^{bT} - 1}{b} \\approx T + \\frac{b T^2}{2} + \\frac{b^2 T^3}{6}
+        \\frac{e^{bT} - 1}{b} \\approx T \\left(1 + \\frac{bT}{2} + \\frac{(bT)^2}{6}\\right)
 
-    This function is the shared core used by :class:`~torchpp.modules.intensity.LogLinearBaselineModule`
-    (and its covariate-aware variants) to avoid duplicating the Taylor guard.
+    is exact to machine precision (about ``0.014`` in float32, ``1.7e-5`` in float64), the
+    expansion is used instead; it also keeps the gradient with respect to the slope accurate
+    near zero.
+
+    Shared by :class:`~torchpp.modules.intensity.LogLinearBaselineModule` and the log-linear
+    neural heads.
 
     Args:
         mu: Log-space intercepts per dimension. Shape: ``(D,)`` or ``(..., D)``
@@ -134,19 +138,16 @@ def loglinear_cumulative_intensity(
     Returns:
         Cumulative intensities. Shape: broadcast of ``(mu, slope, T)``
     """
-    slope_near_zero = torch.abs(slope) < 1e-8
-
-    # Taylor expansion for near-zero slope: ∫₀ᵀ exp(b·t) dt ≈ T + b·T²/2 + b²·T³/6
-    # Multiplied by exp(μ) outside.
-    taylor_integral = T + slope * T**2 / 2 + slope**2 * T**3 / 6
-
-    # Closed-form for non-zero slope: (exp(b·T) - 1) / b
-    # Use a safe denominator to avoid division by zero in the masked-out positions.
-    safe_slope = torch.where(slope_near_zero, torch.ones_like(slope), slope)
-    closed_form_integral = (torch.exp(safe_slope * T) - 1) / safe_slope
-
-    time_integral = torch.where(slope_near_zero, taylor_integral, closed_form_integral)
-
+    x = slope * T
+    # Truncation error of the expansion is about x³/24; below this |x| it is under machine eps.
+    threshold = (24.0 * torch.finfo(x.dtype).eps) ** (1.0 / 3.0)
+    small = torch.abs(x) < threshold
+    taylor_integral = T * (1 + x / 2 + x**2 / 6)
+    # Masked entries get x = 0 and slope = 1, so no inf enters the unused branch or its gradient.
+    safe_slope = torch.where(small, torch.ones_like(slope), slope)
+    safe_x = torch.where(small, torch.zeros_like(x), x)
+    closed_form_integral = torch.expm1(safe_x) / safe_slope
+    time_integral = torch.where(small, taylor_integral, closed_form_integral)
     return torch.exp(mu) * time_integral
 
 

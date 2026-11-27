@@ -16,9 +16,9 @@ Adapted and modified for TorchPP:
 | TorchPP file | Adapted from (EasyTPP) |
 |---|---|
 | `torchpp/modules/nn/attnhp.py` | `torch_attnhp.py`, `torch_baselayer.py` |
-| `torchpp/modules/nn/encoder.py` (`ContTimeLSTMCell`) | `torch_nhp.py` |
+| `torchpp/modules/nn/encoder.py` (`ContTimeLSTMCell`, `GRUEncoder`) | `torch_nhp.py`, `torch_intensity_free.py` |
 | `torchpp/modules/nn/lognormal_mixture.py` | `torch_intensity_free.py` |
-| `torchpp/modules/nn/transformer.py` (THP and SAHP intensity heads) | `torch_thp.py`, `torch_sahp.py` |
+| `torchpp/modules/nn/heads.py` (`ScaledSoftplus`, `THPHead`, `SAHPHead`, `CTLSTMHead`) | `torch_baselayer.py`, `torch_thp.py`, `torch_sahp.py`, `torch_nhp.py` |
 
 EasyTPP's implementations of these models follow the original authors' code: NHP (Mei & Eisner, 2017),
 AttNHP (Yang et al., 2022), IntensityFree (Shchur et al., 2020), THP (Zuo et al., 2020) and SAHP
