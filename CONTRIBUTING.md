@@ -22,6 +22,19 @@ The model tests run over every registered model, so the full `tests/models/` tie
 slow and some cells need several GB of memory. We recommend scoping it with `-k` and running
 one file at a time. On a laptop, `-n 2` (pytest-xdist) gives enough parallelism.
 
+## Docs
+
+The documentation site is built with MkDocs. Install the pinned tooling in a separate
+environment and build with warnings as errors:
+
+```bash
+pip install -r docs/requirements.txt
+mkdocs build --strict   # writes site/ (git-ignored); `mkdocs serve` previews it locally
+```
+
+The API pages are generated from the docstrings (Google style), so a new public function needs
+a docstring that states the argument shapes and units.
+
 ## Adding a model or a dataset
 
 A new model needs one registry entry, a test configuration and a preset. The parametrized

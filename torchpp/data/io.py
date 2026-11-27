@@ -127,7 +127,9 @@ def sequences_from_records(
 
     Args:
         rows: One mapping per event.
-        sequence, time, type: Keys of the sequence id, the event time and the event type.
+        sequence: Key of the sequence id.
+        time: Key of the event time.
+        type: Key of the event type.
         t_obs: End of observation per sequence: ``None`` (the last event), a key of the rows
             (the value is read from the sequence's rows; all must agree), or a mapping
             ``{seq_id: T_obs}``.

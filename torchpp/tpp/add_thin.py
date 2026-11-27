@@ -266,8 +266,8 @@ class AddThin(GenerativeTPP):
         kernel_size: CNN kernel size.
         forecast_window: ``None`` for unconditional generation; otherwise the forecast window
             ``W`` and the model is conditioned on a GRU history embedding.
-        min_history, min_future: training/eval windows need more than this many history and
-            future events (reference: 5 and 1).
+        min_history: training/eval windows need more than this many history events (reference: 5).
+        min_future: training/eval windows need more than this many future events (reference: 1).
         time_scale: accepted for API compatibility; unused (the model works in native units).
 
     Randomness comes from the global torch RNG, as in the reference.

@@ -1095,8 +1095,11 @@ class CovConstBaselineExpKernelHawkesProcess(HawkesProcess):
     Args:
         D: Number of event types.
         covariates: Encoder of the covariates (also holds the standardisation buffers).
-        baseline_params, kernel_params, seed, terminating, dataset_stats: As in
-            :class:`ConstBaselineExpKernelHawkesProcess`.
+        baseline_params: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+        kernel_params: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+        seed: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+        terminating: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+        dataset_stats: As in :class:`ConstBaselineExpKernelHawkesProcess`.
     """
 
     def __init__(

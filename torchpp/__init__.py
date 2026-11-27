@@ -47,6 +47,7 @@ from torchpp.utils.evaluation import evaluate_tpp, format_metrics
 from torchpp.utils.forecast import forecast_metrics, forecast_samples
 from torchpp.utils.goodness_of_fit import gof_time_rescaling, mark_calibration
 from torchpp.utils.validation import is_validating, set_validation, validation
+from torchpp import plot  # noqa: F401  (matplotlib is imported lazily inside its functions)
 
 __all__ = [
     "__version__",

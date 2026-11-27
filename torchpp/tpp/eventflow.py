@@ -276,9 +276,16 @@ class EventFlow(GenerativeTPP):
         horizon: forecast window ``ΔT``. ``None`` gives the unconditional model.
         n_max: largest event count (the longest training sequence). Sets the count head's classes
             (forecasting) or the empirical count histogram's support (unconditional).
-        d_model, d_ff, n_heads, n_layers, dropout: velocity transformer.
-        count_d_model, count_d_ff, count_n_heads, count_n_layers, count_dropout: count encoder
-            (defaults: the velocity widths, ``n_layers // 2`` layers, ``dropout``).
+        d_model: velocity transformer width.
+        d_ff: velocity transformer feed-forward width.
+        n_heads: velocity transformer heads.
+        n_layers: velocity transformer layers.
+        dropout: velocity transformer dropout.
+        count_d_model: count encoder width (default: ``d_model``).
+        count_d_ff: count encoder feed-forward width (default: ``d_ff``).
+        count_n_heads: count encoder heads (default: ``n_heads``).
+        count_n_layers: count encoder layers (default: ``n_layers // 2``).
+        count_dropout: count encoder dropout (default: ``dropout``).
         alpha: OT-regulariser weight; the penalty is ``alpha / n_max**2 * mean_k p(k) (n - k)**2``.
         sigma: interpolant noise std (reference: 1e-5 forecasting, 1e-9 unconditional).
         num_steps: Euler steps (NFEs) of the sampler.

@@ -79,6 +79,8 @@ other entry points are:
 
 - [Getting started](docs/getting_started.md) covers installation, a first training run and
   using your own data.
+- [Datasets](docs/datasets.md) lists the named datasets with sources and terms and loads them with
+  `torchpp.datasets.load("taxi")`.
 - [Models](docs/models.md) explains which model to use when.
 - [Benchmarks](docs/benchmark.md) explains how to compare models and datasets under one protocol
   and test the [difference between two models](docs/benchmark.md#comparing-models-fairly).

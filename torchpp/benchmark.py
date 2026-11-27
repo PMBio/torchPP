@@ -731,7 +731,8 @@ def paired_comparison(
 
     Args:
         out_dir: Benchmark output directory.
-        model_a, model_b: Model names as in ``runs.jsonl``; differences are ``a - b``.
+        model_a: Model name as in ``runs.jsonl``; differences are ``a - b``.
+        model_b: Model name as in ``runs.jsonl``.
         dataset: Dataset name.
         num_bootstrap: Number of bootstrap resamples of the sequences.
         seed: Seed of the bootstrap resampling.

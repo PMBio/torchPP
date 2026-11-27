@@ -103,6 +103,17 @@ class _BinAccumulator:
         np.add.at(self.hit, idx, outcome)
         np.add.at(self.count, idx, 1)
 
+    def bins(self) -> Dict[str, np.ndarray]:
+        """Edges, counts, mean confidence and mean outcome per bin (NaN where a bin is empty)."""
+        n = np.maximum(self.count, 1)
+        empty = self.count == 0
+        return {
+            "edges": self.edges.copy(),
+            "count": self.count.copy(),
+            "confidence": np.where(empty, np.nan, self.conf / n),
+            "accuracy": np.where(empty, np.nan, self.hit / n),
+        }
+
     def ece(self) -> float:
         total = self.count.sum()
         if total == 0:
@@ -509,6 +520,7 @@ def mark_calibration(
     roles: Optional[TokenRoles] = None,
     batch_size: Optional[int] = None,
     device=None,
+    return_bins: bool = False,
 ) -> Dict[str, Any]:
     """Calibration and accuracy of the predicted event type on ``sequences``.
 
@@ -538,6 +550,10 @@ def mark_calibration(
         roles: Token roles overriding ``model.token_roles``.
         batch_size: Events per forward pass; ``None`` picks about 10 000 history events.
         device: Device to evaluate on; default the model's.
+        return_bins: Also return the top-label reliability bins under ``bins`` (and
+            ``marginal_bins`` when ``marginal=True`` and available), each a dict of arrays
+            ``edges`` ``(num_bins + 1,)``, ``count``, ``confidence`` (mean confidence) and
+            ``accuracy`` ``(num_bins,)``; empty bins have NaN ``confidence`` and ``accuracy``.
 
     Returns:
         Dict with ``n_events`` and the metrics above (``top_label_ece``, ``classwise_ece``,
@@ -568,6 +584,8 @@ def mark_calibration(
 
     out = {"n_events": stats.n}
     out.update(stats.result(keep, ""))
+    if return_bins:
+        out["bins"] = stats.top.bins()
     if marginal:
         if marg is not None and marg.n:
             out.update(marg.result(keep, "marginal_"))
@@ -575,4 +593,6 @@ def mark_calibration(
             out.update({"marginal_" + k: None for k in
                         ("top_label_ece", "classwise_ece", "top1_accuracy", "macro_f1",
                          "n_types_excluded_macro_f1", "mrr")})
+        if return_bins:
+            out["marginal_bins"] = marg.top.bins() if marg is not None and marg.n else None
     return out

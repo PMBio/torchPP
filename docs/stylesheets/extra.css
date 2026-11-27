@@ -1,0 +1,11 @@
+:root, [data-md-color-scheme="default"] {
+  --md-primary-fg-color: #ee4c2c;
+  --md-primary-fg-color--light: #f27a61;
+  --md-primary-fg-color--dark: #c93a1d;
+  --md-accent-fg-color: #c93a1d;
+}
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #ee4c2c;
+  --md-accent-fg-color: #f27a61;
+}
+.md-header, .md-tabs { color: #fff; }

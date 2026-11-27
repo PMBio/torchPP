@@ -470,3 +470,21 @@ def test_compiled_model_gives_same_gof_as_plain_model():
         assert a["per_type"] is not None and b["per_type"] is not None
         assert b["ks_D"] == pytest.approx(a["ks_D"], abs=1e-12)
         assert b["per_type"] == a["per_type"]
+
+
+def test_mark_calibration_return_bins():
+    model = hawkes()
+    rng = np.random.default_rng(0)
+    times = np.sort(rng.uniform(0, 20, 40))
+    types = rng.integers(0, 2, 40)
+    s = seq(times.tolist(), types.tolist())
+    base = mark_calibration(model, [s], marginal=False, num_bins=5)
+    assert "bins" not in base
+    out = mark_calibration(model, [s], marginal=False, num_bins=5, return_bins=True)
+    b = out["bins"]
+    assert b["edges"].shape == (6,) and b["count"].shape == b["confidence"].shape == b["accuracy"].shape == (5,)
+    assert b["count"].sum() == out["n_events"]
+    used = b["count"] > 0
+    ece = float((b["count"][used] * np.abs(b["accuracy"][used] - b["confidence"][used])).sum() / b["count"].sum())
+    assert ece == pytest.approx(out["top_label_ece"])
+    assert out["top_label_ece"] == pytest.approx(base["top_label_ece"])
