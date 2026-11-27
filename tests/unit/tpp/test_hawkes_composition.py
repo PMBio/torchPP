@@ -24,6 +24,7 @@ ADDITIVE = [
     "const_spline_hawkes",
     "const_piecewise_hawkes",
     "spline_spline_hawkes",
+    "lowrank_exp_hawkes",
 ]
 
 

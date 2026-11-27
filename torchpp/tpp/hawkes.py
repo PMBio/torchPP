@@ -37,6 +37,8 @@ from ..modules.intensity import (
     PiecewiseConstantKernelModule,
     MLPKernelModule,
     MLPSplineKernelModule,
+    LowRankExpKernelModule,
+    LowRankExpKernelParams,
 )
 
 # ---------------------------------------------------------------------------
@@ -1131,3 +1133,63 @@ class CovConstBaselineExpKernelHawkesProcess(HawkesProcess):
             ci_config=ci_config,
             sampling_config=sampling_config,
         )
+
+
+class LowRankExpKernelHawkesProcess(HawkesProcess):
+    """Hawkes process with a constant baseline and a non-negative low-rank exponential kernel.
+
+    .. math::
+        \\lambda_d(t) = \\mu_d + \\sum_{i:\\, t_i < t} (UV^\\top)_{d,m_i}\\,\\beta\\,e^{-\\beta(t - t_i)}
+
+    For many event types: the branching matrix :math:`\\alpha = UV^\\top` is never formed, so
+    memory is :math:`O(Dr)` and the event intensities cost :math:`O(Nr)` per sequence
+    (see :class:`~torchpp.modules.intensity.LowRankExpKernelModule`). One decay rate :math:`\\beta`
+    is shared by all type pairs.
+
+    Parameters (internal time unit): ``baseline.mu`` ``(D,)``, ``kernel.log_U``, ``kernel.log_V``
+    ``(D, rank)``, ``kernel.log_beta`` scalar. :meth:`branching_factors` returns ``(U, V)``;
+    :meth:`branching_matrix` materialises ``UV^T`` only for ``D <= kernel.max_dense_types``.
+
+    Args:
+        D: Number of event types.
+        rank: Number of factors.
+        baseline_params: Initial baseline parameters; random (or data-driven) if ``None``.
+        kernel_params: Initial factors and decay; random (or data-driven) if ``None``.
+        seed: Seed for the parameter initialisation.
+        terminating: Each event type occurs at most once per sequence.
+        dataset_stats: Statistics of the training data for a data-driven initialisation.
+    """
+
+    def __init__(
+        self,
+        D: int,
+        *,
+        rank: int = 8,
+        baseline_params: Optional[ConstantBaselineParams] = None,
+        kernel_params: Optional[LowRankExpKernelParams] = None,
+        seed: Optional[int] = None,
+        terminating: bool = False,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+        dataset_stats: Optional[DatasetStats] = None,
+    ):
+        kernel_seed = seed + 1 if seed is not None else None
+        baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
+        kernel = LowRankExpKernelModule(D, rank, kernel_params, kernel_seed, dataset_stats=dataset_stats)
+        super().__init__(
+            baseline,
+            kernel,
+            D,
+            seed=seed,
+            terminating=terminating,
+            time_scale=time_scale,
+            token_roles=token_roles,
+            ci_config=ci_config,
+            sampling_config=sampling_config,
+        )
+
+    def branching_factors(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Non-negative factors ``(U, V)``, each ``(D, rank)``, with ``branching_matrix() = U @ V.T``."""
+        return self.kernel.branching_factors()

@@ -46,6 +46,7 @@ from torchpp.training.dataset_registry import register_dataset
 from torchpp.utils.evaluation import evaluate_tpp, format_metrics
 from torchpp.utils.forecast import forecast_metrics, forecast_samples
 from torchpp.utils.goodness_of_fit import gof_time_rescaling, mark_calibration
+from torchpp.utils.ll_decomposition import dataset_tie_report, ll_decomposition
 from torchpp.utils.validation import is_validating, set_validation, validation
 from torchpp import plot  # noqa: F401  (matplotlib is imported lazily inside its functions)
 
@@ -77,6 +78,8 @@ __all__ = [
     "register_dataset",
     "gof_time_rescaling",
     "mark_calibration",
+    "ll_decomposition",
+    "dataset_tie_report",
     "save_model",
     "load_model",
     "MODEL_REGISTRY",

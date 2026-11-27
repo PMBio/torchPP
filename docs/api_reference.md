@@ -35,7 +35,7 @@ from torchpp import (
     create_model, register_model, MODEL_REGISTRY, MODEL_ALIASES, VALID_MODEL_TYPES,
     fit, FitResult, save_model, load_model,
     # evaluation and input checks
-    evaluate_tpp, gof_time_rescaling, mark_calibration, set_validation, validation, is_validating,
+    evaluate_tpp, gof_time_rescaling, mark_calibration, ll_decomposition, dataset_tie_report, set_validation, validation, is_validating,
     # datasets
     TPPDataset, BenchmarkDataset,
 )
@@ -327,6 +327,12 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   scores, in native units. `max_events` scores a random subset drawn with `seed`. The returned
   keys (`ks_D`, `ks_pvalue`, `pce`, `top_label_ece`, `classwise_ece`, `mrr`, ...) are defined in
   [Metrics → Goodness of fit and calibration](./metrics.md#goodness-of-fit-and-calibration).
+- **`ll_decomposition(model, sequences, *, gap_thresholds=(0.0, 1e-3), mean_gap=None, return_per_event=False, batch_size=None, device=None) -> dict`**
+  and **`dataset_tie_report(sequences, *, gap_thresholds=(0.0, 1e-3)) -> dict`**
+  ([`ll_decomposition.py`](../torchpp/utils/ll_decomposition.py), also exported from `torchpp`):
+  per-event log-likelihood contributions grouped by the gap to the previous event (ties and
+  near-zero gaps), and the data-only tie statistics. Keys in
+  [Metrics → Ties and where the log-likelihood comes from](./metrics.md#ties-and-where-the-log-likelihood-comes-from).
 - **`forecast_samples(model, sequences, *, horizon, num_samples=50, min_context=1, seed=0, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None) -> list[ForecastRecord]`**
   and **`forecast_metrics(model, sequences, *, horizon, num_samples=50, seed=0, min_context=1, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None, auroc_score='prob', min_positives=1) -> dict`**
   ([`forecast.py`](../torchpp/utils/forecast.py), also exported from `torchpp`): draw `num_samples`

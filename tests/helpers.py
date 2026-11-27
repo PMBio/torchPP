@@ -24,6 +24,7 @@ from torchpp.tpp.baseline import (
 from torchpp.tpp.hawkes import (
     CovConstBaselineExpKernelHawkesProcess,
     ConstBaselineExpKernelHawkesProcess,
+    LowRankExpKernelHawkesProcess,
     LogLinearBaselineExpKernelHawkesProcess,
     SplineBaselineExpKernelHawkesProcess,
     PiecewiseBaselineExpKernelHawkesProcess,
@@ -349,6 +350,7 @@ _BUILDERS = {
     "cov_const_exp_hawkes": lambda d, s, t: CovConstBaselineExpKernelHawkesProcess(
         D=d, covariates=_cov_encoder(), seed=s, terminating=t
     ),
+    "lowrank_exp_hawkes": lambda d, s, t: LowRankExpKernelHawkesProcess(D=d, rank=2, seed=s, terminating=t),
     # Generative family: unmarked, so ``d`` is ignored (D = 1); small networks.
     "add_thin": lambda d, s, t: AddThin(
         max_time=10.0, n_max=8, steps=4, hidden_dims=16, encoder_layer=1, mix_components=2, seed=s, terminating=t

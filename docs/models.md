@@ -131,6 +131,25 @@ model.branching_matrix()                               # fitted alpha
 
 The decay rates $\beta$ stay at their current values unless `fit_beta=True`, which updates each $\beta_{d,k}$ separately by a one-dimensional search on the expected complete-data log-likelihood. The log-likelihood is non-decreasing, and a fixed point of the EM is a stationary point of the library's likelihood in $\mu$ and $\alpha$ for fixed $\beta$. The tests check this against the gradient of `model.likelihood` and against L-BFGS, and recovery of the true branching matrix on `simulate_mv_hawkes` data. EM converges linearly; for large data it is a good initialiser for the gradient-based fit.
 
+### Low-rank Hawkes for many event types
+
+With $D$ in the thousands (diagnosis or medication codes) the $D\times D$ branching matrix of `const_exp_hawkes` is too large to store, fit or interpret. `lowrank_exp_hawkes` (`LowRankExpKernelHawkesProcess`, experimental) restricts it to a non-negative low-rank form:
+
+$$\lambda_d(t) = \mu_d + \sum_{t_i<t} (UV^\top)_{d,m_i}\,\beta\,e^{-\beta(t-t_i)},\qquad U,V\in\mathbb{R}_{\ge0}^{D\times r},$$
+
+with $r$ set by `arch.kernel.rank` (default 8).
+
+- **Non-negative factors.** `U` and `V` go through a softplus, so $\alpha=UV^\top\ge0$: the process stays additive (closed-form cumulative intensity, branching-ratio reading) and the factors read as loadings on $r$ latent groups. A signed `U V^T + b` would need a link and a numerical integral. The price is that a non-negative matrix can have non-negative rank above its rank; `rank=D` removes the restriction.
+- **One shared decay rate $\beta$.** The history enters every intensity through the $r$-dimensional state $z(t)=\sum_{t_j<t}V_{m_j}\beta e^{-\beta(t-t_j)}$, so $\lambda_d(t)=\mu_d+U_d\cdot z(t)$. A scan over the events gives the intensity at every event in $O(Nr)$ time and memory per sequence, with $O(Dr)$ parameters and no $D\times D$ tensor. A decay per source type (or pair) needs one state per distinct rate, $O(ND)$ or more, so it is not offered; the cost is a single time scale for all type pairs. Fit heterogeneous time scales with `const_exp_hawkes` on a smaller vocabulary.
+- **Readout.** `model.branching_factors()` returns `(U, V)`, each `(D, rank)`. `model.branching_matrix()` and `kernel_values` materialise $D\times D$ and `branching_matrix()` raises above `kernel.max_dense_types` (4096).
+
+```python
+model = create_model("lowrank_exp_hawkes", D=5000, arch={"kernel": {"rank": 16}}, seed=0)
+U, V = model.branching_factors()   # (5000, 16) each
+```
+
+The intensities, cumulative intensity and interval integrals agree with `const_exp_hawkes` (same $\alpha$ and $\beta$) to 1e-10 in float64 when `rank = D`. `fit_hawkes_em` does not apply to it.
+
 ## Covariates
 
 Sequences can carry static covariates (`MVEventData.covariates`, see [Data](./data.md)). Two

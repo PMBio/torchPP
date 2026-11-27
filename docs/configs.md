@@ -40,7 +40,7 @@ configs/
 ├── default_fit.yaml   # base training stack (batching, eval on the first 1000 test sequences)
 ├── default_eval.yaml  # base evaluation stack
 ├── demo.yaml          # every field with its default and a one-line comment
-├── model/             # one YAML per model_type (36 files); each names its training family
+├── model/             # one YAML per model_type (37 files); each names its training family
 ├── data/              # the seven benchmark datasets (taxi, stackoverflow, retweet, amazon,
 │                      #   taobao, earthquake, volcano) and the 13 unmarked_* ones
 ├── training/          # classical | neural | generative (picked by the model preset) | smoke (10 steps) | lbfgs
@@ -176,6 +176,7 @@ The following sections are present only in the models built from the correspondi
 |---|---|---|
 | `arch.baseline` | spline / piecewise baselines (`spline_*`, `piecewise_*`, `inhibitive_spline_*`) | `num_knots` (5), `T_factor` (1.0): extent = `T_factor × sequence_time_p95` |
 | `arch.kernel` | spline / piecewise kernels (`*_spline_hawkes`, `const_piecewise_hawkes`) | `num_knots` (4), `T_factor` (5.0): extent = `T_factor × inter_event_time_p95`, `knot_schedule` (`geometric`), `knot_power` (2.0) |
+| `arch.kernel` | `lowrank_exp_hawkes` | `rank` (8): number of non-negative factors of the branching matrix |
 | `arch.kernel` | `inhibitive_spline_mlp_hawkes` | `emb_dim` (32), `time_emb_dim` (32), `n_hidden` (64), `n_layers` (2) |
 | `arch.kernel` | `inhibitive_spline_mlpspline_hawkes` | the spline-kernel fields plus `emb_dim`, `n_hidden`, `n_layers` |
 | `arch.link` | `inhibitive_*` | `softplus` (default), `relu`, `exp` (`clamping_fn` is a deprecated alias) |

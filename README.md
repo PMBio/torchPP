@@ -19,7 +19,7 @@ they can be compared directly.
 
 **Why TorchPP**
 
-- **One interface for 36 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
+- **One interface for 37 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
   (THP, SAHP, NHP, AttNHP, RMTPP, FullyNN, IntensityFree, an experimental neural-ODE TPP) and
   experimental generative baselines for unmarked data (Add-Thin, EventFlow, EdiTPP; no
   likelihood) share the calls for intensity, likelihood and sampling. Intensity-based and
@@ -81,6 +81,7 @@ other entry points are:
 - [Datasets](docs/datasets.md) lists the named datasets with sources and terms and loads them with
   `torchpp.datasets.load("taxi")`.
 - [Models](docs/models.md) explains which model to use when.
+- [Model cards](docs/model_cards.md) tabulates the properties of every registered model.
 - [Benchmarks](docs/benchmark.md) explains how to compare models and datasets under one protocol
   and test the [difference between two models](docs/benchmark.md#comparing-models-fairly).
 - [Plotting](docs/plotting.md) shows the plot functions with a gallery.
@@ -247,7 +248,7 @@ The table below lists a selection of the models.
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
 | | `cov_intensity_free` | `IntensityFreeProcess` | IntensityFree on a covariate-initialised GRU (experimental) |
 
-All 36 types are defined in the model registry (`torchpp/training/registry.py`,
+All 37 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 

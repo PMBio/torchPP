@@ -144,6 +144,73 @@ marks = tpp.mark_calibration(model, test_sequences, max_events=10_000)
 print(marks["top_label_ece"], marks["classwise_ece"], marks["macro_f1"])
 ```
 
+## Ties and where the log-likelihood comes from
+
+A density that can put mass at a zero or near-zero gap earns a large log-likelihood from
+events that arrive together with their predecessor, such as the items of one basket or the
+retweets of one second, without predicting anything about them. On a dataset with many ties
+(see the tie fractions in the [dataset cards](./data.md)) this share can dominate
+`ll_per_event` and make models look better or worse than their predictions justify. Report the
+decomposition next to the log-likelihood, together with a prediction metric.
+
+`dataset_tie_report(sequences)` needs only data: the fraction of zero gaps (`tie_fraction`), of
+sequences with a tie (`frac_seqs_with_ties`), the largest group of events at one time
+(`max_tie_group`) and the fraction of gaps at or below `threshold * mean_gap` for each positive
+threshold in `gap_thresholds` (default `(0.0, 1e-3)`, native time units).
+
+`ll_decomposition(model, sequences)` needs a fitted intensity- or density-based model (a
+generative model raises `NotImplementedError`) with every type predictable and none ignored.
+Each scored event contributes $\log p(t_i, m_i \mid \mathcal{H}_i)$, split into the time part
+$\log p(t_i \mid \mathcal{H}_i)$ and the mark part $\log p(m_i \mid t_i, \mathcal{H}_i)$; the
+censored tail $\log S(T \mid \mathcal{H}_N)$ counts to the time part. The contributions are the
+model's own `density_joint`, so a tied target is predicted from the events strictly before its
+time, as in [How targets are scored](#how-targets-are-scored). Contributions plus tails equal
+`model.likelihood` summed over the sequences; `residual` is the largest per-sequence deviation
+and should be at rounding level (about `1e-6` relative in float32, and the size of the
+quadrature error for a model with a numerically integrated cumulative intensity).
+
+Events are grouped by the gap to the previous event of the sequence (for the first event of a
+model with an origin, the wait from 0). `tied` is the group with gap 0 and `near_zero` has one
+group per positive threshold, a gap of at most `threshold * mean_gap` with `mean_gap` the mean
+gap between consecutive events of the dataset. Each group reports
+
+| key | meaning |
+|---|---|
+| `n`, `fraction` | number and share of scored events in the group |
+| `share_ll`, `share_time_ll` | the group's summed contribution divided by the total log-likelihood, and by the total time part |
+| `mean_ll`, `mean_ll_rest` | mean joint contribution of the events in the group and of the others |
+| `ll_per_event_excluding` | log-likelihood per event with the group's events removed from sum and count (the censored tail stays) |
+
+A share above the group's `fraction` means the group is worth more than its size; a share above 1
+means the other events together contribute with the opposite sign. Shares divide by the total,
+so read them together with the sign of `ll_per_event`. `ll_per_event_excluding` is a diagnostic
+for how much a group inflates the headline number and not a replacement metric: it conditions
+on a property of the target and is not comparable across datasets.
+
+A synthetic example: 20 sequences of 40 Poisson bursts, where half of the events get a
+near-duplicate $10^{-4}$ later (35% of the events have a gap below `1e-3` of the mean gap and
+there are no exact ties). A Poisson process and IntensityFree are fitted for 200 Adam steps on
+all sequences.
+
+```python
+import torchpp as tpp
+
+print(tpp.dataset_tie_report(sequences, gap_thresholds=(0.0, 1e-3))["near_zero"][0]["fraction"])  # 0.349
+r = tpp.ll_decomposition(model, sequences, gap_thresholds=(0.0, 1e-3))
+near = r["near_zero"][0]
+print(r["ll_per_event"], near["share_ll"], near["mean_ll"], near["mean_ll_rest"], near["ll_per_event_excluding"])
+```
+
+| model | `ll_per_event` | share of near-zero events | `share_ll` | `mean_ll` near zero | `mean_ll` rest | `ll_per_event_excluding` |
+|---|---|---|---|---|---|---|
+| Poisson | -2.24 | 0.349 | 0.00 | -0.00 | -3.39 | -3.44 |
+| IntensityFree | 0.76 | 0.349 | 3.17 | 6.88 | -2.49 | -2.52 |
+
+Under Poisson a near-zero gap is worth $\log \mu_m$, so the group's contribution is exact
+and small (here the fitted rate is close to 1). IntensityFree learns a mixture component at
+the duplicate gap and earns 6.9 nats per near-zero event. Its positive `ll_per_event` comes from these
+events: without them it is -2.52 against -3.44 for Poisson, a gap of 0.9 nats per event instead of 3.0.
+
 ## Long-horizon forecasting
 
 The next-event metrics condition on the true history at every event. `tpp.forecast_metrics` asks

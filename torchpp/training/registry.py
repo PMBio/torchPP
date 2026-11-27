@@ -30,6 +30,7 @@ from torchpp.tpp.baseline import (
 from torchpp.tpp.hawkes import (
     CovConstBaselineExpKernelHawkesProcess,
     ConstBaselineExpKernelHawkesProcess,
+    LowRankExpKernelHawkesProcess,
     ConstBaselinePiecewiseKernelHawkesProcess,
     ConstBaselineSplineKernelHawkesProcess,
     InhibitiveConstBaselineExpKernelHawkesProcess,
@@ -543,6 +544,14 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "cov_intensity_free": _spec(
         IntensityFreeProcess, "IntensityFree on a GRU whose initial state is set by static covariates (experimental)",
         A.CovariateIntensityFreeArchConfig, _cov_intensity_free, lambda arch: "cov_intensity_free", experimental=True,
+    ),
+    "lowrank_exp_hawkes": _spec(
+        LowRankExpKernelHawkesProcess,
+        "Hawkes process for many event types, constant baseline + non-negative low-rank exponential kernel (experimental)",
+        A.LowRankKernelArchConfig,
+        lambda arch, c: LowRankExpKernelHawkesProcess(D=c.D, rank=arch.kernel.rank, dataset_stats=c.stats, **c.kw),
+        lambda arch: f"lowrank_r{arch.kernel.rank}_exp_hawkes",
+        experimental=True,
     ),
     # --- Generative (non-autoregressive) models; unmarked, no likelihood ---
     "add_thin": _spec(

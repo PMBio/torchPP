@@ -28,6 +28,7 @@ from torchpp.tpp.baseline import (
 from torchpp.tpp.hawkes import (
     CovConstBaselineExpKernelHawkesProcess,
     ConstBaselineExpKernelHawkesProcess,
+    LowRankExpKernelHawkesProcess,
     ConstBaselinePiecewiseKernelHawkesProcess,
     ConstBaselineSplineKernelHawkesProcess,
     HawkesProcess,
@@ -80,6 +81,7 @@ __all__ = [
     "PiecewisePoissonProcess",
     # Hawkes processes
     "ConstBaselineExpKernelHawkesProcess",
+    "LowRankExpKernelHawkesProcess",
     "LogLinearBaselineExpKernelHawkesProcess",
     "SplineBaselineExpKernelHawkesProcess",
     "PiecewiseBaselineExpKernelHawkesProcess",

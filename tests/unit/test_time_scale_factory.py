@@ -41,7 +41,7 @@ def test_create_model_stamps_time_scale_from_stats():
     """create_model sets time_scale = training mean inter-event time (raw units)."""
     stats = _synth_stats()
     arch = None
-    for mt in ["const_exp_hawkes", "neural_log_linear", "nhp", "intensity_free"]:
+    for mt in ["const_exp_hawkes", "lowrank_exp_hawkes", "neural_log_linear", "nhp", "intensity_free"]:
         model = create_model(mt, D=3, arch=arch, terminating=False, seed=0, dataset_stats=stats)
         assert abs(float(model.time_scale) - stats.mean_inter_event_time) < 1e-6, mt
 

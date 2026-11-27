@@ -184,7 +184,7 @@ def _build_prediction_items(
 
     Each item holds ``history`` (the events before the target), ``target_time``,
     ``target_type``, ``valid`` (False for a type in ``ignore_indices``), ``history_length``,
-    ``seq_index`` and ``shareable`` (whether the history's encoding can be read from the full
+    ``seq_index``, ``event_index`` (position of the target in its sequence) and ``shareable`` (whether the history's encoding can be read from the full
     sequence's). Items are sorted by descending history length so batches pad little.
     """
     _ignore = set(ignore_indices) if ignore_indices else set()
@@ -215,6 +215,7 @@ def _build_prediction_items(
                     "valid": bool(int(target_type) not in _ignore),
                     "history_length": n_hist,
                     "seq_index": seq_index,
+                    "event_index": idx,
                     # The full-sequence encoding of the history equals the history's own one
                     # unless the last history event is tied with the target (an inclusive time
                     # mask then lets it see the target).

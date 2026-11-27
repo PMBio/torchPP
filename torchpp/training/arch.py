@@ -240,6 +240,19 @@ class InhibitiveMLPSplineKernelArchConfig(InhibitiveArchConfig):
 
 
 @dataclass
+class LowRankKernelConfig:
+    """Non-negative low-rank branching matrix ``alpha = U V^T``."""
+
+    rank: int = 8
+    """Number of factors ``r``; parameters grow as ``2 D r``."""
+
+
+@dataclass
+class LowRankKernelArchConfig(IntensityArchConfig):
+    kernel: LowRankKernelConfig = field(default_factory=LowRankKernelConfig)
+
+
+@dataclass
 class NeuralArchConfig(IntensityArchConfig):
     """Transformer encoder with a head that has no settings."""
 

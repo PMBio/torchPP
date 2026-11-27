@@ -1,0 +1,8 @@
+# Hawkes process for many event types: constant baseline + non-negative low-rank exponential kernel.
+# Branching matrix alpha = U V^T (rank r), one shared decay rate; O(N r) per sequence. Experimental.
+model_type: lowrank_exp_hawkes
+training_preset: classical   # training/classical.yaml (overridden by -c training/... and training.*=...)
+
+# arch:
+#   kernel:
+#     rank: 8

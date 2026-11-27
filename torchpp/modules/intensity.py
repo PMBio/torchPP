@@ -2705,3 +2705,232 @@ class MLPKernelModule(KernelIntensityModule):
         out.view(-1).scatter_add_(0, recv_flat, recv_vals)
 
         return out  # (B, N)
+
+
+# =============================================================================
+# Low-rank exponential kernel
+# =============================================================================
+
+
+@dataclass
+class LowRankExpKernelParams:
+    U: torch.Tensor  # Shape: (D, r), non-negative: target loadings
+    V: torch.Tensor  # Shape: (D, r), non-negative: source loadings
+    beta: torch.Tensor  # Shape: (), positive: decay rate shared by all type pairs
+
+
+class LowRankExpKernelModule(KernelIntensityModule):
+    """Exponential kernel with a non-negative low-rank branching matrix, for many event types.
+
+    .. math::
+        \\phi_{d,k}(\\Delta t) = \\alpha_{d,k}\\,\\beta\\,e^{-\\beta \\Delta t},
+        \\qquad \\alpha = U V^\\top,\\quad U, V \\in \\mathbb{R}_{\\ge 0}^{D \\times r}.
+
+    ``U`` and ``V`` are stored through a softplus, so ``alpha`` is non-negative (the process stays
+    additive and the factors read as non-negative loadings of ``r`` latent "topics": ``V[k]`` says
+    which topics a type-``k`` event excites, ``U[d]`` how strongly type ``d`` responds to each).
+    The decay rate ``beta`` is one scalar for all type pairs.
+
+    The shared ``beta`` is what makes the cost linear: the history enters every intensity through
+    the ``r``-dimensional decayed state ``z(t) = Σ_{t_j<t} V[m_j] β e^{-β(t-t_j)}``, and
+    ``λ_d(t) = U[d] · z(t)``. Memory is ``O(D r)`` for the parameters and ``O(N r)`` per sequence,
+    time ``O(N r)`` for the event intensities, never a ``D x D`` tensor. A decay rate per source
+    type (or per pair) would need one state per distinct rate (``O(N D)`` or ``O(N D^2)``), so it
+    is not offered; heterogeneous time scales are the price of the ``O(N r)`` cost. ``alpha`` can
+    represent any non-negative matrix of rank at most ``r`` only up to the non-negative rank,
+    which can exceed ``r`` (use ``r = D`` for no restriction).
+
+    Parameters (internal time unit): ``log_U``, ``log_V`` ``(D, r)``, ``log_beta`` scalar.
+
+    Args:
+        D: Number of event types.
+        rank: Number of factors ``r``.
+        params: Initial non-negative factors and decay; random (or data-driven) if ``None``.
+        seed: Random seed.
+        dataset_stats: When given, ``beta = 1 / mean_inter_event_time``.
+    """
+
+    # Events per chunk of the scan.
+    scan_chunk: int = 512
+    # ``branching_matrix`` refuses to materialise ``D x D`` above this many types.
+    max_dense_types: int = 4096
+
+    def __init__(
+        self,
+        D: int,
+        rank: int = 8,
+        params: Optional[LowRankExpKernelParams] = None,
+        seed: Optional[int] = None,
+        dataset_stats: Optional[DatasetStats] = None,
+    ):
+        super().__init__(D)
+        if rank < 1:
+            raise ValueError(f"rank must be >= 1, got {rank}")
+        self.rank = rank
+        if params is None:
+            U, V, beta = self._init_random_params(D, rank, init_generator(seed), dataset_stats)
+        else:
+            U, V, beta = params.U, params.V, params.beta
+            if U.shape != (D, rank) or V.shape != (D, rank):
+                raise ValueError(f"U and V must have shape ({D}, {rank}); got {tuple(U.shape)} and {tuple(V.shape)}")
+        # Exact zeros have no softplus preimage; the clamp changes a factor by at most 1e-12.
+        self.log_U = nn.Parameter(inverse_softplus(U.clamp(min=1e-12)))
+        self.log_V = nn.Parameter(inverse_softplus(V.clamp(min=1e-12)))
+        self.log_beta = nn.Parameter(inverse_softplus(torch.as_tensor(beta, dtype=U.dtype).reshape(())))
+
+    @staticmethod
+    def _init_random_params(D, rank, generator, dataset_stats):
+        """Random positive factors scaled to a branching ratio of 0.5; ``beta`` from the data."""
+        U = torch.rand(D, rank, generator=generator) + 0.1
+        V = torch.rand(D, rank, generator=generator) + 0.1
+        # Non-zero eigenvalues of U V^T are those of the (r, r) matrix V^T U.
+        radius = torch.linalg.eigvals(V.T @ U).abs().max()
+        U = U * (0.5 / radius)
+        if dataset_stats is not None:
+            beta = torch.tensor(1.0 / max(dataset_stats.mean_inter_event_time, 1e-9))
+        else:
+            beta = 1.0 / (torch.rand((), generator=generator) * (10 - 1 / 12) + 1 / 12)
+        return U, V, beta
+
+    def transform_params(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return ``(U, V, beta)``: non-negative ``(D, r)`` factors and the positive scalar decay."""
+        return F.softplus(self.log_U), F.softplus(self.log_V), F.softplus(self.log_beta)
+
+    def branching_factors(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Factors ``(U, V)`` with ``alpha = U @ V.T``, each ``(D, r)``; ``alpha[d, k]`` = offspring of type ``d``
+        per type-``k`` event. Does not build a ``D x D`` tensor."""
+        U, V, _ = self.transform_params()
+        return U, V
+
+    def branching_matrix(self, max_dense_types: Optional[int] = None) -> torch.Tensor:
+        """Dense ``alpha = U V^T``, ``(D, D)`` ``[target, source]`` (internal time has no effect on it).
+
+        Raises ``ValueError`` when ``D`` exceeds ``max_dense_types`` (default :attr:`max_dense_types`);
+        use :meth:`branching_factors` for large ``D``.
+        """
+        limit = self.max_dense_types if max_dense_types is None else max_dense_types
+        if self.D > limit:
+            raise ValueError(
+                f"D={self.D} exceeds max_dense_types={limit}; use branching_factors() or raise the limit."
+            )
+        U, V, _ = self.transform_params()
+        return U @ V.T
+
+    # ------------------------------------------------------------------ scan
+
+    def _states(self, query_times: torch.Tensor, ts: BatchedMVEventData):
+        """Decayed and cumulative source loadings strictly before every query, in ``O(N r)``.
+
+        For queries ``x`` (``(B, Q)``, any order) returns float64 ``S`` and ``C``, each ``(B, Q, r)``:
+        ``S = Σ_{t_j<x} V[m_j] e^{-β(x - t_j)}`` and ``C = Σ_{t_j<x} V[m_j]``. Padded events never
+        contribute and events tied with ``x`` are excluded. Within a chunk of ``scan_chunk`` events
+        ``S`` is a log-cumulative-sum relative to the chunk's first event; chunks are chained by a
+        carry decayed by the gap between chunk starts, so every exponentiated exponent is non-positive.
+        """
+        B, Q = query_times.shape
+        N = ts.time_points.shape[1]
+        r = self.rank
+        _, V, beta = self.transform_params()
+        V, beta = V.double(), beta.double()
+        mask = ts.event_mask
+        dev = ts.time_points.device
+        types = ts.event_types_idx_safe
+        neg = -1e30  # finite stand-in for log 0 (keeps logcumsumexp gradients finite)
+
+        tp_cmp = ts.time_points.masked_fill(~mask, float("inf")).contiguous()
+        n_before = torch.searchsorted(tp_cmp, query_times.contiguous(), right=False)  # (B, Q)
+        # Padding takes the last real time, so the times stay non-decreasing.
+        tp = torch.cummax(ts.time_points.double().masked_fill(~mask, 0.0), dim=1).values
+
+        v_ev = V[types].masked_fill(~mask.unsqueeze(-1), 0.0)  # (B, N, r)
+        cum_v = torch.cat([v_ev.new_zeros(B, 1, r), torch.cumsum(v_ev, dim=1)], dim=1)  # (B, N+1, r)
+        rows = torch.arange(B, device=dev).unsqueeze(1)
+        C = cum_v[rows, n_before]  # (B, Q, r)
+
+        Cn = max(1, min(self.scan_chunk, N))
+        nc = -(-N // Cn)
+        Np = nc * Cn
+        logv = torch.log(v_ev).masked_fill(~mask.unsqueeze(-1), neg)
+        if Np > N:
+            tp = torch.cat([tp, tp[:, -1:].expand(B, Np - N)], dim=1)
+            logv = torch.cat([logv, logv.new_full((B, Np - N, r), neg)], dim=1)
+        tp = tp.view(B, nc, Cn)
+        start = tp[:, :, 0]  # (B, nc)
+        logw = logv.view(B, nc, Cn, r) + beta * (tp - start.unsqueeze(-1)).unsqueeze(-1)
+        cum = torch.logcumsumexp(logw, dim=2)  # (B, nc, Cn, r), inclusive within the chunk
+
+        gap = (start[:, 1:] - start[:, :-1]).clamp(min=0).unsqueeze(-1)  # (B, nc-1, 1)
+        decay = torch.exp(-beta * gap)
+        add = torch.exp(cum[:, :-1, -1] - beta * gap)  # (B, nc-1, r)
+        carry = [cum.new_zeros(B, r)]
+        for c in range(nc - 1):
+            carry.append(carry[-1] * decay[:, c] + add[:, c])
+        carry = torch.stack(carry, dim=1)  # (B, nc, r)
+
+        idx = (n_before - 1).clamp(min=0)  # last past event
+        chunk = idx // Cn
+        lag = (query_times.double() - start[rows, chunk]).clamp(min=0).unsqueeze(-1)  # (B, Q, 1)
+        cum_q = cum.view(B, Np, r)[rows, idx]
+        S = torch.exp(cum_q - beta * lag) + carry[rows, chunk] * torch.exp(-beta * lag)
+        S = torch.where((n_before > 0).unsqueeze(-1), S, torch.zeros_like(S))
+        return S, C
+
+    def _out_dtype(self, query_times: torch.Tensor) -> torch.dtype:
+        return torch.promote_types(self.log_U.dtype, query_times.dtype)
+
+    # ------------------------------------------------------------ intensities
+
+    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """``λ_d(t) = Σ_{t_i<t} α_{d,m_i} β e^{-β(t-t_i)}`` at one time per sequence.  ``(B,)`` -> ``(B, D)``."""
+        return self.intensities_at_queries(t.unsqueeze(1), ts).squeeze(1)
+
+    def intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Kernel intensity at Q query times per sequence.  ``(B, Q)`` -> ``(B, Q, D)``."""
+        B, Q = query_times.shape
+        N = ts.time_points.shape[1] if len(ts) > 0 else 0
+        if N == 0:
+            return torch.zeros(B, Q, self.D, device=query_times.device, dtype=self._out_dtype(query_times))
+        U, _, beta = self.transform_params()
+        S, _ = self._states(query_times, ts)
+        out = torch.einsum("bqr,dr->bqd", S, U.double()) * beta.double()
+        return out.to(self._out_dtype(query_times))
+
+    def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """``Σ_{t_j<t_i} α_{m_i,m_j} β e^{-β(t_i-t_j)}`` at every event in ``O(N r)``.  ``(B, N)``."""
+        U, _, beta = self.transform_params()
+        S, _ = self._states(ts.time_points, ts)  # (B, N, r)
+        out = (S * U.double()[ts.event_types_idx_safe]).sum(dim=2) * beta.double()
+        return out.masked_fill(~ts.event_mask, 0.0).to(self._out_dtype(ts.time_points))
+
+    # ------------------------------------------------------ cumulative intensity
+
+    def _ci_at(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """``Λ_d`` at times ``T`` of shape ``(B, Q, D)`` or ``(B, Q)`` -> ``(B, Q, D)``.
+
+        ``Λ_d(T) = Σ_{t_i<T} α_{d,m_i}(1 - e^{-β(T-t_i)}) = U[d] · (C(T) - S(T))``; with one end time
+        per type (``(B, Q, D)``) the state is evaluated at ``Q·D`` times, still without a pair tensor.
+        """
+        U, _, _ = self.transform_params()
+        U = U.double()
+        B, Q = T.shape[:2]
+        if T.dim() == 2:
+            S, C = self._states(T, ts)
+            out = torch.einsum("bqr,dr->bqd", C - S, U)
+        else:
+            S, C = self._states(T.reshape(B, -1), ts)
+            A = (C - S).view(B, Q, self.D, self.rank)
+            out = (A * U).sum(dim=3)
+        return out.to(torch.promote_types(self.log_U.dtype, T.dtype))
+
+    def _cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """``Λ_d(T_d)`` for end times ``T`` ``(B, D)``.  ``(B, D)``."""
+        if ts.time_points.shape[1] == 0:
+            return torch.zeros_like(T)
+        return self._ci_at(T.unsqueeze(1), ts).squeeze(1)
+
+    def cumulative_intensity_at(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """``Λ_d(T)`` at Q end times, ``(B, Q)`` or ``(B, Q, D)`` -> ``(B, Q, D)``."""
+        B, Q = T.shape[:2]
+        if ts.time_points.shape[1] == 0 or Q == 0:
+            return torch.zeros(B, Q, self.D, device=T.device, dtype=T.dtype)
+        return self._ci_at(T, ts)

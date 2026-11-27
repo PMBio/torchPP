@@ -10,7 +10,7 @@ from typing import Optional
 
 import torch
 
-from torchpp.modules.intensity import ExpKernelModule
+from torchpp.modules.intensity import ExpKernelModule, LowRankExpKernelModule
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 from torchpp.utils.math import right_limit
 
@@ -82,6 +82,8 @@ def branching_matrix(model, rate_scale: bool, t_max: Optional[float] = None, num
     if isinstance(kernel, ExpKernelModule):
         alpha, _ = kernel.transform_params()
         internal = alpha.to(dtype)  # ∫ α β e^{-βΔt} dΔt = α
+    elif isinstance(kernel, LowRankExpKernelModule):
+        internal = kernel.branching_matrix().to(dtype)  # α = U V^T
     else:
         support = kernel.breakpoints()
         try:

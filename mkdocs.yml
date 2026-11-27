@@ -86,6 +86,7 @@ nav:
       - Introduction: introduction.md
       - Getting started: getting_started.md
       - Models: models.md
+      - Model cards: model_cards.md
       - Data: data.md
       - Datasets: datasets.md
       - Metrics: metrics.md
@@ -121,6 +122,7 @@ nav:
       - Covariates: api/covariates.md
       - Evaluation: api/evaluation.md
       - Goodness of fit: api/goodness_of_fit.md
+      - Likelihood decomposition: api/ll_decomposition.md
       - Forecasting: api/forecast.md
       - Data: api/data.md
       - Synthetic data: api/synthetic.md
