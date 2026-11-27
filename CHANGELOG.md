@@ -112,6 +112,21 @@
   only when run; terms are the original publishers'), the papers' metrics in
   `torchpp.utils.unmarked_metrics` (needs scipy), `configs/training/generative.yaml` and
   `DatasetStats.max_events_per_sequence`.
+- `torchpp.plot` (needs matplotlib): `plot_events`, `plot_intensity`, `plot_forecast`,
+  `plot_kernels`, `plot_branching_matrix`, `plot_qq` and `plot_reliability`, with one
+  colour-blind-safe palette for the event types; the axis label says "time" unless `time_unit` is
+  given. `mark_calibration(..., return_bins=True)` also returns the reliability bins. The
+  gallery is in `docs/assets/gallery/` (`scripts/make_gallery.py`). See `docs/plotting.md`.
+- `torchpp.datasets`: a catalogue of the named datasets (EasyTPP, unmarked and synthetic) with
+  source, citation, terms and download command, and one-call loading
+  (`datasets.load("taxi", "train")`, `list_datasets`, `info`, `card`). Nothing is downloaded
+  unless `download=True`. See `docs/datasets.md`.
+- Documentation site built from `docs/` with MkDocs (`mkdocs.yml`; the API reference is
+  generated from the docstrings, the notebooks are included unexecuted).
+- Benchmark tuning: `tune(model, dataset, space=..., num_trials=...)` and `run_benchmark(...,
+  tune={...})` run a seeded, resumable random search scored on the validation split only, with
+  `default_space(model_type)`; tuned runs are marked `tuned` in the records and `(tuned)` in the
+  summaries, and the evaluation protocol id is unchanged.
 
 **Changed** (may need changes in your code)
 
@@ -166,6 +181,9 @@
   `FutureWarning`. `num_event_types` is ignored and emits a `FutureWarning`.
 - The trainer reports the validation quantity of a generative model as a loss ("Val loss",
   `val/loss`, `best_val_loss`); other models are unchanged.
+- The benchmark download script exposes `fetch_benchmark(name, out_dir)` for one dataset, which
+  `main()` and `torchpp.datasets.load(..., download=True)` both call; command-line use is
+  unchanged.
 
 **Fixed**
 

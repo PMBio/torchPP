@@ -2,7 +2,7 @@
 # Marten Lienen & Technical University of Munich), MIT License; modified for TorchPP. See THIRD_PARTY_NOTICES.md.
 """Prepare the unmarked TPP benchmarks used by Add-Thin, EdiTPP and EventFlow.
 
-The 13 datasets (Omi et al. 2019 synthetic + Shchur et al. 2020 real-world) are the
+The 13 datasets (six simulated processes and seven real-world sets) are the
 ``.pkl`` files of github.com/shchur/triangular-tpp, redistributed byte-identically by
 github.com/davecasp/add-thin and github.com/martenlienen/editpp. Each file holds every
 sequence on a shared window ``[0, t_max]``; the papers split them at load time.

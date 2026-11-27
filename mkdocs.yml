@@ -82,18 +82,20 @@ plugins:
 
 nav:
   - Home: index.md
-  - Introduction: introduction.md
-  - Getting started: getting_started.md
-  - Models: models.md
-  - Data: data.md
-  - Datasets: datasets.md
-  - Metrics: metrics.md
-  - Benchmark: benchmark.md
-  - Plotting: plotting.md
-  - Configs: configs.md
-  - Extending: extending.md
-  - Architecture: architecture.md
-  - Notation: notation.md
+  - User guide:
+      - Introduction: introduction.md
+      - Getting started: getting_started.md
+      - Models: models.md
+      - Data: data.md
+      - Datasets: datasets.md
+      - Metrics: metrics.md
+      - Benchmark: benchmark.md
+      - Plotting: plotting.md
+      - Configs: configs.md
+  - Developer guide:
+      - Extending: extending.md
+      - Architecture: architecture.md
+      - Notation: notation.md
   - Notebooks:
       - notebooks.md
       - examples/00_tpp_introduction.ipynb

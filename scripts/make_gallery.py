@@ -43,9 +43,9 @@ def main(out: Path) -> None:
     hawkes = fit("const_exp_hawkes", train, val, stats, 0.05, 150)
     poisson = fit("poisson", train, val, stats, 0.05, 60)
 
-    save(plot.plot_events(test, max_sequences=15, time_unit="days"), out, "events")
+    save(plot.plot_events(test, max_sequences=15), out, "events")
     seq = max(test[:10], key=lambda s: len(s.time_points))
-    save(plot.plot_intensity(hawkes, seq, t_max=40.0, time_unit="days"), out, "intensity")
+    save(plot.plot_intensity(hawkes, seq, t_max=40.0), out, "intensity")
 
     gof = [(n, tpp.gof_time_rescaling(m, test, max_events=1500, seed=0)) for n, m in
            (("poisson", poisson), ("const_exp_hawkes", hawkes))]
@@ -56,8 +56,8 @@ def main(out: Path) -> None:
     save(plot.plot_reliability(cal), out, "reliability")
 
     save(plot.plot_branching_matrix(hawkes, true=truth.G), out, "branching_matrix")
-    save(plot.plot_kernels(hawkes, time_unit="days"), out, "kernels")
-    save(plot.plot_forecast(hawkes, seq, t_cut=30.0, horizon=15.0, num_samples=20, seed=0, time_unit="days"),
+    save(plot.plot_kernels(hawkes), out, "kernels")
+    save(plot.plot_forecast(hawkes, seq, t_cut=30.0, horizon=15.0, num_samples=20, seed=0),
          out, "forecast")
 
 

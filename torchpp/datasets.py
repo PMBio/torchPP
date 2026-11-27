@@ -78,32 +78,32 @@ _THIRD_PARTY = "Third-party data under the terms of the original publisher; chec
 
 # name -> (description, original data / citation, N over all splits)
 _BENCHMARKS = {
-    "taxi": ("NYC taxi pick-up and drop-off locations (10 types)", "Whong 2014 (NYC TLC trip records)", 2000),
-    "stackoverflow": ("Stack Overflow badge awards (22 badges)", "Du et al. 2016 (RMTPP); SNAP / Stack Exchange dump", 2203),
-    "retweet": ("Retweet cascades by user class (3 types)", "Zhao et al. 2015 (SEISMIC)", 12055),
-    "amazon": ("Amazon reviews by product category (16 types)", "Ni, Li and McAuley 2019", 9227),
-    "earthquake": ("Earthquakes by location (7 types)", "Xue et al. 2022 (USGS-ANSS catalogue)", 4300),
-    "volcano": ("Volcanic eruptions (1 type)", "Xue et al. 2022 (NOAA NCEI catalogue)", 631),
-    "taobao": ("Taobao user behaviour (17 categories), float64 times", "Xue et al. 2022 (Alibaba Tianchi)", 2000),
+    "taxi": ("NYC taxi pick-up and drop-off locations (10 types)", "Whong 2014 (NYC taxi trip data)", 2000),
+    "stackoverflow": ("Stack Overflow badge awards (22 badges)", "Leskovec and Krevl 2014 (SNAP)", 2203),
+    "retweet": ("Retweet cascades by user class (3 types)", "Zhou et al. 2013 (ICML)", 12055),
+    "amazon": ("Amazon reviews by product category (16 types)", "Ni 2018 (Amazon review data)", 9227),
+    "earthquake": ("Earthquakes by location (7 types)", "processed version distributed by EasyTPP; original source not verified", 4300),
+    "volcano": ("Volcanic eruptions (1 type)", "processed version distributed by EasyTPP; original source not verified", 631),
+    "taobao": ("Taobao user behaviour (17 categories), float64 times", "Xue et al. 2022 (HYPRO)", 2000),
 }
-_BENCHMARK_CITATION = "Xue et al. 2023, EasyTPP (ICLR 2024), plus the original reference in `source`"
+_BENCHMARK_CITATION = "Xue et al. 2024, EasyTPP (ICLR 2024), plus the original reference in `source`"
 _BENCHMARK_SOURCE = "EasyTPP release on Hugging Face (huggingface.co/easytpp/<name>); original: "
 
 # name -> (description, citation, N)
 _UNMARKED = {
-    "hawkes1": ("Synthetic Hawkes process, one exponential kernel", "Omi et al. 2019", 1000),
-    "hawkes2": ("Synthetic Hawkes process, two exponential kernels", "Omi et al. 2019", 1000),
-    "nonstationary_poisson": ("Synthetic non-stationary Poisson process", "Omi et al. 2019", 1000),
-    "nonstationary_renewal": ("Synthetic non-stationary renewal process", "Omi et al. 2019", 1000),
-    "self_correcting": ("Synthetic self-correcting process", "Omi et al. 2019", 1000),
-    "stationary_renewal": ("Synthetic stationary renewal process", "Omi et al. 2019", 1000),
-    "pubg": ("PUBG player elimination times per match", "Shchur et al. 2020", 3001),
-    "reddit_askscience_comments": ("Reddit r/AskScience comment times per thread", "Shchur et al. 2020", 1356),
-    "reddit_politics_submissions": ("Reddit r/politics submission times per user", "Shchur et al. 2020", 1094),
-    "taxi": ("NYC taxi pick-up times per vehicle and day", "Shchur et al. 2020", 182),
-    "twitter": ("Tweet times per user", "Shchur et al. 2020", 2019),
-    "yelp_airport": ("Yelp check-ins at one venue per day", "Shchur et al. 2020", 319),
-    "yelp_mississauga": ("Yelp check-ins in one city per day", "Shchur et al. 2020", 319),
+    "hawkes1": ("Synthetic Hawkes process, one exponential kernel", "Omi et al. 2019 (process definitions), as distributed with Add-Thin (Lüdke et al. 2023)", 1000),
+    "hawkes2": ("Synthetic Hawkes process, two exponential kernels", "Omi et al. 2019 (process definitions), as distributed with Add-Thin (Lüdke et al. 2023)", 1000),
+    "nonstationary_poisson": ("Synthetic non-stationary Poisson process", "Omi et al. 2019 (process definitions), as distributed with Add-Thin (Lüdke et al. 2023)", 1000),
+    "nonstationary_renewal": ("Synthetic non-stationary renewal process", "Omi et al. 2019 (process definitions), as distributed with Add-Thin (Lüdke et al. 2023)", 1000),
+    "self_correcting": ("Synthetic self-correcting process", "Omi et al. 2019 (process definitions), as distributed with Add-Thin (Lüdke et al. 2023)", 1000),
+    "stationary_renewal": ("Synthetic stationary renewal process", "Omi et al. 2019 (process definitions), as distributed with Add-Thin (Lüdke et al. 2023)", 1000),
+    "pubg": ("PUBG player elimination times per match", "as distributed with Add-Thin (Lüdke et al. 2023); original source not verified", 3001),
+    "reddit_askscience_comments": ("Reddit r/AskScience comment times per thread", "as distributed with Add-Thin (Lüdke et al. 2023); original source not verified", 1356),
+    "reddit_politics_submissions": ("Reddit r/politics submission times per user", "as distributed with Add-Thin (Lüdke et al. 2023); original source not verified", 1094),
+    "taxi": ("NYC taxi pick-up times per vehicle and day", "as distributed with Add-Thin (Lüdke et al. 2023); original source not verified", 182),
+    "twitter": ("Tweet times per user", "as distributed with Add-Thin (Lüdke et al. 2023); original source not verified", 2019),
+    "yelp_airport": ("Yelp check-ins at one venue per day", "as distributed with Add-Thin (Lüdke et al. 2023); original source not verified", 319),
+    "yelp_mississauga": ("Yelp check-ins in one city per day", "as distributed with Add-Thin (Lüdke et al. 2023); original source not verified", 319),
 }
 _UNMARKED_SYNTHETIC = {"hawkes1", "hawkes2", "nonstationary_poisson", "nonstationary_renewal", "self_correcting", "stationary_renewal"}
 
@@ -128,7 +128,7 @@ def _build_catalogue() -> Dict[str, DatasetInfo]:
             name=f"unmarked_{name}", family="unmarked", D=1, n_sequences=n, description=desc,
             source="github.com/shchur/triangular-tpp (data/%s.pkl), as used by Add-Thin, EdiTPP and EventFlow" % name,
             citation=cite,
-            licence=(_THIRD_PARTY if real else "Simulated data of Omi et al. 2019; no separate terms stated by TorchPP."),
+            licence=(_THIRD_PARTY if real else "Simulated data (process definitions of Omi et al. 2019); no separate terms stated by TorchPP."),
             obtain="download_unmarked",
             command=f"python scripts/data_prep/prepare_unmarked_benchmarks.py --names {name}",
             config={"dataset_type": "unmarked",

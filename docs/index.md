@@ -38,6 +38,27 @@ directly on the same data and metrics.
 
 </div>
 
+<div class="gallery-strip" markdown>
+
+<figure markdown>
+  ![Hawkes intensity](assets/gallery/intensity.png)
+  <figcaption>Conditional intensities with the events</figcaption>
+</figure>
+
+<figure markdown>
+  ![Q-Q plot](assets/gallery/qq.png)
+  <figcaption>Goodness of fit by time rescaling</figcaption>
+</figure>
+
+<figure markdown>
+  ![Branching matrix](assets/gallery/branching_matrix.png)
+  <figcaption>Branching matrix of a fitted Hawkes model</figcaption>
+</figure>
+
+</div>
+
+See [Plotting](plotting.md) for the full gallery.
+
 ## Install
 
 ```bash

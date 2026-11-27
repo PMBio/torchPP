@@ -13,35 +13,34 @@ Poisson and Hawkes processes, neural TPPs and hybrids through a shared interface
 intensity, cumulative intensity, likelihood, next-event predictions, sampling and evaluation, so
 they can be compared directly.
 
+<p align="center">
+  <img alt="Conditional intensities of a three-type Hawkes process with its events" src="docs/assets/gallery/intensity.png" width="640">
+</p>
+
 **Why TorchPP**
 
-- **One interface for intensity-based and density-based models.** Hawkes processes, transformer
-  and recurrent neural TPPs, and models that parametrize the next-event density directly are
-  available under one unified interface.
-- **Handling of boilerplate.** We implement a wrapper class for event series that handles the
-  padding, combining, sequence-level covariates and time units. Models automatically convert to
-  numerically stable time units internally. We implement and test all the relations for TPPs,
-  implementing generic samplers and numeric integrators.
-- **Flexible models with exact likelihoods.** We support flexible parametrizations, like
-  spline-based Poisson processes, Hawkes kernels or neural network heads.
-- **Terminating and censored sequences.** Each event type can be restricted to occur at most once
-  (survival analysis, competing risks), and observation windows can end after the last event.
-- **Classical and neural models side by side**, including adapted THP, SAHP, NHP, AttNHP,
-  IntensityFree, RMTPP and an experimental neural-ODE TPP, three experimental generative baselines for unmarked data (Add-Thin, EventFlow, EdiTPP; no likelihood), and tools to read a fitted Hawkes process (baselines, kernels,
-  branching matrix).
-- **Composable.** `HawkesProcess(baseline, kernel, D, link=...)` and `NeuralTPP(encoder, head)` combine
-  any baseline with any kernel and any encoder with any intensity head; a new head is a small
-  module, not a new model class.
-- **Fast, uniform evaluation and benchmarks.** Next-event metrics come from one pass over each
-  sequence; `run_benchmark` fits and evaluates models × datasets × seeds under one protocol and
-  writes a table of mean ± sd. Your own data comes in from a table of (sequence, time, type) rows.
-- **Diagnostics for calibration.** `gof_time_rescaling` and `mark_calibration` test whether the
-  predicted times and types are calibrated, beyond the likelihood.
-- **Long-horizon forecasts.** `forecast_metrics` samples whole windows with `sample(t_max=...)` and
-  scores counts, first-occurrence times and type occurrence (see `docs/metrics.md`).
-- **Ground truth and paired comparisons.** `torchpp.data.synthetic` simulates processes with known
-  intensities, and `paired_comparison` tests the difference between two benchmarked models over the
-  same test sequences.
+- **One interface for 36 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
+  (THP, SAHP, NHP, AttNHP, RMTPP, FullyNN, IntensityFree, an experimental neural-ODE TPP) and
+  experimental generative baselines for unmarked data (Add-Thin, EventFlow, EdiTPP; no
+  likelihood) share the calls for intensity, likelihood and sampling. Intensity-based and
+  density-based models sit behind the same interface.
+- **Composable and exact.** `HawkesProcess(baseline, kernel, D, link=...)` and
+  `NeuralTPP(encoder, head)` combine any baseline with any kernel and any encoder with any
+  intensity head. Spline baselines, Hawkes kernels and neural heads come with exact likelihoods,
+  tested numerical integration and generic samplers.
+- **Data handling included.** `MVEventData` handles padding, batching, sequence-level covariates
+  and time units, and models convert to numerically stable units internally. Sources: the EasyTPP
+  benchmarks, 13 unmarked benchmarks, synthetic processes with known intensities, MEDS
+  datasets and your own event tables.
+- **Terminating and censored sequences.** Each event type can be restricted to occur at most
+  once (survival analysis, competing risks), and observation windows can end after the last
+  event.
+- **Evaluation.** Next-event metrics from one pass over each sequence, goodness of fit and
+  calibration (`gof_time_rescaling`, `mark_calibration`), long-horizon forecasts
+  (`forecast_metrics`), `run_benchmark` over models, datasets and seeds, and `paired_comparison`
+  to test the difference between two models on the same test sequences.
+- **Plots.** `torchpp.plot` draws intensities, events, kernels, the branching matrix, Q-Q and
+  reliability diagrams.
 
 ```python
 import torch
@@ -84,6 +83,7 @@ other entry points are:
 - [Models](docs/models.md) explains which model to use when.
 - [Benchmarks](docs/benchmark.md) explains how to compare models and datasets under one protocol
   and test the [difference between two models](docs/benchmark.md#comparing-models-fairly).
+- [Plotting](docs/plotting.md) shows the plot functions with a gallery.
 - [Metrics](docs/metrics.md) defines the evaluation metrics and the
   [goodness-of-fit and calibration](docs/metrics.md#goodness-of-fit-and-calibration) checks.
 - [Synthetic processes](docs/data.md#synthetic-ground-truth-processes) have known intensities for
@@ -99,6 +99,13 @@ In TorchPP, event types are categorical. Sequences can carry static covariates. 
 survival notebooks show how to write further models that do. Continuous or
 spatial marks are not (yet) supported. We are internally working on including diffusion and flow
 models in the future.
+
+## Documentation
+
+The documentation is the `docs/` directory, which you can read on GitHub starting at
+[docs/index.md](docs/index.md). It is built as a site with `mkdocs build` (see `mkdocs.yml`), with
+the API reference generated from the docstrings. Once published, the site is at
+https://pmbio.github.io/torchPP/.
 
 ## Install
 

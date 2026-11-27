@@ -127,3 +127,34 @@ The interval covers test-sequence sampling only, not the variation over training
 
 Baselines use one fixed learning rate per family (0.1 classical, 0.01 neural) unless tuned, so a
 difference reflects this protocol, not each model at its best setting.
+
+## Tuning
+
+Fixed per-family learning rates favour whichever family they suit. `tune` runs a seeded random
+search per model and dataset, scored on the validation split only (the best validation
+log-likelihood of each training run; the test split is never evaluated during tuning):
+
+```python
+from torchpp.benchmark import run_benchmark, tune, default_space
+
+space = {"training.learning_rate": ("log_uniform", 1e-3, 3e-1),   # also ("uniform", lo, hi),
+         "training.weight_decay": ("choice", [0.0, 1e-4, 1e-2])}  # ("int", lo, hi), "arch.<field>"
+found = tune("const_exp_hawkes", "taxi", space=space, num_trials=20, seed=0,
+             training={"num_steps": 300}, out_dir="results/taxi")
+found.best_config, found.best_score
+
+run_benchmark(["poisson", "neural_spline"], ["taxi"], seeds=[0, 1, 2], training={"num_steps": 300},
+              tune={"num_trials": 20, "seed": 0}, out_dir="results/taxi")   # default_space(model_type)
+```
+
+With `tune=` in `run_benchmark`, the best configuration of each model is retrained for every
+benchmark seed and evaluated on test as usual. Run records carry `tuned`, `tuned_config`,
+`num_trials`, `tune_seed` and `space_hash`; the evaluation protocol id is unchanged, and summary
+rows read `<model> (tuned)`. The defaults of `default_space` are learning rate log-uniform in
+1e-3..3e-1 for classical models, and learning rate 1e-4..3e-2 plus weight decay 1e-6..1e-1 for
+neural ones. Trials are written to `<out_dir>/tuning/<model>_<dataset>_<spacehash>.jsonl` and
+finished trials are reused when the settings (training, architecture, dataset, seed, code version)
+match; raising `num_trials` extends the same trial sequence.
+
+Compare tuned with tuned: a tuned row against an untuned baseline measures the tuning budget, not
+the model. Give every model in a comparison the same `num_trials` and the same kind of space.

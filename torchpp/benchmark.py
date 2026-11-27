@@ -30,7 +30,7 @@ Command line::
 
 from __future__ import annotations
 
-__all__ = ["BenchmarkResult", "run_benchmark", "summarize", "summary_markdown", "paired_comparison", "main"]
+__all__ = ["BenchmarkResult", "TuneResult", "default_space", "tune", "run_benchmark", "summarize", "summary_markdown", "paired_comparison", "main"]
 
 import argparse
 import hashlib
@@ -457,6 +457,7 @@ def run_benchmark(
     device: Optional[str] = None,
     resume: bool = True,
     verbose: bool = True,
+    tune: Optional[Mapping[str, Any]] = None,
 ) -> BenchmarkResult:
     """Train and evaluate every model on every dataset for every seed, one run at a time.
 
@@ -480,6 +481,14 @@ def run_benchmark(
         device: Training device (default: wherever the model is, i.e. CPU).
         resume: Skip runs whose configuration hash already finished in ``runs.jsonl``.
         verbose: Print one line per run.
+        tune: ``None`` (fixed family learning rates) or ``{"num_trials": N, "space": {...}, "seed": 0}``
+            (``space`` and ``seed`` optional; the space defaults to :func:`default_space`). Per model
+            and dataset, a seeded random search (:func:`tune`) picks the configuration with the best
+            validation log-likelihood; it is then trained for every seed and scored on the test split
+            as usual. Run records carry ``tuned``, ``tuned_config``, ``num_trials``, ``tune_seed`` and
+            ``space_hash``; summary rows read ``"<model> (tuned)"``. The evaluation protocol id is
+            unchanged. Trials are stored under ``<out_dir>/tuning`` and reused on resume. A model
+            with an explicit ``training`` override of a tuned key keeps the tuned value.
 
     Returns:
         A :class:`BenchmarkResult`. A failing run is recorded with ``status="failed"`` and its
@@ -502,6 +511,7 @@ def run_benchmark(
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
     done = _read_runs(runs_path) if (runs_path is not None and resume) else {}
+    tune_cfg = _tune_options(tune)
     root = get_data_root()
     records: Dict[str, Dict[str, Any]] = dict(done)
     order: List[str] = []
@@ -509,6 +519,22 @@ def run_benchmark(
     for ds in dataset_entries:
         splits = None
         for model in model_entries:
+            tuning_info = None
+            if tune_cfg is not None:
+                try:
+                    if splits is None:
+                        splits = _load_splits(ds, root)
+                    space = tune_cfg["space"] or default_space(model.model_type)
+                    found = _tune_entry(model, ds, splits, shared_training, space=space,
+                                        num_trials=tune_cfg["num_trials"], seed=tune_cfg["seed"], eval_cfg=eval_cfg,
+                                        out=out if resume else None, device=device, metric="val_ll",
+                                        code_version=code_version, verbose=verbose)
+                    model = _apply_config(model, found.best_config)
+                    tuning_info = {"tuned": True, "tuned_config": found.best_config, "num_trials": found.num_trials,
+                                   "tune_seed": tune_cfg["seed"], "space_hash": found.space_hash}
+                except Exception as exc:  # the model's runs are recorded as failed
+                    tuning_info = {"tuned": True, "error": f"{type(exc).__name__}: {exc}",
+                                   "traceback": traceback.format_exc(limit=5)}
             settings = _training_settings(shared_training, model)
             for seed in seeds:
                 config = {
@@ -522,6 +548,8 @@ def run_benchmark(
                     "torchpp_version": torchpp.__version__,
                     "code_version": code_version,
                 }
+                if tuning_info is not None:
+                    config["tuning"] = {k: v for k, v in tuning_info.items() if k not in ("error", "traceback")}
                 run_id = _run_id(config)
                 order.append(run_id)
                 if done.get(run_id, {}).get("status") == "ok":
@@ -530,7 +558,11 @@ def run_benchmark(
                     continue
                 record = {"run_id": run_id, "model": model.name, "model_type": model.model_type,
                           "dataset": ds.name, "seed": int(seed), "config": config}
+                if tuning_info is not None:
+                    record.update({k: v for k, v in tuning_info.items() if k not in ("error", "traceback")})
                 try:
+                    if tuning_info is not None and "error" in tuning_info:
+                        raise RuntimeError(f"tuning failed: {tuning_info['error']}")
                     if splits is None:
                         splits = _load_splits(ds, root)
                     result = _one_run(model, ds, splits, int(seed), settings, eval_cfg, device)
@@ -587,7 +619,8 @@ def summarize(runs: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """
     groups: Dict[Tuple[str, str, str], List[Mapping[str, Any]]] = {}
     for r in runs:
-        groups.setdefault((r["model"], r["dataset"], _settings_key(r)), []).append(r)
+        name = f"{r['model']} (tuned)" if r.get("tuned") else r["model"]
+        groups.setdefault((name, r["dataset"], _settings_key(r)), []).append(r)
     variants: Dict[Tuple[str, str], int] = {}
     for model, dataset, _ in groups:
         variants[(model, dataset)] = variants.get((model, dataset), 0) + 1
@@ -596,6 +629,8 @@ def summarize(runs: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
         ok = [r for r in group if r.get("status") == "ok"]
         label = model if variants[(model, dataset)] == 1 else f"{model} [{key}]"
         row: Dict[str, Any] = {"model": label, "dataset": dataset, "n_ok": len(ok), "n_failed": len(group) - len(ok)}
+        if group[0].get("tuned"):
+            row["tuned"] = True
         if ok:
             row["n_params"] = ok[0]["n_params"]
             protocols = sorted({r["eval_protocol"] for r in ok if r.get("eval_protocol")})
@@ -792,6 +827,262 @@ def paired_comparison(
 
 
 # ---------------------------------------------------------------------------------------------
+# Tuning
+# ---------------------------------------------------------------------------------------------
+
+_SPACE_KINDS = ("log_uniform", "uniform", "choice", "int")
+_CONFIG_SECTIONS = ("training", "arch")
+
+
+@dataclass
+class TuneResult:
+    """Outcome of :func:`tune`."""
+
+    best_config: Dict[str, Any]
+    """Dotted config key -> value of the trial with the best validation score."""
+    best_score: float
+    trials: List[Dict[str, Any]]
+    """One record per trial: ``index``, ``config``, ``score`` (``None`` if the trial failed), ``status``."""
+    space_hash: str
+    num_trials: int
+    seed: int
+    metric: str = "val_ll"
+
+
+def default_space(model_type: str) -> Dict[str, Tuple]:
+    """Small default search space: learning rate per family, plus weight decay for neural models.
+
+    Classical models: learning rate log-uniform in [1e-3, 3e-1]. Neural models: learning rate
+    log-uniform in [1e-4, 3e-2] and weight decay log-uniform in [1e-6, 1e-1].
+    """
+    family = model_family(model_type)
+    if family == "classical":
+        return {"training.learning_rate": ("log_uniform", 1e-3, 3e-1)}
+    if family == "neural":
+        return {"training.learning_rate": ("log_uniform", 1e-4, 3e-2),
+                "training.weight_decay": ("log_uniform", 1e-6, 1e-1)}
+    raise ValueError(f"No default search space for {family} model {model_type!r}.")
+
+
+def _validate_space(space: Any) -> Dict[str, Tuple]:
+    if not isinstance(space, Mapping) or not space:
+        raise ValueError("space must be a non-empty dict of config key -> spec.")
+    out: Dict[str, Tuple] = {}
+    for key, spec in space.items():
+        if not isinstance(key, str) or not key or key.startswith(".") or key.endswith("."):
+            raise ValueError(f"space: invalid key {key!r}.")
+        if key.split(".")[0] in _CONFIG_SECTIONS and "." not in key:
+            raise ValueError(f"space: key {key!r} names a section, not a setting.")
+        if not isinstance(spec, (tuple, list)) or not spec or spec[0] not in _SPACE_KINDS:
+            raise ValueError(f"space[{key!r}]: spec must start with one of {_SPACE_KINDS}, got {spec!r}.")
+        kind = spec[0]
+        if kind == "choice":
+            if len(spec) != 2 or not isinstance(spec[1], (list, tuple)) or len(spec[1]) == 0:
+                raise ValueError(f"space[{key!r}]: ('choice', [values]) needs a non-empty list.")
+            out[key] = ("choice", list(spec[1]))
+            continue
+        if len(spec) != 3:
+            raise ValueError(f"space[{key!r}]: ({kind!r}, lo, hi) expected, got {spec!r}.")
+        lo, hi = spec[1], spec[2]
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (lo, hi)):
+            raise ValueError(f"space[{key!r}]: bounds must be finite numbers, got {spec!r}.")
+        if not lo < hi:
+            raise ValueError(f"space[{key!r}]: need lo < hi, got {lo} and {hi}.")
+        if kind == "log_uniform" and lo <= 0:
+            raise ValueError(f"space[{key!r}]: log_uniform needs lo > 0, got {lo}.")
+        if kind == "int" and not (float(lo).is_integer() and float(hi).is_integer()):
+            raise ValueError(f"space[{key!r}]: int bounds must be integers, got {spec!r}.")
+        out[key] = (kind, lo, hi)
+    return out
+
+
+def _space_hash(space: Mapping[str, Tuple]) -> str:
+    return _run_id({"space": {k: list(v) for k, v in space.items()}})[:8]
+
+
+def _sample_trials(space: Mapping[str, Tuple], num_trials: int, seed: int) -> List[Dict[str, Any]]:
+    """``num_trials`` configurations drawn in order from one generator; a prefix does not depend on the total."""
+    rng = np.random.default_rng(seed)
+    keys = sorted(space)
+    trials = []
+    for _ in range(num_trials):
+        cfg: Dict[str, Any] = {}
+        for key in keys:
+            kind, *args = space[key]
+            if kind == "log_uniform":
+                cfg[key] = float(math.exp(rng.uniform(math.log(args[0]), math.log(args[1]))))
+            elif kind == "uniform":
+                cfg[key] = float(rng.uniform(args[0], args[1]))
+            elif kind == "int":
+                cfg[key] = int(rng.integers(int(args[0]), int(args[1]) + 1))
+            else:
+                cfg[key] = args[0][int(rng.integers(0, len(args[0])))]
+        trials.append(cfg)
+    return trials
+
+
+def _apply_config(model: ModelEntry, config: Mapping[str, Any]) -> ModelEntry:
+    """Copy of ``model`` with dotted ``config`` keys set (``training.*``, ``arch.*``; a bare key is a training key)."""
+    arch, training = dict(model.arch), dict(model.training)
+    for key, value in config.items():
+        section, _, rest = key.partition(".")
+        if section == "arch" and rest:
+            arch[rest] = value
+        elif section == "training" and rest:
+            training[rest] = value
+        else:
+            training[key] = value
+    return ModelEntry(name=model.name, model_type=model.model_type, arch=arch, training=training)
+
+
+def _tune_options(tune: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    if tune is None:
+        return None
+    if not isinstance(tune, Mapping):
+        raise ValueError("tune must be None or a dict with num_trials and optionally space and seed.")
+    unknown = set(tune) - {"num_trials", "space", "seed"}
+    if unknown:
+        raise ValueError(f"tune: unknown keys {sorted(unknown)} (expected num_trials, space, seed).")
+    num_trials = int(tune.get("num_trials", 20))
+    if num_trials < 1:
+        raise ValueError(f"tune: num_trials must be >= 1, got {num_trials}.")
+    space = _validate_space(tune["space"]) if tune.get("space") is not None else None
+    return {"num_trials": num_trials, "space": space, "seed": int(tune.get("seed", 0))}
+
+
+def _fit_trial(model: ModelEntry, splits, seed: int, settings: Dict[str, Any], device) -> float:
+    """Train on the train split and return the best validation log-likelihood; never reads the test split."""
+    train, val, _, D, terminating, roles = splits
+    torch.manual_seed(seed)
+    context = list(roles.context_types) if roles is not None else None
+    stats = DatasetStats.from_sequences(train, D=D, terminating=terminating, context_types=context)
+    kwargs = {"token_roles": roles} if roles is not None else {}
+    tpp = create_model(model.model_type, D, arch=model.arch or None, terminating=terminating, seed=seed,
+                       dataset_stats=stats, **kwargs)
+    settings = dict(settings)
+    cfg = default_fit_config(num_steps=settings.pop("num_steps"), learning_rate=settings.pop("learning_rate"),
+                             eval_freq=settings.pop("eval_freq"), batch_size=settings.pop("batch_size"), **settings)
+    cfg.arch.seed = seed
+    fitted = fit(tpp, train, val, cfg, device=device)
+    score = fitted.best_val_ll
+    return float(score) if score is not None and math.isfinite(score) else float("-inf")
+
+
+def _tune_entry(model: ModelEntry, ds: DatasetEntry, splits, shared_training: Mapping[str, Any], *,
+                space: Mapping[str, Tuple], num_trials: int, seed: int, eval_cfg: Mapping[str, Any],
+                out: Optional[Path], device, metric: str, code_version: str, verbose: bool = False) -> TuneResult:
+    if metric != "val_ll":
+        raise ValueError(f"metric must be 'val_ll', got {metric!r}.")
+    space = _validate_space(space)
+    space_hash = _space_hash(space)
+    # Trials are reusable only for the same training settings, architecture, data, seed and code.
+    context = _run_id({"model": model.model_type, "arch": model.arch,
+                       "training": _training_settings(shared_training, model),
+                       "dataset": ds.describe(), "seed": seed, "metric": metric, "code_version": code_version})
+    path = None
+    stored: Dict[int, Dict[str, Any]] = {}
+    if out is not None:
+        path = out / "tuning" / f"{model.name}_{ds.name}_{space_hash}.jsonl"
+        if path.exists():
+            for line in path.read_text().splitlines():
+                if line.strip():
+                    rec = json.loads(line)
+                    if rec.get("context") == context and rec.get("status") in ("ok", "failed"):
+                        stored[int(rec["index"])] = rec
+        path.parent.mkdir(parents=True, exist_ok=True)
+    configs = _sample_trials(space, num_trials, seed)
+    trials = []
+    for i, config in enumerate(configs):
+        rec = stored.get(i)
+        if rec is not None and rec["config"] == config:
+            trials.append(rec)
+            continue
+        entry = _apply_config(model, config)
+        rec = {"index": i, "config": config, "context": context}
+        try:
+            rec.update(score=_fit_trial(entry, splits, seed, _training_settings(shared_training, entry), device),
+                       status="ok")
+        except Exception as exc:  # a diverging configuration does not end the search
+            rec.update(score=None, status="failed", error=f"{type(exc).__name__}: {exc}")
+        if path is not None:
+            with path.open("a") as f:
+                f.write(json.dumps(rec) + "\n")
+        trials.append(rec)
+        if verbose:
+            print(f"[tune {i + 1:>3}/{num_trials}] {model.name:<24} {ds.name:<14} score={rec['score']}")
+    scored = [t for t in trials if t["status"] == "ok" and t["score"] is not None and math.isfinite(t["score"])]
+    if not scored:
+        raise RuntimeError(f"All {num_trials} tuning trials of {model.name!r} on {ds.name!r} failed.")
+    best = max(scored, key=lambda t: (t["score"], -t["index"]))
+    public = [{k: v for k, v in t.items() if k != "context"} for t in trials]
+    return TuneResult(best_config=dict(best["config"]), best_score=float(best["score"]), trials=public,
+                      space_hash=space_hash, num_trials=num_trials, seed=seed, metric=metric)
+
+
+def tune(
+    model: Union[str, Mapping[str, Any], ModelEntry],
+    dataset: Union[str, Mapping[str, Any], Callable, DatasetEntry],
+    *,
+    space: Optional[Mapping[str, Tuple]] = None,
+    num_trials: int = 20,
+    seed: int = 0,
+    training: Optional[Mapping[str, Any]] = None,
+    dataset_cfg: Optional[Mapping[str, Any]] = None,
+    eval: Optional[Mapping[str, Any]] = None,
+    out_dir: Optional[Union[str, Path]] = None,
+    device: Optional[str] = "cpu",
+    metric: str = "val_ll",
+) -> TuneResult:
+    """Seeded random search for one model on one dataset, scored on the validation split only.
+
+    Every trial trains on the train split with a sampled configuration and is scored by the best
+    validation log-likelihood per event of that training run (higher is better). The test split is
+    never evaluated. Trials are drawn from ``numpy.random.default_rng(seed)`` and are therefore
+    deterministic; the first ``k`` trials do not depend on ``num_trials``.
+
+    Args:
+        model: Model type, ``{model_type, arch, training}`` dict or :class:`ModelEntry`.
+        dataset: Benchmark name, ``{dataset_type, **cfg}``, loader ``() -> (train, val, test, D)`` or
+            :class:`DatasetEntry`.
+        space: Dotted config key -> spec: ``("log_uniform", lo, hi)``, ``("uniform", lo, hi)``,
+            ``("choice", [values])`` or ``("int", lo, hi)`` (inclusive). Keys are ``training.<field>``
+            (or a bare training field) and ``arch.<field>``. Default: :func:`default_space`.
+        num_trials: Number of configurations tried.
+        seed: Seed of the search and of the model initialisation in every trial.
+        training: Shared training settings as in :func:`run_benchmark` (``num_steps`` etc.).
+        dataset_cfg: Config keys added to a registered dataset.
+        eval: Accepted for symmetry with :func:`run_benchmark`; tuning does not evaluate on test.
+        out_dir: If given, trials are stored in ``<out_dir>/tuning/<model>_<dataset>_<spacehash>.jsonl``
+            and finished trials are reused on a repeated call with the same settings.
+        device: Training device.
+        metric: ``"val_ll"``.
+
+    Returns:
+        A :class:`TuneResult` with the best configuration (``{key: value}``) and all trials.
+    """
+    if isinstance(model, Mapping):
+        model_entry = _model_entries({str(model.get("name", model.get("model_type", "model"))): {
+            k: v for k, v in model.items() if k != "name"}})[0]
+    else:
+        model_entry = _model_entries([model])[0]
+    if isinstance(dataset, Mapping):
+        (ds,) = _dataset_entries({str(dataset.get("name", dataset.get("dataset_name", "dataset"))): {
+            k: v for k, v in dataset.items() if k != "name"}}, dict(dataset_cfg or {}))
+    elif isinstance(dataset, str) or isinstance(dataset, DatasetEntry):
+        (ds,) = _dataset_entries([dataset], dict(dataset_cfg or {}))
+    else:
+        (ds,) = _dataset_entries({getattr(dataset, "__name__", "dataset"): dataset}, dict(dataset_cfg or {}))
+    if num_trials < 1:
+        raise ValueError(f"num_trials must be >= 1, got {num_trials}.")
+    space = _validate_space(space if space is not None else default_space(model_entry.model_type))
+    out = Path(out_dir) if out_dir is not None else None
+    return _tune_entry(model_entry, ds, _load_splits(ds, get_data_root()), dict(training or {}), space=space,
+                       num_trials=num_trials, seed=seed, eval_cfg=dict(eval or {}), out=out, device=device,
+                       metric=metric, code_version=_code_version())
+
+
+
+# ---------------------------------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------------------------------
 
@@ -810,7 +1101,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     from omegaconf import OmegaConf
 
     spec = OmegaConf.to_container(OmegaConf.load(args.config), resolve=True)
-    allowed = {"models", "datasets", "seeds", "training", "eval", "dataset_cfg", "out_dir"}
+    allowed = {"models", "datasets", "seeds", "training", "eval", "dataset_cfg", "out_dir", "tune"}
     unknown = set(spec) - allowed
     if unknown:
         parser.error(f"unknown keys in {args.config}: {sorted(unknown)} (allowed: {sorted(allowed)})")
@@ -821,6 +1112,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         training=spec.get("training"),
         eval=spec.get("eval"),
         dataset_cfg=spec.get("dataset_cfg"),
+        tune=spec.get("tune"),
         out_dir=args.out or spec.get("out_dir", "benchmark_results"),
         device=args.device,
         resume=not args.no_resume,
