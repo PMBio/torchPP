@@ -1220,9 +1220,10 @@ class ExpKernelModule(KernelIntensityModule):
         alpha_matrix = alpha[receiver_types, trigger_types]  # Shape: (B, N, N)
         beta_matrix = beta[receiver_types, trigger_types]  # Shape: (B, N, N)
 
-        # Kernel: alpha * beta * exp(-beta * dt). Clamp exponent for safety against underflow.
+        # Kernel: alpha * beta * exp(-beta * dt). Non-causal pairs (dt < 0) are capped at 0 so
+        # exp cannot overflow; they are masked out below.
         exponent = -beta_matrix * time_diffs_safe
-        exponent = torch.clamp(exponent, min=-20, max=0)
+        exponent = torch.clamp(exponent, max=0)
         exp_kernel = torch.exp(exponent)
         interaction_terms = alpha_matrix * beta_matrix * exp_kernel  # Shape: (B,N, N)
 

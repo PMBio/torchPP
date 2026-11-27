@@ -18,6 +18,7 @@ Usage examples
 """
 
 import json
+import warnings
 import sys
 from pathlib import Path
 
@@ -27,12 +28,12 @@ from omegaconf.errors import MissingMandatoryValue
 # built-in dataset classes.
 import torchpp.data  # noqa: F401
 from torchpp.training.arch import build_arch, merge_arch
-from torchpp.training.checkpoint import _token_roles, arch_from_dict, read_checkpoint
+from torchpp.training.checkpoint import _token_roles, arch_from_dict, read_checkpoint, truncation_warning
 from torchpp.training.config import StandaloneEvalConfig
 from torchpp.training.config_utils import _split_argv, load_config, print_config
 from torchpp.training.dataset_registry import get_data_root
 from torchpp.training.model_factory import create_model
-from torchpp.training.training_helpers import load_test_dataset
+from torchpp.training.training_helpers import load_test_dataset, print_test_split_note, test_split_report
 from torchpp.utils.evaluation import evaluate_tpp, format_metrics
 
 
@@ -67,6 +68,9 @@ def run(argv: list[str]) -> None:
     if not model_path.is_file():
         raise FileNotFoundError(f"model_path={model_path} does not exist.")
     ckpt = read_checkpoint(model_path)
+    truncation_msg = truncation_warning(ckpt)
+    if truncation_msg is not None:
+        warnings.warn(truncation_msg, stacklevel=2)
 
     if "model_type" in ckpt:
         model_type = config.model_type or ckpt["model_type"]
@@ -126,11 +130,13 @@ def run(argv: list[str]) -> None:
     model.eval()
     print(f"Model loaded ({sum(p.numel() for p in model.parameters()):,} parameters)")
 
+    test_report = test_split_report(test_dataset)
+    print_test_split_note(test_report)
+
     print("\nEvaluating model on test set…")
     metrics = evaluate_tpp(
         model=model,
         sequences=test_dataset,
-        num_event_types=D,
         device=config.device,
         eval_batch_size=config.eval.eval_batch_size,
         compute_marginals=config.eval.compute_marginal_type,
@@ -153,6 +159,7 @@ def run(argv: list[str]) -> None:
             "dataset_type": dataset_type,
             "dataset": dataset_cfg,
             "n_test_sequences": len(test_dataset),
+            **{k: v for k, v in test_report.items() if k != "num_test_sequences"},
             "metrics": metrics,
         },
         indent=2,

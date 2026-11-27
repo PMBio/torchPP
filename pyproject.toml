@@ -5,6 +5,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["torchpp*"]
 
+[tool.setuptools.package-data]
+torchpp = ["py.typed"]
+
 [project]
 name = "TorchPP"
 version = "0.1.0"

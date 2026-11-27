@@ -115,6 +115,36 @@ def load_test_dataset(
     return dataset
 
 
+def test_split_report(dataset: TPPDataset) -> dict:
+    """Record of how much of the test split was evaluated, for the result files.
+
+    ``num_test_sequences`` is ``len(dataset)``. ``test_split_size`` is the size of the split
+    before subsampling (``dataset.split_size``), ``None`` when the dataset does not expose it,
+    and ``test_subsampled`` is ``None`` in that case.
+    """
+    n = len(dataset)
+    full = getattr(dataset, "split_size", None)
+    return {
+        "num_test_sequences": n,
+        "test_split_size": full,
+        "test_subsampled": None if full is None else bool(n < full),
+    }
+
+
+test_split_report.__test__ = False  # keep pytest from collecting it
+
+
+def print_test_split_note(report: dict) -> None:
+    """One-line note on the evaluated test split (see :func:`test_split_report`)."""
+    n, full, sub = report["num_test_sequences"], report["test_split_size"], report["test_subsampled"]
+    if sub:
+        print(f"Note: test metrics use a subsample of the test split ({n} of {full} sequences).")
+    elif sub is None:
+        print(f"Note: test metrics use {n} test sequences (split size unknown).")
+    else:
+        print(f"Note: test metrics use the full test split ({n} sequences).")
+
+
 def print_dataset_stats(stats: DatasetStats, dataset: TPPDataset) -> None:
     """Print a summary of *stats* (native time units).  The first-occurrence time is
     shown for terminating data only."""
@@ -337,8 +367,13 @@ def make_train_val_dataloaders(
     collate_fn_train,
     collate_fn_val,
     verbose: bool = True,
+    generator: Optional[torch.Generator] = None,
 ) -> tuple[DataLoader, DataLoader]:
-    """Build train and validation dataloaders honouring the batching config."""
+    """Build train and validation dataloaders honouring the batching config.
+
+    ``generator`` drives the shuffling of the standard (non-bucket) training loader; ``None``
+    draws from the global torch RNG.
+    """
     log = print if verbose else (lambda *args, **kwargs: None)
     if batching.use_bucket_batching:
         log(f"\nBucket batching: {batching.num_buckets} buckets")
@@ -374,6 +409,7 @@ def make_train_val_dataloaders(
             batch_size=batching.batch_size,
             shuffle=True,
             collate_fn=collate_fn_train,
+            generator=generator,
         )
         dataloader_val = DataLoader(
             dataset=dataset_val,

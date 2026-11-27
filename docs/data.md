@@ -174,6 +174,8 @@ the validation split. Data downloaded with an earlier version under `$TORCHPPDAT
 be moved there. `num_event_types_for(name)` returns `D`. The `.pt` and `.pkl` files are
 pickles, so only load them from sources you trust.
 
+`BenchmarkDataset` removes each sequence's offset and then shifts all times of a split by that split's mean inter-event time. The mean is taken over the sequences kept after `limit_*_size` is applied, so the shift can differ between splits and between limited and full splits.
+
 ### Event tables
 
 Most data comes as a table with one row per event. `torchpp.data` converts such tables:

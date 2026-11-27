@@ -50,7 +50,9 @@ from torchpp.training.training_helpers import (
     make_collate_fns,
     make_train_val_dataloaders,
     print_dataset_stats,
+    print_test_split_note,
     resolve_save_path,
+    test_split_report,
     truncate_sequences_for_eval,
 )
 from torchpp.utils.batching import print_length_analysis
@@ -229,6 +231,10 @@ def run() -> None:
         seed=config.arch.seed,
         dataset_type=config.dataset_type,
         dataset=dict(config.dataset),
+        batching={
+            "max_sequence_length": config.batching.max_sequence_length,
+            "truncation_strategy": config.batching.truncation_strategy,
+        },
     )
     save_path.with_suffix(".yaml").write_text(OmegaConf.to_yaml(OmegaConf.structured(config)))
     print(f"\nModel saved to {save_path} (config: {save_path.with_suffix('.yaml')})")
@@ -242,6 +248,7 @@ def run() -> None:
 
     # ── Test evaluation ───────────────────────────────────────────────────────
     test_metrics = None
+    test_report: dict = {}
     if config.eval.run_test_eval:
         print("\n" + "=" * 60)
         print("Running Test Evaluation")
@@ -266,11 +273,13 @@ def run() -> None:
                 has_origin=dataset_train.token_roles.has_origin,
             )
 
+        test_report = test_split_report(test_dataset)
+        print_test_split_note(test_report)
+
         print("\nEvaluating model on test set…")
         test_metrics = evaluate_tpp(
             model=fit_model,
             sequences=eval_sequences,
-            num_event_types=D,
             device=config.device,
             eval_batch_size=config.eval.eval_batch_size,
             compute_marginals=config.eval.compute_marginal_type,
@@ -286,7 +295,7 @@ def run() -> None:
 
     metrics_path = save_path.with_suffix(".metrics.json")
     metrics_path.write_text(json.dumps(
-        {"best_val_ll": best_val_ll, "steps": result.steps, "test": test_metrics}, indent=2, default=float
+        {"best_val_ll": best_val_ll, "steps": result.steps, "test": test_metrics, **test_report}, indent=2, default=float
     ))
     print(f"Metrics written to {metrics_path}")
 

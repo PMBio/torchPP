@@ -32,6 +32,10 @@
   `split_sequences` (optionally grouped by subject), `save_sequences` / `load_sequences` (plain
   tensors), and the `event_table` dataset for CSV/Parquet files in `train.py`. Sequences built
   from a table keep their id as `seq.seq_id`.
+- `fit(..., seed=...)` makes training reproducible: it seeds the global RNG and the shuffle generator and restores the global RNG state afterwards.
+- `default_fit_config`, `register_dataset` and `format_metrics` are importable from `torchpp`, and the package ships `py.typed`.
+- Checkpoints record `batching.max_sequence_length` and `truncation_strategy`; `evaluate.py` warns when the model was trained with truncation.
+- `train.py` and `evaluate.py` record `num_test_sequences` (`n_test_sequences` in `evaluate.py`), `test_split_size` and `test_subsampled` in their result files and print a note when the test split is subsampled.
 
 **Changed** (may need changes in your code)
 
@@ -82,6 +86,16 @@
   change re-runs. The summary covers every stored run of the current code, shows the number of
   seeds (`n=`), and keeps runs with different settings apart; `summary_markdown(summary,
   models=None, datasets=None, metrics=...)` takes the returned summary directly.
+- `evaluate_tpp` takes its arguments after `sequences` as keywords; positional use emits a `FutureWarning`. `num_event_types` is ignored and emits a `FutureWarning`.
+
+**Fixed**
+
+- `evaluate_tpp` accepts `torch.compile`d models; `train.py` with `compile.enable=true` evaluates density models.
+- The benchmark download script lists only the datasets it downloads.
+- The exponential Hawkes kernel decays to zero for distant past events. Its exponent was bounded
+  below at -20, so each past event added `alpha * beta * exp(-20)` to the intensity at later
+  events; log-likelihoods change by about 1e-8 per event on typical benchmark sequences.
+
 
 ## 0.1.0
 

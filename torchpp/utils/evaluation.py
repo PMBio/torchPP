@@ -5,6 +5,7 @@ This module provides functions for evaluating TPP models on test sequences,
 computing various metrics like likelihoods, accuracy, and time prediction errors.
 """
 
+import functools
 import warnings
 from typing import Dict, List, Union, Any, Optional
 import numpy as np
@@ -15,6 +16,7 @@ from ..tpp.base_tpp import TemporalPointProcess, IntensityBasedTPP, DensityBased
 from .event_data import MVEventData, BatchedMVEventData, TokenRoles, scored_event_mask
 from ..data.base_dataset import TPPDataset
 from .cache_scope import cache_scope, cached, scoped
+from .compile_utils import unwrap_compiled
 from .math import IntensityGrid
 from .single_pass import evaluate_single_pass, single_pass_is_faster, supports_single_pass
 
@@ -243,9 +245,51 @@ def _sequence_log_likelihood(model, sequences: List[MVEventData], device, ci_con
     return total_ll, total_scored
 
 
+_EVALUATE_TPP_LEGACY_POSITIONAL = (
+    "num_event_types",
+    "device",
+    "roles",
+    "eval_batch_size",
+    "compute_marginals",
+    "integrate_marginal_via_grid",
+    "grid_points_per_unit_time",
+    "verbose",
+    "method",
+)
+
+
+def _keyword_only_after_sequences(fn):
+    """Accept the arguments after ``(model, sequences)`` positionally, with a FutureWarning."""
+
+    @functools.wraps(fn)
+    def wrapper(model, sequences, *args, **kwargs):
+        if args:
+            if len(args) > len(_EVALUATE_TPP_LEGACY_POSITIONAL):
+                raise TypeError(
+                    f"evaluate_tpp takes at most {2 + len(_EVALUATE_TPP_LEGACY_POSITIONAL)} positional arguments "
+                    f"but {2 + len(args)} were given"
+                )
+            names = _EVALUATE_TPP_LEGACY_POSITIONAL[: len(args)]
+            dup = [n for n in names if n in kwargs]
+            if dup:
+                raise TypeError(f"evaluate_tpp got multiple values for argument(s) {dup}")
+            warnings.warn(
+                f"Passing {', '.join(names)} to evaluate_tpp positionally is deprecated; "
+                "pass them as keyword arguments.",
+                FutureWarning,
+                stacklevel=2,
+            )
+            kwargs.update(zip(names, args))
+        return fn(model, sequences, **kwargs)
+
+    return wrapper
+
+
+@_keyword_only_after_sequences
 def evaluate_tpp(
     model: TemporalPointProcess,
     sequences: Union[TPPDataset, List[MVEventData]],
+    *,
     num_event_types: Optional[int] = None,
     device: str = "cpu",
     roles: Optional[TokenRoles] = None,
@@ -285,7 +329,8 @@ def evaluate_tpp(
         sequences: Either a :class:`~torchpp.data.base_dataset.TPPDataset` or a
             plain :class:`list` of :class:`~torchpp.utils.event_data.MVEventData`
             sequences.
-        num_event_types: Number of event types; defaults to ``model.D``.
+        num_event_types: Deprecated and ignored (FutureWarning); the number of event types
+            is ``model.D``.
         device: Device to run evaluation on.
         roles: :class:`~torchpp.utils.event_data.TokenRoles` for the evaluation; ``None``
             uses ``model.token_roles``. Only ``ignored_types`` (types excluded from the
@@ -333,10 +378,17 @@ def evaluate_tpp(
             - time_rmse_median: Time prediction RMSE (median of distribution vs actual)
             - num_predictions: Total number of predictions made
     """
+    model = unwrap_compiled(model)
     if isinstance(sequences, TPPDataset):
         sequences = list(sequences)
-    if num_event_types is None:
-        num_event_types = model.D
+    if num_event_types is not None:
+        mismatch = f" (given {num_event_types}, the model's D is {model.D})" if num_event_types != model.D else ""
+        warnings.warn(
+            f"evaluate_tpp: num_event_types is ignored; the model's D is used{mismatch}. Drop the argument.",
+            FutureWarning,
+            stacklevel=3,
+        )
+    num_event_types = model.D
     model_roles = model.token_roles
     roles = model_roles if roles is None else roles
     if roles.has_origin != model_roles.has_origin or roles.context_types != model_roles.context_types:

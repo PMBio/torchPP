@@ -6,7 +6,7 @@ Download the standard TPP benchmark datasets and convert them to the TorchPP MVE
 All datasets are available on HuggingFace under the `easytpp` organisation:
   https://huggingface.co/easytpp
 
-Datasets (HF identifier → num_event_types):
+The script downloads these datasets (HF identifier → num_event_types):
   easytpp/taxi          →  10
   easytpp/stackoverflow → 22
   easytpp/retweet       →   3
@@ -14,7 +14,6 @@ Datasets (HF identifier → num_event_types):
   easytpp/taobao        → 17  (json files fetched directly, times stored in float64; see below)
   easytpp/earthquake    →  7
   easytpp/volcano       →  1
-  easytpp/synthetic     →  3  (generated from Hawkes process simulation)
 
 For datasets not on HuggingFace use the Google Drive links published in the EasyTPP README:
   https://drive.google.com/drive/u/0/folders/1f8k82-NL6KFKuNMsUwozmbzDSFycYvz7

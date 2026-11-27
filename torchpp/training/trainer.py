@@ -35,6 +35,7 @@ from omegaconf import MISSING
 from torchpp.training.arch import ArchConfig
 from torchpp.training.config import BatchingConfig, FitConfig, TrainingConfig
 from torchpp.training.training_helpers import make_collate_fns, make_train_val_dataloaders
+from torchpp.utils.compile_utils import unwrap_compiled
 
 try:
     import wandb
@@ -66,9 +67,7 @@ class FitResult:
     """Number of optimiser steps run."""
 
 
-def _unwrap(model: torch.nn.Module) -> torch.nn.Module:
-    """Return the underlying module, transparently through torch.compile."""
-    return getattr(model, "_orig_mod", model)
+_unwrap = unwrap_compiled
 
 
 # ---------------------------------------------------------------------------
@@ -501,7 +500,12 @@ def _check_data(model: TemporalPointProcess, data, name: str) -> None:
 
 
 def _as_loaders(
-    train, val, config: FitConfig, verbose: bool = False, has_origin: bool = False
+    train,
+    val,
+    config: FitConfig,
+    verbose: bool = False,
+    has_origin: bool = False,
+    generator: Optional[torch.Generator] = None,
 ) -> tuple[DataLoader, Optional[DataLoader]]:
     """Dataloaders from datasets/sequence lists (honouring ``config.batching``), or pass through."""
     if isinstance(train, DataLoader):
@@ -517,6 +521,7 @@ def _as_loaders(
         collate_train,
         collate_val,
         verbose=verbose,
+        generator=generator,
     )
     return loader_train, (loader_val if val is not None else None)
 
@@ -535,6 +540,7 @@ def fit(
     checkpoint_freq: int = 0,
     verbose: bool = False,
     validate_every_step: bool = False,
+    seed: Optional[int] = None,
 ) -> FitResult:
     """Train ``model`` and return it with the best validation weights.
 
@@ -567,6 +573,14 @@ def fit(
             dataloaders and iterable datasets are not iterated twice, they are checked during
             the first training epoch and the first validation pass. Nothing is checked when
             validation is switched off.
+        seed: If given, training is reproducible: the loop runs with the global torch RNG
+            seeded by ``seed`` (dropout, Monte-Carlo integration) and the standard training
+            loader shuffles with a generator seeded by ``seed``. Bucket batching and random
+            truncation are seeded by ``config.arch.seed``; DataLoaders passed in keep their own
+            shuffling. The global RNG state is restored afterwards. ``None`` leaves the global
+            RNG in charge. The model's initial weights are not affected; seed before building
+            the model for that. A resumed run restarts the shuffle order and so differs from
+            an uninterrupted one.
 
     Returns:
         :class:`FitResult`.  ``config`` is not modified.
@@ -582,8 +596,43 @@ def fit(
         config.arch = ArchConfig(seed=config.arch.get("seed"))
     if config.arch.seed is None:
         config.arch.seed = 0
+    kwargs = dict(
+        wandb_run=wandb_run,
+        profiler=profiler,
+        checkpoint_path=checkpoint_path,
+        resume=resume,
+        checkpoint_freq=checkpoint_freq,
+        verbose=verbose,
+        validate_every_step=validate_every_step,
+    )
+    if seed is None:
+        return _fit_impl(model, train, val, config, generator=None, **kwargs)
+    on_cuda = torch.device(config.device).type == "cuda" or torch.cuda.is_initialized()
+    devices = list(range(torch.cuda.device_count())) if on_cuda else []
+    with torch.random.fork_rng(devices=devices):
+        torch.manual_seed(seed)
+        generator = torch.Generator().manual_seed(seed)
+        return _fit_impl(model, train, val, config, generator=generator, **kwargs)
+
+
+def _fit_impl(
+    model,
+    train,
+    val,
+    config,
+    *,
+    generator,
+    wandb_run,
+    profiler,
+    checkpoint_path,
+    resume,
+    checkpoint_freq,
+    verbose,
+    validate_every_step,
+) -> FitResult:
+    """Build the loaders and run the loop for :func:`fit`."""
     loader_train, loader_val = _as_loaders(
-        train, val, config, verbose=verbose, has_origin=getattr(model, "has_origin", False)
+        train, val, config, verbose=verbose, has_origin=getattr(model, "has_origin", False), generator=generator
     )
     validating = is_validating()
     # Lists and map-style datasets are checked once up front; a dataloader or an iterable dataset
@@ -598,7 +647,7 @@ def fit(
         return _train_loop(
             model,
             loader_train,
-        config,
+            config,
             test_events=loader_val,
             wandb_run=wandb_run,
             profiler=profiler,

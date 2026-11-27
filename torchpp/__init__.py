@@ -32,6 +32,7 @@ from torchpp.training import (
     ArchConfig,
     build_arch,
     create_model,
+    default_fit_config,
     fit,
     load_model,
     register_model,
@@ -40,7 +41,8 @@ from torchpp.training import (
 
 from torchpp.data.base_dataset import TPPDataset
 from torchpp.data.benchmark_data import BenchmarkDataset
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.training.dataset_registry import register_dataset
+from torchpp.utils.evaluation import evaluate_tpp, format_metrics
 from torchpp.utils.validation import is_validating, set_validation, validation
 
 __all__ = [
@@ -63,6 +65,9 @@ __all__ = [
     "ArchConfig",
     "build_arch",
     "evaluate_tpp",
+    "format_metrics",
+    "default_fit_config",
+    "register_dataset",
     "save_model",
     "load_model",
     "MODEL_REGISTRY",

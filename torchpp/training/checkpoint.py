@@ -19,13 +19,13 @@ from typing import Any, Optional, Union
 import torch
 
 from torchpp.training.arch import ArchConfig, build_arch, merge_arch
+from torchpp.utils.compile_utils import unwrap_compiled
 from torchpp.utils.init_record import resolve_ref, decode_init, encode_init
 
 CHECKPOINT_FORMAT = 2
 
 
-def _unwrap(model: torch.nn.Module) -> torch.nn.Module:
-    return getattr(model, "_orig_mod", model)
+_unwrap = unwrap_compiled
 
 
 def _torchpp_version() -> str:
@@ -52,13 +52,15 @@ def save_model(
     seed: Optional[int] = None,
     dataset_type: Optional[str] = None,
     dataset: Optional[dict] = None,
+    batching: Optional[dict] = None,
 ) -> Path:
     """Write ``model`` and everything needed to rebuild it to ``path``; return the path.
 
     The model's recorded constructor arguments and its integration / sampling configs are
     stored, so :func:`load_model` rebuilds any model exactly, however it was constructed.
     ``model_type``, ``D`` and ``arch`` default to what :func:`create_model` recorded (``D`` to
-    ``model.D``); given explicitly, they are checked against the model.
+    ``model.D``); given explicitly, they are checked against the model. ``batching`` records
+    the training truncation settings (``max_sequence_length``, ``truncation_strategy``).
     """
     from torchpp.training.registry import resolve_model_type
 
@@ -102,6 +104,7 @@ def save_model(
         "seed": seed,
         "dataset_type": dataset_type,
         "dataset": dict(dataset) if dataset is not None else None,
+        "batching": dict(batching) if batching is not None else None,
         "torchpp_version": _torchpp_version(),
     }
     torch.save(payload, str(path))
@@ -115,6 +118,20 @@ def _token_roles(ckpt: dict[str, Any]):
     if ckpt.get("token_roles") is not None:
         return decode_init(ckpt["token_roles"])
     return TokenRoles(has_origin=bool(ckpt.get("has_origin", False)))
+
+
+def truncation_warning(ckpt: dict[str, Any]) -> Optional[str]:
+    """Message naming the training truncation setting of ``ckpt``, or ``None`` if it set none."""
+    batching = ckpt.get("batching") or {}
+    max_len = batching.get("max_sequence_length")
+    if max_len is None:
+        return None
+    return (
+        f"the model was trained with batching.max_sequence_length={max_len} "
+        f"(truncation_strategy={batching.get('truncation_strategy', 'right')!r}), which evaluate.py does not "
+        "apply to the test sequences; the metrics are on full sequences and can differ from the "
+        "test metrics train.py reported."
+    )
 
 
 def read_checkpoint(path: Union[str, Path]) -> dict[str, Any]:
