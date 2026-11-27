@@ -102,10 +102,25 @@ class TrainingConfig:
     """Optimiser and training loop settings."""
 
     num_steps: int = MISSING
-    """Number of gradient steps. Must be set in a YAML preset."""
+    """Number of optimiser steps. Must be set in a YAML preset. With ``optimizer="lbfgs"`` one
+    step is one outer L-BFGS step of up to ``lbfgs_max_iter`` iterations, each a full pass
+    over the training data."""
 
     learning_rate: float = MISSING
     """Optimiser learning rate. Must be set in a YAML preset."""
+
+    optimizer: str = "adamw"
+    """``adamw`` (mini-batch, default) or ``lbfgs`` (full-batch, strong-Wolfe line search; only for
+    models with a closed-form cumulative intensity). L-BFGS ignores ``scheduler_*``,
+    ``grad_clip``, ``weight_decay`` and ``batching.accumulate_gradients``; ``learning_rate`` is
+    its initial step length (1.0 is the usual choice)."""
+
+    lbfgs_max_iter: int = 20
+    """L-BFGS iterations per outer step (each iteration evaluates the full training objective at
+    least once)."""
+
+    lbfgs_history_size: int = 20
+    """Number of curvature pairs L-BFGS keeps."""
 
     weight_decay: float = 0.0
     eval_freq: int = MISSING

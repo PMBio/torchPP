@@ -275,8 +275,11 @@ class PoissonProcess(BaselineTPP):
         num_steps: int,
         rng: Optional[torch.Generator | int],
         cfg: SamplingConfig,
+        t_max: Optional[float] = None,
     ):
         """Closed-form inversion sampler: exponential inter-arrival times (scaled units).
+
+        Stops before the first event strictly after ``t_max`` (scaled units) when given.
 
         Replaces the general inversion loop of :meth:`IntensityBasedTPP.sample`; thinning still
         uses the general Ogata sampler.  For terminating processes it stops once every type
@@ -327,6 +330,9 @@ class PoissonProcess(BaselineTPP):
             # Invert the exponential CDF: u = 1 - exp(-lambda·Delta_t)  => Delta_t = -log(1-u)/lambda.
             # Since CI is tracked in absolute time, shift by the CI accumulated up to t_last.
             t_star = (-torch.log1p(-torch.tensor(u)).item() + CI_at_last) / lamb
+
+            if t_max is not None and float(t_star) > t_max:
+                break  # next event lies beyond the time limit
 
             probs = active_mu / lamb
             type_idx = torch.multinomial(probs, num_samples=1, generator=rng)

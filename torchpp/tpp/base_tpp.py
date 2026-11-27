@@ -597,7 +597,7 @@ class TemporalPointProcess(nn.Module, ABC):
         return self.time_scale.new_zeros(())
 
     @abstractmethod
-    def sample(self, ts=None, num_steps: int = 1, rng=None, sampling_config=None) -> "Sample":
+    def sample(self, ts=None, num_steps: int = 1, rng=None, sampling_config=None, t_max=None) -> "Sample":
         """Generate events by sampling from the process; returns a :class:`Sample`.
 
         ``ts`` is the conditioning history to roll forward from.  ``None`` (or an empty
@@ -2374,6 +2374,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
         num_steps: int = 1,
         rng: Optional[torch.Generator | int] = None,
         sampling_config: Optional[SamplingConfig] = None,
+        t_max: Optional[float] = None,
     ) -> Sample:
         """
         Generate new events by sampling from the temporal point process.
@@ -2389,6 +2390,11 @@ class IntensityBasedTPP(AutoregressiveTPP):
             num_steps: Number of events to generate (for terminating: min(num_steps, remaining types))
             rng: Random number generator or seed for reproducibility
             sampling_config: Optional per-call SamplingConfig override.
+            t_max: Optional stop time in native units.  Sampling ends when the next event
+                would fall strictly after ``t_max``; that event is discarded, so every
+                returned event has time ``<= t_max``.  ``num_steps`` remains a cap.  ``None``
+                applies no time limit.  With the same ``rng`` the result equals the unlimited
+                draw cut at ``t_max``.
 
         Returns:
             :class:`Sample` ``(sequence, times, mark_probs)``: the history with the sampled
@@ -2402,11 +2408,16 @@ class IntensityBasedTPP(AutoregressiveTPP):
         ts = self._resolve_sample_history(ts)
         cfg = sampling_config if sampling_config is not None else self.sampling_config
         ts_internal = self._to_internal_time(ts)
+        t_max_internal = None if t_max is None else float(t_max) / float(self.time_scale)
         with self.use_sampling(cfg):
             if cfg.mode == "thinning":
-                out_ts, times, dists = self._sample_thinning(ts_internal, num_steps=num_steps, rng=rng, cfg=cfg)
+                out_ts, times, dists = self._sample_thinning(
+                    ts_internal, num_steps=num_steps, rng=rng, cfg=cfg, t_max=t_max_internal
+                )
             else:
-                out_ts, times, dists = self._sample_inversion(ts_internal, num_steps=num_steps, rng=rng, cfg=cfg)
+                out_ts, times, dists = self._sample_inversion(
+                    ts_internal, num_steps=num_steps, rng=rng, cfg=cfg, t_max=t_max_internal
+                )
         out_ts, times = self._to_native_sample(out_ts, times)
         return Sample(out_ts, times, dists)
 
@@ -2416,8 +2427,9 @@ class IntensityBasedTPP(AutoregressiveTPP):
         num_steps: int,
         rng: Optional[torch.Generator | int],
         cfg: SamplingConfig,
+        t_max: Optional[float] = None,
     ) -> Tuple[MVEventData, List[float], List[torch.Tensor]]:
-        """Inverse-CDF sampling loop (the ``inversion`` mode of :meth:`sample`)."""
+        """Inverse-CDF sampling loop (the ``inversion`` mode of :meth:`sample`); ``t_max`` in scaled units."""
         # rng=None falls through to the device's global RNG (generator=None in
         # torch.rand/randint/multinomial) so repeated calls draw fresh samples.
         # Never substitute a fresh torch.Generator() here: it is default-seeded,
@@ -2461,6 +2473,8 @@ class IntensityBasedTPP(AutoregressiveTPP):
             origin = self._forecast_origin(batched)
             if t_star.item() < origin.item():
                 t_star = origin + torch.rand(size=(), generator=rng, device=device) * cfg.inversion_jitter
+            if t_max is not None and t_star.item() > t_max:
+                break  # next event lies beyond the time limit
 
             # Only predictable types can be drawn: context types are read-only.
             lam_vec = self._zero_context_cols(self._intensity_scaled(t_star, batched)[0])  # (D,) scaled
@@ -2495,8 +2509,9 @@ class IntensityBasedTPP(AutoregressiveTPP):
         num_steps: int,
         rng: Optional[torch.Generator | int],
         cfg: SamplingConfig,
+        t_max: Optional[float] = None,
     ) -> Tuple[MVEventData, List[torch.Tensor], List[torch.Tensor]]:
-        """Draw ``num_steps`` events by Ogata thinning.
+        """Draw up to ``num_steps`` events by Ogata thinning, stopping past ``t_max`` (scaled units).
 
         rng handling mirrors the inversion path: an ``int`` seeds a device
         ``Generator`` (deterministic), ``None`` falls through to the global RNG.
@@ -2522,6 +2537,8 @@ class IntensityBasedTPP(AutoregressiveTPP):
             if drawn is None:
                 break  # no acceptance within max_attempts (or no remaining type)
             t_star, type_idx, dist = drawn
+            if t_max is not None and t_star.item() > t_max:
+                break  # next event lies beyond the time limit
 
             time_samples.append(t_star)
             dist_samples.append(dist)
@@ -3023,11 +3040,14 @@ class DensityBasedTPP(AutoregressiveTPP):
         num_steps: int = 1,
         rng: Optional[torch.Generator | int] = None,
         sampling_config: Optional[SamplingConfig] = None,
+        t_max: Optional[float] = None,
     ) -> Sample:
         """Generate events by drawing each next event directly from the density + mark head.
 
         Returns a :class:`Sample` like :meth:`IntensityBasedTPP.sample`. For terminating
         processes, sampling stops once all types have occurred and never repeats a type.
+        ``t_max`` (native units) stops sampling when the next event would fall strictly
+        after it; that event is discarded and ``num_steps`` remains a cap.
         """
         # Native shell, mirroring :meth:`IntensityBasedTPP.sample`: the per-event density is
         # parameterised in SCALED time (the log-normal mixture is fit on tau / time_scale), so the
@@ -3038,7 +3058,9 @@ class DensityBasedTPP(AutoregressiveTPP):
         cfg = sampling_config if sampling_config is not None else self.sampling_config
         ts_internal = self._to_internal_time(ts)
         with self.use_sampling(cfg):
-            out_ts, times, dists = self._sample_density(ts_internal, num_steps=num_steps, rng=rng)
+            out_ts, times, dists = self._sample_density(
+                ts_internal, num_steps=num_steps, rng=rng, t_max=None if t_max is None else float(t_max) / float(self.time_scale)
+            )
         out_ts, times = self._to_native_sample(out_ts, times)
         return Sample(out_ts, times, dists)
 
@@ -3047,8 +3069,9 @@ class DensityBasedTPP(AutoregressiveTPP):
         ts: MVEventData,
         num_steps: int,
         rng: Optional[torch.Generator | int],
+        t_max: Optional[float] = None,
     ) -> Tuple[MVEventData, List[torch.Tensor], List[torch.Tensor]]:
-        # rng=None -> global RNG (fresh each call); an int seeds a device Generator.
+        # t_max in scaled units; rng=None -> global RNG (fresh each call); an int seeds a device Generator.
         if isinstance(rng, int):
             rng = torch.Generator(device=ts.time_points.device).manual_seed(rng)
 
@@ -3070,6 +3093,8 @@ class DensityBasedTPP(AutoregressiveTPP):
             if drawn is None:
                 break
             t_next, type_idx, dist = drawn
+            if t_max is not None and t_next.item() > t_max:
+                break  # next event lies beyond the time limit
             time_samples.append(t_next)
             dist_samples.append(dist)
             new_time_points = torch.cat([ts.time_points, t_next.reshape(1).to(ts.time_points.dtype)], dim=0)

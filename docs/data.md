@@ -204,7 +204,8 @@ python scripts/data_prep/dataset_cards.py [--json cards.json]
 | volcano | 1 | 400 | 5,904 | 1 | 5 | 14.76 | 65.05 | 244 | 0 | 817.2 | 63.07 | 4141 | 0.04869 | 0.2801 | 1 | 1 | 0 | 1 | 631 |
 | taobao | 17 | 1,300 | 75,205 | 40 | 61 | 57.85 | 63 | 64 | 0 | 0.8081 | 0.01562 | 49.69 | 0.4119 | 0.9992 | 0.6858 | 8.7 | 0 | 0 | 2,000 |
 
-The last column counts the sequences over train, dev and test.
+The last column counts the sequences over train, dev and test; the script prints these totals on a separate
+line below the table, not as a table column.
 
 ### Event tables
 
@@ -345,8 +346,10 @@ the negative log density of the gap). The reported score is the difference
 `score_contiguous_split(model, full_seq, start_index)` computes the model's side as
 `-(LL(events[:n]) - LL(events[:start])) / (n - start)`, each log-likelihood taken up to its last
 event with no tail beyond it. It needs the model to evaluate the likelihood of the whole sequence,
-which is practical for Poisson and Hawkes models at up to about 10^4 events (the exponential
-kernel builds pairwise matrices); neural models need windowing, which changes the conditioning set
+which is practical for Poisson models and for exponential-kernel Hawkes models (for example
+`ConstBaselineExpKernelHawkesProcess`) at the canonical 10^5 events: the exponential kernel scans
+long sequences in linear time and memory. Kernels without a recursion build pairwise matrices and
+are limited to about 10^4 events. Neural models need windowing, which changes the conditioning set
 and is not a canonical protocol, so it is not provided.
 
 ```python

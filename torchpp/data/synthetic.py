@@ -365,9 +365,11 @@ def score_contiguous_split(model, full_seq: MVEventData, start_index: int, *, en
     subtract :meth:`OmiSequence.true_nll_per_event` to get ``MNLL_model - MNLL_true``.
 
     The model sees the whole sequence, so this is feasible for models whose likelihood scales to
-    sequences of about 10^4 events (Poisson and Hawkes; the exponential kernel builds pairwise
-    (N, N) matrices, so the default 10^5 events do not fit). Neural models need windowing, which
-    changes the conditioning set and is not a canonical protocol; it is not provided here.
+    long sequences: Poisson and exponential-kernel Hawkes models (e.g.
+    ``ConstBaselineExpKernelHawkesProcess``) score the canonical 10^5 events in linear time and
+    memory. Kernels without a recursion build pairwise (N, N) matrices and are limited to about
+    10^4 events. Neural models need windowing, which changes the conditioning set and is not a
+    canonical protocol; it is not provided here.
 
     Args:
         model: A torchpp model with ``likelihood``; use float64 for long sequences. It is scored in

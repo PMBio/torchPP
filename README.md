@@ -37,6 +37,8 @@ they can be compared directly.
   writes a table of mean ± sd. Your own data comes in from a table of (sequence, time, type) rows.
 - **Diagnostics for calibration.** `gof_time_rescaling` and `mark_calibration` test whether the
   predicted times and types are calibrated, beyond the likelihood.
+- **Long-horizon forecasts.** `forecast_metrics` samples whole windows with `sample(t_max=...)` and
+  scores counts, first-occurrence times and type occurrence (see `docs/metrics.md`).
 - **Ground truth and paired comparisons.** `torchpp.data.synthetic` simulates processes with known
   intensities, and `paired_comparison` tests the difference between two benchmarked models over the
   same test sequences.

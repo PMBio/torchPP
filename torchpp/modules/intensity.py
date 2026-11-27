@@ -1033,6 +1033,87 @@ class ExpKernelModule(KernelIntensityModule):
         else:
             return self.alpha * self._alpha_scale, F.softplus(self.log_beta)
 
+    # Sequences with at least this many events (and D*D < N) use the linear-time scan for
+    # ``event_intensities`` / ``intensities_at_queries``; shorter ones use the pairwise form.
+    scan_min_events: int = 2048
+    # Events per chunk of the scan.
+    scan_chunk: int = 512
+
+    def _uses_scan(self, N: int) -> bool:
+        return N >= self.scan_min_events and self.D * self.D < N
+
+    def _decayed_prefix_sums(
+        self,
+        query_times: torch.Tensor,
+        ts: BatchedMVEventData,
+        receivers: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Strictly-past decayed event counts per source type, in ``O(N*D^2)`` per sequence.
+
+        ``S_{dk}(x) = sum_{j: t_j < x, m_j = k} exp(-beta_{dk} (x - t_j))`` for every query ``x``
+        (``(B, Q)``, native time, any order). Returns float64 of shape ``(B, Q, D, D)`` indexed
+        ``[target d, source k]``, or ``(B, Q, D)`` over sources when ``receivers`` (``(B, Q)``
+        target types) is given. Padded events never contribute; events tied with ``x`` are excluded
+        (comparison in the native time dtype).
+
+        Within a chunk of ``scan_chunk`` events the sums are a log-cumulative-sum relative to the
+        chunk's first event time; chunks are chained by a linear carry decayed by the gap between
+        chunk starts, so every exponent that is exponentiated is non-positive.
+        """
+        B, Q = query_times.shape
+        N = ts.time_points.shape[1]
+        D = self.D
+        dev = ts.time_points.device
+        _, beta = self.transform_params()
+        beta = beta.double()  # (D, D) [target, source]
+        neg = -1e30  # finite stand-in for log 0 (keeps logcumsumexp gradients finite)
+
+        mask = ts.event_mask
+        tp_cmp = ts.time_points.masked_fill(~mask, float("inf")).contiguous()
+        n_before = torch.searchsorted(tp_cmp, query_times.contiguous(), right=False)  # (B, Q)
+
+        C = max(1, min(self.scan_chunk, N))
+        nc = -(-N // C)
+        Np = nc * C
+        tp = ts.time_points.double()
+        one_hot = torch.nn.functional.one_hot(ts.event_types_idx_safe, D).bool() & mask.unsqueeze(-1)
+        if Np > N:
+            tp = torch.cat([tp, tp[:, -1:].expand(B, Np - N)], dim=1)
+            one_hot = torch.cat([one_hot, one_hot.new_zeros(B, Np - N, D)], dim=1)
+        tp = tp.view(B, nc, C)
+        one_hot = one_hot.view(B, nc, C, 1, D)
+        start = tp[:, :, 0]  # (B, nc) chunk reference times
+
+        logw = beta * (tp - start.unsqueeze(-1)).unsqueeze(-1).unsqueeze(-1)  # (B, nc, C, D, D)
+        logw = logw.masked_fill(~one_hot, neg)
+        cum = torch.logcumsumexp(logw, dim=2)  # inclusive within the chunk
+
+        # carry[:, c] = sum over events before chunk c of exp(-beta (start_c - t_j)), (B, nc, D, D)
+        gap = (start[:, 1:] - start[:, :-1]).clamp(min=0).unsqueeze(-1).unsqueeze(-1)  # (B, nc-1, 1, 1)
+        decay = torch.exp(-beta * gap)
+        add = torch.exp(cum[:, :-1, -1] - beta * gap)
+        carry = [cum.new_zeros(B, D, D)]
+        for c in range(nc - 1):
+            carry.append(carry[-1] * decay[:, c] + add[:, c])
+        carry = torch.stack(carry, dim=1)
+
+        has_past = n_before > 0
+        idx = (n_before - 1).clamp(min=0)  # last past event
+        chunk = idx // C
+        rows = torch.arange(B, device=dev).unsqueeze(1)
+        lag = (query_times.double() - start[rows, chunk]).clamp(min=0)  # (B, Q)
+        cum_flat = cum.view(B, Np, D, D)
+        if receivers is None:
+            cum_q, carry_q, beta_q = cum_flat[rows, idx], carry[rows, chunk], beta
+            lag = lag.unsqueeze(-1).unsqueeze(-1)
+            valid = has_past.unsqueeze(-1).unsqueeze(-1)
+        else:
+            cum_q, carry_q, beta_q = cum_flat[rows, idx, receivers], carry[rows, chunk, receivers], beta[receivers]
+            lag = lag.unsqueeze(-1)
+            valid = has_past.unsqueeze(-1)
+        state = torch.exp(cum_q - beta_q * lag) + carry_q * torch.exp(-beta_q * lag)
+        return torch.where(valid, state, torch.zeros_like(state))
+
     def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """
         Compute kernel contribution to intensity.
@@ -1070,6 +1151,11 @@ class ExpKernelModule(KernelIntensityModule):
         N = ts.time_points.shape[1] if len(ts) > 0 else 0
         if N == 0:
             return torch.zeros(B, Q, self.D, device=query_times.device, dtype=query_times.dtype)
+
+        if self._uses_scan(N):
+            state = self._decayed_prefix_sums(query_times, ts)  # (B, Q, D, D)
+            out = (state * (alpha * beta).double()).sum(dim=3)
+            return out.to(torch.promote_types(alpha.dtype, query_times.dtype))
 
         clamped_types = ts.event_types_idx_safe  # (B, N)
         alpha_bnd = alpha[:, clamped_types].permute(1, 2, 0)  # (B, N, D)
@@ -1199,6 +1285,13 @@ class ExpKernelModule(KernelIntensityModule):
             torch.Tensor: Tensor of positive likelihood intensities
         """
         valid_events = ts.event_mask
+        if self._uses_scan(ts.time_points.shape[1]):
+            alpha, beta = self.transform_params()
+            types = ts.event_types_idx_safe
+            state = self._decayed_prefix_sums(ts.time_points, ts, receivers=types)  # (B, N, D_src)
+            out = (state * (alpha * beta).double()[types]).sum(dim=2)
+            out = out.masked_fill(~valid_events, 0.0)
+            return out.to(torch.promote_types(alpha.dtype, ts.time_points.dtype))
         # A pair is valid only if both events are real (non-padded).
         valid_event_mask = valid_events.unsqueeze(2) & valid_events.unsqueeze(1)
 

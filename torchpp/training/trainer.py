@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import math
 import os
+import warnings
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,6 +103,8 @@ def _load_checkpoint(path: Path, model, optim, scheduler, device) -> Optional[di
     if not path.exists():
         return None
     ckpt = torch.load(path, map_location=device)
+    if ckpt.get("optimizer", "adamw") != "adamw":
+        raise ValueError(f"{path} was written by the {ckpt['optimizer']!r} optimiser; cannot resume it with 'adamw'.")
     _unwrap(model).load_state_dict(ckpt["model"])
     optim.load_state_dict(ckpt["optim"])
     scheduler.load_state_dict(ckpt["scheduler"])
@@ -237,6 +240,24 @@ def _train_loop(
     dataloader or iterable dataset), so the value checks stay on during the first epoch of the
     training data and the first validation pass.
     """
+    if config.training.optimizer == "lbfgs":
+        return _lbfgs_loop(
+            model,
+            events_batch,
+            config,
+            test_events=test_events,
+            wandb_run=wandb_run,
+            profiler=profiler,
+            checkpoint_path=checkpoint_path,
+            resume=resume,
+            checkpoint_freq=checkpoint_freq,
+            verbose=verbose,
+            validate_every_step=validate_every_step,
+            check_train_stream=check_train_stream,
+            check_val_stream=check_val_stream,
+        )
+    if config.training.optimizer != "adamw":
+        raise ValueError(f"Unknown optimizer {config.training.optimizer!r}; expected 'adamw' or 'lbfgs'.")
     log = print if verbose else (lambda *args, **kwargs: None)
     device = config.device
     model = model.to(device=device)
@@ -424,6 +445,261 @@ def _train_loop(
     )
 
 
+# ---------------------------------------------------------------------------
+# L-BFGS loop
+# ---------------------------------------------------------------------------
+
+# Consecutive non-finite objective evaluations after which L-BFGS gives up.
+_LBFGS_MAX_NONFINITE = 20
+
+
+def _lbfgs_train_loader(events_batch: DataLoader) -> DataLoader:
+    """A fixed-order loader over the data of ``events_batch`` (same collation, no shuffling)."""
+    from torch.utils.data import IterableDataset
+
+    if isinstance(events_batch.dataset, IterableDataset):
+        return events_batch
+    return DataLoader(
+        events_batch.dataset,
+        batch_size=events_batch.batch_size or 128,
+        shuffle=False,
+        collate_fn=events_batch.collate_fn,
+    )
+
+
+def _check_lbfgs_model(model: TemporalPointProcess, config: FitConfig) -> None:
+    """Refuse models L-BFGS cannot optimise reliably; warn about settings it ignores."""
+    ci = getattr(model, "ci_config", None)
+    if ci is not None and ci.mode != "closed_form":
+        raise ValueError(
+            f"optimizer='lbfgs' needs a closed-form cumulative intensity; {type(model).__name__} integrates "
+            f"numerically (ci mode {ci.mode!r}), which makes the objective too noisy for the line search. "
+            "Use optimizer='adamw'."
+        )
+    if config.batching.max_sequence_length is not None and config.batching.truncation_strategy == "random":
+        raise ValueError("optimizer='lbfgs' needs a deterministic objective; random truncation is not allowed.")
+    if any(isinstance(m, torch.nn.Dropout) and m.p > 0 for m in model.modules()):
+        warnings.warn("optimizer='lbfgs' with dropout: the objective is stochastic and the line search may fail.")
+    t, b = config.training, config.batching
+    ignored = []
+    if t.scheduler_type != "none":
+        ignored.append(f"scheduler_type={t.scheduler_type!r}")
+    if t.grad_clip > 0.0:
+        ignored.append(f"grad_clip={t.grad_clip}")
+    if t.weight_decay != 0.0:
+        ignored.append(f"weight_decay={t.weight_decay}")
+    if b.accumulate_gradients != 1:
+        ignored.append(f"accumulate_gradients={b.accumulate_gradients}")
+    if ignored:
+        warnings.warn(f"optimizer='lbfgs' ignores: {', '.join(ignored)}.")
+
+
+def _lbfgs_loop(
+    model: TemporalPointProcess,
+    events_batch: DataLoader,
+    config: FitConfig,
+    test_events: Optional[DataLoader] = None,
+    wandb_run=None,
+    profiler=None,
+    checkpoint_path: Optional[Path] = None,
+    resume: bool = False,
+    checkpoint_freq: int = 0,
+    verbose: bool = True,
+    validate_every_step: bool = False,
+    check_train_stream: bool = False,
+    check_val_stream: bool = False,
+) -> FitResult:
+    """Full-batch L-BFGS counterpart of the AdamW loop (``training.optimizer="lbfgs"``).
+
+    The objective is the per-scored-event training loss over the whole training set, evaluated
+    in a fixed order, plus the mean per-batch regulariser. One step is one ``LBFGS.step`` call
+    (up to ``training.lbfgs_max_iter`` iterations with a strong-Wolfe line search); validation,
+    early stopping, best-weights restore and resume checkpoints work per step as in the AdamW
+    loop. A non-finite objective is returned as a finite penalty so the line search backtracks. The loop
+    ends early once L-BFGS makes no further progress (gradient or change below tolerance).
+    """
+    log = print if verbose else (lambda *args, **kwargs: None)
+    device = config.device
+    model = model.to(device=device)
+    _check_lbfgs_model(_unwrap(model), config)
+    model.train()
+    t = config.training
+    params = [p for p in model.parameters() if p.requires_grad]
+    optim = torch.optim.LBFGS(
+        params,
+        lr=t.learning_rate,
+        max_iter=t.lbfgs_max_iter,
+        history_size=t.lbfgs_history_size,
+        tolerance_grad=1e-9,
+        tolerance_change=1e-12,
+        line_search_fn="strong_wolfe",
+    )
+    loader = _lbfgs_train_loader(events_batch)
+
+    likelihoods: list[float] = []
+    test_likelihoods: list[float] = []
+    global_step = 0
+    best_val_ll: float = float("-inf")
+    best_model_state = None
+    early_stop_counter = 0
+    early_stopping_triggered = False
+
+    if resume and checkpoint_path is not None and checkpoint_path.exists():
+        ckpt = torch.load(checkpoint_path, map_location=device)
+        if ckpt.get("optimizer", "adamw") != "lbfgs":
+            raise ValueError(
+                f"{checkpoint_path} was written by the {ckpt.get('optimizer', 'adamw')!r} optimiser; "
+                "cannot resume it with 'lbfgs'."
+            )
+        _unwrap(model).load_state_dict(ckpt["model"])
+        optim.load_state_dict(ckpt["optim"])
+        global_step = ckpt["global_step"]
+        best_val_ll = ckpt["best_val_ll"]
+        best_model_state = ckpt["best_model_state"]
+        early_stop_counter = ckpt["early_stop_counter"]
+        likelihoods = ckpt.get("likelihoods", [])
+        test_likelihoods = ckpt.get("test_likelihoods", [])
+        log(f"\n  Resumed from {checkpoint_path} at step {global_step} (best val LL = {best_val_ll:.6f}).")
+    elif resume and checkpoint_path is not None:
+        log(f"\n  save.resume=true but no checkpoint at {checkpoint_path}; starting fresh.")
+
+    validating = is_validating()
+    set_validation(validating and (validate_every_step or check_train_stream))
+    with torch.no_grad():
+        n_batches = 0
+        total_events = 0.0
+        for batch in loader:
+            batch = batch.to(device)
+            total_events += float(_num_scored_events(model, batch).float().sum())
+            n_batches += 1
+    total_events = max(total_events, 1.0)
+    log(f"\n  L-BFGS on {n_batches} batch(es), {int(total_events)} scored events per objective evaluation")
+
+    state = {"nonfinite": 0, "last_finite": None}
+
+    def closure() -> torch.Tensor:
+        optim.zero_grad()
+        total = 0.0
+        for batch in loader:
+            batch = batch.to(device)
+            nll = model.loss(batch).sum() / total_events
+            nll = nll + model.regularization(batch) / n_batches
+            nll.backward()
+            total += float(nll.detach())
+        grads = [torch.isfinite(p.grad).all() for p in params if p.grad is not None]
+        if not math.isfinite(total) or (grads and not bool(torch.stack(grads).all())):
+            state["nonfinite"] += 1
+            if state["nonfinite"] >= _LBFGS_MAX_NONFINITE:
+                raise RuntimeError(
+                    f"L-BFGS objective was non-finite in {_LBFGS_MAX_NONFINITE} consecutive evaluations."
+                )
+            optim.zero_grad()
+            # A finite penalty keeps the strong-Wolfe interpolation finite (inf turns the next trial step into nan).
+            penalty = (state["last_finite"] if state["last_finite"] is not None else 0.0) + 1e3
+            return torch.tensor(penalty, dtype=params[0].dtype, device=params[0].device)
+        state["nonfinite"] = 0
+        state["last_finite"] = total
+        return torch.tensor(total, dtype=params[0].dtype, device=params[0].device)
+
+    def train_ll() -> float:
+        total_ll = 0.0
+        with torch.no_grad():
+            for batch in loader:
+                total_ll += float((-model.loss(batch.to(device))).sum())
+        return total_ll / total_events
+
+    def func_evals() -> int:
+        return optim.state[params[0]].get("func_evals", 0) if params else 0
+
+    def _write_checkpoint() -> None:
+        _save_checkpoint(
+            checkpoint_path,
+            optimizer="lbfgs",
+            model=_unwrap(model).state_dict(),
+            optim=optim.state_dict(),
+            global_step=global_step,
+            best_val_ll=best_val_ll,
+            best_model_state=best_model_state,
+            early_stop_counter=early_stop_counter,
+            likelihoods=likelihoods,
+            test_likelihoods=test_likelihoods,
+        )
+
+    progress_bar = tqdm(total=t.num_steps, initial=global_step, disable=not verbose)
+    while global_step < t.num_steps:
+        evals_before = func_evals()
+        optim.step(closure)
+        set_validation(validating and validate_every_step)
+
+        last_ll = train_ll()
+        likelihoods.append(last_ll)
+        if wandb_run is not None and wandb is not None:
+            wandb.log({"train/log_likelihood": last_ll}, step=global_step)
+
+        if state["nonfinite"] > 0 and func_evals() - evals_before <= 1:
+            raise RuntimeError("L-BFGS objective is non-finite at the current parameters.")
+        converged = func_evals() - evals_before <= 1  # one evaluation only: gradient below tolerance
+
+        if test_events is not None and (
+            global_step % t.eval_freq == 0 or global_step == t.num_steps - 1 or converged
+        ):
+            if check_val_stream:
+                set_validation(validating)
+                check_val_stream = False
+            current_val_ll, n_nonfinite_val = _aggregate_val_ll(model, test_events, device)
+            if n_nonfinite_val > 0:
+                print(
+                    f"  WARNING: {n_nonfinite_val} non-finite val contribution(s) at step "
+                    f"{global_step}; excluded from the val LL."
+                )
+            log(f" Step {global_step}, Val LL (per event): {current_val_ll}")
+            test_likelihoods.append(current_val_ll)
+            if wandb_run is not None and wandb is not None:
+                wandb.log({"val/log_likelihood": current_val_ll}, step=global_step)
+
+            best_val_ll, improved, early_stop_counter, triggered = _early_stopping_step(
+                current_val_ll, best_val_ll, early_stop_counter, t.early_stopping_min_delta, t.early_stopping_patience
+            )
+            if improved:
+                best_model_state = {k: v.cpu().clone() for k, v in _unwrap(model).state_dict().items()}
+                log(f"   → New best val LL: {best_val_ll:.6f}  (best weights kept in memory)")
+            elif not math.isfinite(current_val_ll):
+                log("   → Non-finite val LL; uninformative eval (best-val and patience unchanged).")
+            elif t.early_stopping_patience > 0:
+                log(f"   → No improvement ({early_stop_counter}/{t.early_stopping_patience})")
+            if triggered:
+                log(f"\nEarly stopping triggered at step {global_step} (patience={t.early_stopping_patience}).")
+                early_stopping_triggered = True
+
+        global_step += 1
+        progress_bar.set_postfix(LL=f"{last_ll:.6f}", refresh=True)
+        progress_bar.update(1)
+        if profiler is not None:
+            profiler.step()
+        if checkpoint_freq > 0 and checkpoint_path is not None and global_step % checkpoint_freq == 0:
+            _write_checkpoint()
+        if converged:
+            log(f"\nL-BFGS converged at step {global_step}.")
+            break
+        if early_stopping_triggered:
+            break
+
+    progress_bar.close()
+    if checkpoint_freq > 0 and checkpoint_path is not None and checkpoint_path.exists():
+        checkpoint_path.unlink()
+    if best_model_state is not None:
+        _unwrap(model).load_state_dict(best_model_state)
+        log(f"\nRestored best model (val LL = {best_val_ll:.6f}).")
+
+    return FitResult(
+        model=model,
+        best_val_ll=best_val_ll if math.isfinite(best_val_ll) else None,
+        train_ll=likelihoods,
+        val_ll=test_likelihoods,
+        steps=global_step,
+    )
+
+
 def default_fit_config(
     num_steps: int = 1000,
     learning_rate: float = 0.01,
@@ -545,7 +821,9 @@ def fit(
     """Train ``model`` and return it with the best validation weights.
 
     Uses AdamW, the learning-rate schedule, gradient accumulation, gradient clipping and
-    early stopping of ``config`` (``config.training`` and ``config.batching``).  Validation
+    early stopping of ``config`` (``config.training`` and ``config.batching``).  With
+    ``config.training.optimizer="lbfgs"`` it runs full-batch L-BFGS instead (one step is an
+    outer L-BFGS step; models with a numerical cumulative intensity are refused).  Validation
     runs every ``training.eval_freq`` steps and at the last step; the weights with the best
     per-event validation log-likelihood are restored at the end.
 

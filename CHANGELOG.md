@@ -57,6 +57,22 @@
   log-likelihoods to `per_sequence/<run_id>.json`; `torchpp.benchmark.paired_comparison(out_dir,
   model_a=..., model_b=..., dataset=...)` returns the mean difference with a bootstrap interval
   over sequences. See `docs/benchmark.md`.
+- Dataset cards: `torchpp.data.dataset_card(sequences, *, D=None, name=None)` returns summary
+  statistics of a list of sequences (length quantiles, inter-event gaps, ties, type mix,
+  censoring) and `card_markdown(cards)` renders them as a table;
+  `scripts/data_prep/dataset_cards.py` prints the cards of the benchmark splits. See `docs/data.md`.
+- Linear-time exponential kernel for long sequences: `ExpKernelModule` evaluates event and query
+  intensities with a chunked scan in O(N·D) instead of the pairwise O(N²·D²) form. Results agree
+  with the pairwise path to float rounding. Sequences below 2048 events (the longest benchmark
+  sequence has 244) use the pairwise path unchanged.
+- `training.optimizer: lbfgs` (preset `training/lbfgs`): full-batch L-BFGS with a strong-Wolfe
+  line search for models with a closed-form cumulative intensity; `training.lbfgs_max_iter` and
+  `training.lbfgs_history_size` set the inner iterations and the memory.
+- `model.sample(..., t_max=)` stops sampling at an absolute time limit in native units, so the
+  result is the prefix of the unlimited draw with the same `rng`; `t_max=None` is unchanged.
+- Long-horizon forecasting: `forecast_samples` draws continuations of each sequence from a cut
+  time and `forecast_metrics` scores them against the observed window (fair CRPS of the counts
+  and of the first-occurrence times, AUROC of the occurrence of each type). See `docs/metrics.md`.
 
 **Changed** (may need changes in your code)
 

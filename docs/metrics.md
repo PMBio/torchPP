@@ -144,6 +144,67 @@ marks = tpp.mark_calibration(model, test_sequences, max_events=10_000)
 print(marks["top_label_ece"], marks["classwise_ece"], marks["macro_f1"])
 ```
 
+## Long-horizon forecasting
+
+The next-event metrics condition on the true history at every event. `tpp.forecast_metrics` asks
+the model for a whole window instead: from a cut time $t_c$ it draws $S$ continuations over
+$(t_c, t_c + h]$ with `model.sample(history, t_max=t_c + h)` and scores them against the observed
+window. Sampled events are fed back into the history, so the forecast reflects self-excitation.
+`sample(..., t_max=...)` stops when the next event would fall strictly after `t_max`; with the same
+`rng` the result equals the unlimited draw cut at `t_max`, and `num_steps` stays a cap.
+
+**Cut protocol.** One cut per sequence, so sequences are independent and a bootstrap over sequences
+is valid. A sequence is eligible when $t_c + h \le T_\text{end}$ ($T_\text{obs}$, or the last event
+when there is none; for the latter the requirement conditions on one more event at or after the
+window end) and its history holds at least `min_context` events (at least 1). With
+`cut="uniform_time"`, $t_c \sim U[t_{lo}, T_\text{end} - h]$ where $t_{lo}$ is the time of the
+`min_context`-th event, which is "forecast from now". `cut="event"` cuts right after a uniformly
+chosen event, which conditions on an event having just occurred and is a different protocol.
+The history is every event with time $\le t_c$ (a tie group at $t_c$ belongs to it) with
+$T_\text{obs} = t_c$; the window is $(t_c, t_c + h]$. Cuts and samples are seeded from
+`(seed, sequence index, sample index)`, so the result is deterministic. All times, $h$ included,
+are native units. Choose $h$ on a data scale, for example a multiple of the median inter-event time.
+
+**Metrics**, per (sequence, type $k$), with $Y_k$ the observed and $X_k^{(s)}$ the sampled number of
+type-$k$ events in the window:
+
+- *Count CRPS.* Fair energy estimator
+  $\frac1S\sum_s |X^{(s)}-Y| - \frac{1}{2S(S-1)}\sum_{s\ne s'} |X^{(s)}-X^{(s')}|$, computed from
+  sorted samples. For integer counts it is the ranked probability score of the sample CDF minus
+  $\sum_n \hat F(n)(1-\hat F(n))/(S-1)$. The plug-in form divides by $2S^2$ and is biased upward
+  for small $S$. Reported per type, as the mean over (sequence, type) pairs, and for the total count.
+- *First-occurrence CRPS.* The time from $t_c$ to the first type-$k$ event in the window, set to $h$
+  when there is none (observed and sampled alike), scored with the same estimator. This equals
+  $\int_0^h (F_k(x) - 1\{\tau_k \le x\})^2 dx$, so the censoring atom at $h$ is scored correctly.
+  Reported in time units and divided by $h$.
+- *AUROC* of the label $Y_k \ge 1$ against $\hat p_k = \frac1S\sum_s 1\{X_k^{(s)} \ge 1\}$ (or
+  the mean count, `auroc_score="mean_count"`), over sequences, with average ranks for ties. The
+  macro mean is over types with both classes present and at least `min_positives` positives (default 1); `auroc_n_types` and `auroc_excluded_types`
+  say which entered. $\hat p_k$ takes only $S+1$ values, so use $S \ge 50$.
+
+Only predictable types are scored. For a terminating model a (sequence, type) pair whose type is
+already in the history cannot occur again and is dropped from all metrics; including it would add
+trivially correct negatives. Terminating intensity-based models are sampled by thinning, because
+inversion is approximate there. A sampled window with no events is a valid outcome and counted in
+`n_empty_samples`; `n_capped_samples` counts samples that hold `max_events` events in the window. A model with context
+types gets a warning: the forecast assumes no future context events. The result also carries
+`per_sequence` arrays for a paired bootstrap over sequences, and the protocol fields (`horizon`,
+`num_samples`, `seed`, `cut`, `min_context`, `estimator`, `sampling_mode`, eligible and total
+sequences) that identify the evaluation.
+
+**Cost.** $S$ rollouts per sequence, each one model pass per sampled event, so about $S \times$
+(events per window) passes per sequence; this is far slower than the next-event metrics. Use
+`max_sequences` and a moderate $S$ while exploring.
+
+```python
+import torchpp as tpp
+
+out = tpp.forecast_metrics(model, test_sequences, horizon=5.0, num_samples=50, seed=0)
+print(out["count_crps_total"], out["first_crps_over_h_mean"])
+print(out["auroc_macro"], out["auroc_n_types"], out["n_eligible"])
+records = tpp.forecast_samples(model, test_sequences, horizon=5.0, num_samples=10)  # the windows
+```
+
 ## Validation log-likelihood during training
 
 `train.py` prints `Val LL (per event)`. This is the full-sequence log-likelihood (positive term

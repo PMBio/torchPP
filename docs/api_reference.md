@@ -62,9 +62,11 @@ from torchpp.data import (
     log-likelihood by it to get the per-event value (see
     [Notation → Scored events](./notation.md#scored-events)).
   - `loss(ts) -> (B,)`: training objective (`-likelihood` for autoregressive models).
-  - `sample(ts=None, num_steps=1, rng=None, sampling_config=None) -> Sample`: a NamedTuple
+  - `sample(ts=None, num_steps=1, rng=None, sampling_config=None, t_max=None) -> Sample`: a NamedTuple
     `(sequence, times, mark_probs)` with the history extended by up to `num_steps` sampled
-    events, their absolute times and the mark distribution at each sampled time.
+    events, their absolute times and the mark distribution at each sampled time. `t_max` is an
+    absolute time limit in native units: no event after it is returned, and the result is the
+    prefix of the unlimited draw with the same `rng`.
   - `density_joint(t, ts, *, log=True) -> (B, [Q,] D)`, `density_time(t, ts, *, log=True) -> (B, [Q])`.
   - `cdf_time(t, ts, *, log=True)`, `survival_time(t, ts, *, log=True) -> (B, [Q])`.
   - `prob_mark(ts, *, log=True) -> (B, D)`, `prob_mark_given_time(t, ts, *, log=True) -> (B, [Q,] D)`,
@@ -193,7 +195,8 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   adds your own model to the registry and can also be used as a class decorator. The model then
   works with `create_model`, checkpoints and the command line (`model_module=<module>`).
 - **`fit(model, train, val=None, config=None, *, device=None, wandb_run=None, profiler=None, checkpoint_path=None, resume=False, checkpoint_freq=0, verbose=False, validate_every_step=False, seed=None) -> FitResult`**
-  ([`trainer.py`](../torchpp/training/trainer.py)): AdamW with the configured schedule,
+  ([`trainer.py`](../torchpp/training/trainer.py)): AdamW (or, with `training.optimizer="lbfgs"`,
+  full-batch L-BFGS for models with a closed-form cumulative intensity) with the configured schedule,
   gradient accumulation and clipping, periodic validation, early stopping, and the best
   validation weights restored at the end. `train`/`val` are `DataLoader`s or lists of
   `MVEventData`. Training runs on the model's device unless `device=` (or `config.device`) says
@@ -244,6 +247,10 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   `load_benchmark_sequences(data_dir, split, limit_size=None) -> list[MVEventData]`,
   `num_event_types_for(dataset_name, data_dir=None) -> int`, `BENCHMARK_NUM_TYPES`
   ([`benchmark_data.py`](../torchpp/data/benchmark_data.py)).
+- **Dataset cards** ([`cards.py`](../torchpp/data/cards.py)): `dataset_card(sequences, *, D=None, name=None) -> dict`
+  (summary statistics in native time units) and `card_markdown(cards: list[dict]) -> str` (a table).
+  `python scripts/data_prep/dataset_cards.py [--root ROOT] [--json PATH]` prints the cards of the
+  benchmark train splits. See [Data → Dataset cards](./data.md#dataset-cards).
 
 - **Event tables** ([`io.py`](../torchpp/data/io.py)): `sequences_from_dataframe(df, *, sequence="seq_id",
   time="time", type="type", t_obs=None, types=None, time_offset=None, dtype=torch.float64) -> (list[MVEventData], vocabulary)`,
@@ -320,6 +327,14 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   scores, in native units. `max_events` scores a random subset drawn with `seed`. The returned
   keys (`ks_D`, `ks_pvalue`, `pce`, `top_label_ece`, `classwise_ece`, `mrr`, ...) are defined in
   [Metrics → Goodness of fit and calibration](./metrics.md#goodness-of-fit-and-calibration).
+- **`forecast_samples(model, sequences, *, horizon, num_samples=50, min_context=1, seed=0, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None) -> list[ForecastRecord]`**
+  and **`forecast_metrics(model, sequences, *, horizon, num_samples=50, seed=0, min_context=1, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None, auroc_score='prob', min_positives=1) -> dict`**
+  ([`forecast.py`](../torchpp/utils/forecast.py), also exported from `torchpp`): draw `num_samples`
+  continuations of each sequence over `(t_cut, t_cut + horizon]` with `model.sample(t_max=...)`,
+  and score them against the observed window (fair CRPS of the per-type counts and of the
+  first-occurrence times, AUROC of the occurrence of each type). `horizon` is in native units.
+  A `ForecastRecord` holds the truth and the samples of one window. See
+  [Metrics → Long-horizon forecasting](./metrics.md#long-horizon-forecasting).
 - `evaluate_at_time(model, T, ts, ignored_types=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None) -> dict`:
   the predictive quantities of an intensity model at time `T`.
 - `format_metrics(metrics, prefix='') -> str`.

@@ -43,7 +43,7 @@ configs/
 ├── model/             # one YAML per model_type (28 files); each names its training family
 ├── data/              # the seven benchmark datasets: taxi, stackoverflow, retweet, amazon,
 │                      #   taobao, earthquake, volcano
-├── training/          # classical | neural (picked by the model preset) | smoke (10 steps)
+├── training/          # classical | neural (picked by the model preset) | smoke (10 steps) | lbfgs
 ├── eval/              # fast (200 test sequences) | full (all)
 └── wandb/             # disabled (default) | offline | online
 ```
@@ -56,6 +56,17 @@ Each model preset names the training defaults of its family with `training_prese
 |---|---|---|---|
 | `training/classical` | Poisson and Hawkes models (additive and inhibitive) | 0.1 | 40k steps, 500-step warmup, cosine to lr/100, early stopping (patience 4, eval every 250 steps) |
 | `training/neural` | neural TPPs and the MLP-kernel Hawkes models | 0.01 (weight decay 1e-4) | same |
+
+`training/lbfgs` switches the optimizer to full-batch L-BFGS (`training.optimizer: lbfgs`) for models
+with a closed-form cumulative intensity (Poisson and Hawkes families); stack it after the model
+preset, e.g. `-c default_fit -c model/const_exp_hawkes -c data/synthetic_mv_hawkes -c training/lbfgs`.
+`training.num_steps` then counts outer L-BFGS steps, each up to `training.lbfgs_max_iter` (20)
+iterations with a strong-Wolfe line search, and each iteration evaluates the whole training set, so
+use tens of steps, not thousands. The scheduler, `grad_clip`, `weight_decay` and
+`batching.accumulate_gradients` are ignored (with a warning when set), and a model that integrates
+its intensity numerically is refused with a `ValueError`. Validation, early stopping and the
+best-weights restore work per step as with AdamW. A resume checkpoint records its optimizer and
+cannot be resumed with the other one.
 
 So `-c default_fit -c model/thp -c data/taxi` trains THP with the neural defaults, and no third
 preset is needed. `training/smoke` changes only the length and schedule and keeps the learning
@@ -131,7 +142,7 @@ source for the complete schema and the docstring of each field.
 | `dataset.context_types` | Optional list of type indices read as history but never predicted. Overrides the `context_types` of the dataset's `default_token_roles`. |
 | `dataset.ignored_types` | Optional list of type indices excluded from the evaluation targets. Overrides the `ignored_types` of the dataset's `default_token_roles`. |
 | `batching` | `batch_size`, `use_bucket_batching`, `dynamic_batch_size`, `target_total_events`, `max_sequence_length`, `truncation_strategy`. |
-| `training` | `num_steps`, `learning_rate`, `weight_decay`, `eval_freq`, `scheduler_type`, `grad_clip`, `early_stopping_patience`. |
+| `training` | `optimizer` (`adamw` or `lbfgs`), `lbfgs_max_iter`, `lbfgs_history_size`, `num_steps`, `learning_rate`, `weight_decay`, `eval_freq`, `scheduler_type`, `grad_clip`, `early_stopping_patience`. |
 | `arch` | The architecture of `model_type`. Its fields depend on the model (see [Architecture fields](#architecture-fields)). |
 | `eval` | `limit_test_size`, `compute_marginal_type`, `eval_batch_size`, `integrate_marginal_via_grid`, `grid_points_per_unit_time`. |
 | `wandb` | `enable`, `project`, `entity`, `run_name`, `mode`. |

@@ -43,6 +43,7 @@ from torchpp.data.base_dataset import TPPDataset
 from torchpp.data.benchmark_data import BenchmarkDataset
 from torchpp.training.dataset_registry import register_dataset
 from torchpp.utils.evaluation import evaluate_tpp, format_metrics
+from torchpp.utils.forecast import forecast_metrics, forecast_samples
 from torchpp.utils.goodness_of_fit import gof_time_rescaling, mark_calibration
 from torchpp.utils.validation import is_validating, set_validation, validation
 
@@ -66,6 +67,8 @@ __all__ = [
     "ArchConfig",
     "build_arch",
     "evaluate_tpp",
+    "forecast_metrics",
+    "forecast_samples",
     "format_metrics",
     "default_fit_config",
     "register_dataset",
