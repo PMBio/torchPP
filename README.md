@@ -250,6 +250,7 @@ The table below lists a selection of the models.
 | | `anhn` | `ANHNProcess` | Attentive Neural Hawkes Network: LSTM encoder, attention-weighted pairwise Hawkes terms (Xue et al., 2021, experimental) |
 | | `cov_rmtpp` | `RMTPPProcess` | RMTPP on a GRU whose initial state is set by static covariates (experimental) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
+| | `quantile_tpp` | `QuantileTPP` | rational-quadratic spline quantile function of the inter-event time (Ben Taieb, 2022) |
 | | `cov_intensity_free` | `IntensityFreeProcess` | IntensityFree on a covariate-initialised GRU (experimental) |
 
 All 41 types are defined in the model registry (`torchpp/training/registry.py`,

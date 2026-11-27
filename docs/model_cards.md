@@ -30,6 +30,7 @@ lists each model in the registry, including models added with `register_model`. 
 | `thp` | neural | `THPProcess` | exact | numerical | yes | inversion | yes | yes | no | no | 201,740 | `thp.yaml` | Transformer Hawkes Process (Zuo et al., 2020) |
 | `sahp` | neural | `SAHPProcess` | exact | numerical | yes | inversion | yes | yes | no | no | 202,115 | `sahp.yaml` | Self-Attentive Hawkes Process (Zhang et al., 2020) |
 | `intensity_free` | density | `IntensityFreeProcess` | exact | n.a. | no | inversion | yes | yes | no | no | 102,043 | `intensity_free.yaml` | IntensityFree, log-normal mixture (Shchur et al., 2020) |
+| `quantile_tpp` | density | `QuantileTPP` | exact | n.a. | no | inversion | yes | yes | no | no | 102,173 | `quantile_tpp.yaml` | Quantile TPP, rational-quadratic spline quantile function (Ben Taieb, 2022) |
 | `nhp` | neural | `NHPProcess` | exact | numerical | yes | inversion | yes | yes | no | no | 58,246 | `nhp.yaml` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | `rmtpp` | neural | `RMTPPProcess` | exact | closed form | yes | inversion | yes | yes | no | no | 6,693 | `rmtpp.yaml` | Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016) |
 | `fullynn` | neural | `FullyNNProcess` | exact | closed form | yes | inversion | yes | yes | no | no | 9,923 | `fullynn.yaml` | FullyNN, monotone neural cumulative intensity (Omi et al., 2019) |

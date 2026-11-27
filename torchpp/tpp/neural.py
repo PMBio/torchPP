@@ -62,6 +62,7 @@ from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, GRUEncode
 from ..modules.nn.attnhp import AttNHPEncoder
 from ..modules.nn.s2p2 import S2P2Encoder, S2P2Head
 from ..modules.nn.anhn import ANHNEncoder, ANHNHead
+from ..modules.nn.rq_quantile import RQSplineQuantileDistribution, rq_spline_params
 from ..modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from ..modules.nn.lognormal_mixture import (
     LogNormalMixtureDistribution,
@@ -1189,6 +1190,205 @@ class IntensityFreeProcess(_NeuralEncoderMixin, DensityBasedTPP):
         integral = integral + (torch.exp(start) - a).clamp(min=0.0)  # [a, e^lo]: S ≈ 1
         log_S_a = torch.where(a > 0, log_survival(log_a), torch.zeros_like(a))
         return (a + integral * torch.exp(-A * log_S_a)).to(A.dtype)
+
+
+# ===========================================================================
+# Quantile TPP (Ben Taieb, AISTATS 2022)
+# ===========================================================================
+
+
+class QuantileTPP(IntensityFreeProcess):
+    """Quantile-function TPP: a rational-quadratic spline quantile function of the inter-event time.
+
+    Ben Taieb, *Learning Quantile Functions for Temporal Point Processes with Recurrent Neural
+    Splines* (AISTATS 2022). An encoder summarises the history :math:`H`; a linear head predicts the
+    quantile function :math:`Q(\\alpha \\mid H)` of :math:`\\tau = t - t_{\\mathrm{last}}` as a monotone
+    rational-quadratic spline with ``num_bins`` bins on :math:`\\alpha \\in [0, x_K]` and an exponential
+    tail beyond (see :mod:`torchpp.modules.nn.rq_quantile`). The CDF is the closed-form inverse of
+    :math:`Q`, the density is :math:`1 / Q'(F(\\tau))`, and sampling evaluates :math:`Q` at a uniform
+    draw. The mark is an independent categorical given the history, as in
+    :class:`IntensityFreeProcess` (the paper treats unmarked processes).
+
+    The model is trained by the likelihood of the inherited density contract. The paper trains with
+    the CRPS instead; that objective is not implemented.
+
+    Params layout: ``(B, L+1, 3K + 2 + D)`` with ``K = num_bins`` — ``[width logits(K),
+    height logits(K), derivative logits(K+1), log y_K(1), mark_logits(D)]``.
+
+    Args:
+        encoder: History encoder, as for :class:`IntensityFreeProcess`.
+        num_bins: Number of spline bins :math:`K`.
+        tail_start: Probability level :math:`x_K` where the spline hands over to the exponential tail.
+        terminating: Each event type occurs at most once per sequence.
+        seed: Seed for the parameter initialisation.
+    """
+
+    def __init__(
+        self,
+        encoder: SequenceEncoder,
+        *,
+        num_bins: int = 8,
+        tail_start: float = 0.95,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        if not 0.0 < tail_start < 1.0:
+            raise ValueError(f"tail_start must lie in (0, 1), got {tail_start}")
+        super().__init__(
+            encoder,
+            num_mix_components=1,
+            terminating=terminating,
+            seed=seed,
+            time_scale=time_scale,
+            token_roles=token_roles,
+            sampling_config=sampling_config,
+        )
+        self.num_bins = int(num_bins)
+        self.tail_start = float(tail_start)
+        # Replaces the single-component mixture head of the parent.
+        self.mix_linear = torch.nn.Linear(encoder.n_embd, 3 * self.num_bins + 2)
+        with torch.no_grad():  # start from a near-uniform spline of unit-scale gaps
+            self.mix_linear.weight.mul_(0.1)
+            self.mix_linear.bias.zero_()
+
+    # ------------------------------------------------------------------
+    # Training objective: likelihood (default) or the CRPS of the paper
+    # ------------------------------------------------------------------
+
+    def _validate_objective(self, name: str, kwargs: dict) -> dict:
+        """Accept ``"mle"`` and ``"crps"`` with the option ``mark_weight`` (float >= 0, default 1.0).
+
+        ``"crps"`` is the continuous ranked probability score of Ben Taieb (2022), summed over the
+        scored events, plus ``mark_weight`` times the negative log-probability of each event's mark.
+        The CRPS is the closed-form quantile score integral of the spline
+        (:meth:`~torchpp.modules.nn.rq_quantile.RQSplineQuantileDistribution.crps`), in scaled time
+        units. The censored interval after the last event has no term. A terminating model refuses
+        it: its next-event law ``S^A`` has no closed-form CRPS here.
+        """
+        if name != "crps":
+            return super()._validate_objective(name, kwargs)
+        unknown = sorted(set(kwargs) - {"mark_weight"})
+        if unknown:
+            raise ValueError(f"Objective 'crps' got unknown options {unknown}; allowed: ['mark_weight'].")
+        weight = float(kwargs.get("mark_weight", 1.0))
+        if weight < 0.0:
+            raise ValueError(f"mark_weight must be non-negative, got {weight}.")
+        if self.terminating:
+            raise ValueError("Objective 'crps' is not defined for a terminating model.")
+        return {"mark_weight": weight}
+
+    def _objective_loss(self, ts: BatchedMVEventData, **kwargs) -> torch.Tensor:
+        return self._crps_loss(ts, **kwargs)
+
+    def _crps_loss(self, ts: BatchedMVEventData, *, mark_weight: float = 1.0) -> torch.Tensor:
+        """``sum_i [CRPS(tau_i) + mark_weight * (-log p(m_i | H_i))]`` over the scored events.  ``(B,)``.
+
+        ``ts`` has native times; the CRPS is in scaled time units.
+        """
+        scored = self._scored_mask(ts)  # (B, L)
+        ts = self._scaled_ts(ts)
+        B, L = ts.time_points.shape
+        if L == 0:
+            return torch.zeros(B, dtype=ts.time_points.dtype, device=ts.time_points.device)
+        tp = ts.time_points
+        full = self._full_params_cached(ts)  # (B, L+1, 3K+2+D)
+        col_idx = ts.causal_indices  # (B, L)
+        params = full.gather(1, col_idx.unsqueeze(-1).expand(B, L, full.shape[-1]))
+        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
+        tau = (tp - tp_with_zero.gather(1, col_idx)).clamp(min=_MIN_INTER_EVENT_TIME)
+        dist, mark_log_probs = self._unpack(params, dtype=tp.dtype)
+        mark_log_probs = self._predictable_mark_log_probs(mark_log_probs)
+        log_pm = mark_log_probs.gather(2, ts.event_types_idx_safe.unsqueeze(-1)).squeeze(-1)
+        per_event = dist.crps(tau) - mark_weight * log_pm
+        return per_event.masked_fill(~scored, 0.0).sum(dim=1)
+
+    def _unpack(self, params: torch.Tensor, dtype: torch.dtype):
+        """Split packed params into a spline quantile distribution and mark log-probs.
+
+        ``params`` has trailing dim ``3K + 2 + D``; leading dims are arbitrary.
+        """
+        n = 3 * self.num_bins + 2
+        x, y, delta = rq_spline_params(params[..., :n].to(dtype), self.num_bins, tail_start=self.tail_start)
+        mark_log_probs = torch.log_softmax(params[..., n:], dim=-1).to(dtype)
+        return RQSplineQuantileDistribution(x, y, delta), mark_log_probs
+
+    def _sample_mixture(self, dist, rng, device) -> torch.Tensor:
+        """Reproducible inter-event draw ``Q(u)``, ``u ~ U(0, 1)``, one per batch row."""
+        shape = dist.x_K.shape
+        u = torch.rand(shape, generator=rng, device=device, dtype=dist.x_K.dtype)
+        return dist.quantile(u.clamp(max=1.0 - torch.finfo(u.dtype).eps))
+
+    def _quantile_scaled(self, u, ts: BatchedMVEventData) -> torch.Tensor:
+        """Closed-form :meth:`time_quantile` on a scaled history, in scaled units.  ``(B,)``.
+
+        With ``a = T_obs - t_last`` and ``alpha_a = F(a)`` the conditional law of the next event
+        given no event in ``(t_last, T_obs]`` has quantile ``t_last + Q(alpha_a + u (1 - alpha_a))``.
+        Terminating: the conditional survival is ``(S(tau) / S(a))^A`` with ``A`` the remaining mark
+        mass, so the quantile is ``t_last + Q(1 - (1 - alpha_a) (1 - u)^(1/A))``, and ``+inf`` for
+        ``A = 0``. ``u`` is a scalar or ``(B,)``, capped at ``SamplingConfig.quantile_cap``.
+        """
+        cfg = self.sampling_config
+        t_last = self._last_event_time(ts).double()  # (B,)
+        origin = self._forecast_origin(ts).double()
+        if not torch.is_tensor(u):
+            u = torch.full_like(origin, float(u))
+        u = u.to(device=origin.device, dtype=torch.float64).clamp(max=cfg.quantile_cap)
+        dist, _ = self._unpack(self._full_history_params(ts), dtype=torch.float64)
+        alpha_a = dist.cdf((origin - t_last).clamp(min=0.0))
+        factor = 1.0 - u
+        if self.terminating:
+            A = self._log_remaining_mark_mass(ts).exp().to(torch.float64)
+            factor = factor ** (1.0 / A.clamp(min=1e-12))
+        alpha = (1.0 - (1.0 - alpha_a) * factor).clamp(min=0.0, max=1.0 - torch.finfo(torch.float64).eps)
+        q = t_last + dist.quantile(alpha)
+        if self.terminating:
+            q = torch.where(A == 0, torch.full_like(q, float("inf")), q)
+        return q
+
+    def _analytical_mean_next_event_time(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """``t_last + E[tau | tau > T_obs - t_last]`` from the closed-form spline and tail integrals.
+
+        Terminating: the next-event survival is ``S(tau)^A`` (``A`` the remaining mark mass), whose
+        mean is integrated numerically; ``A = 0`` has no next event.
+        """
+        t_last = self._last_event_time(ts)  # (B,)
+        dtype = ts.time_points.dtype
+        dist, _ = self._unpack(self._full_history_params(ts), dtype=dtype)
+        a = (self._forecast_origin(ts) - t_last).clamp(min=0.0)  # (B,) observed event-free gap
+        alpha_a = dist.cdf(a)
+        e_cond = dist.partial_mean(alpha_a) / (1.0 - alpha_a).clamp(min=1e-12)  # E[tau | tau > a]
+        mean = t_last + torch.where(a > 0, e_cond, dist.mean())
+        if not self.terminating:
+            return mean
+        active = self._get_termination_mask(ts) | ~self.predictable_mask  # (B, D)
+        reduced = ~active.all(dim=-1)
+        if not bool(reduced.any()):
+            return mean
+        A = self._log_remaining_mark_mass(ts).exp().to(dtype)  # (B,)
+        e_reduced = self._terminating_mean_spline(dist, A, a)
+        mean = torch.where(reduced, t_last + e_reduced, mean)
+        return torch.where(A == 0, torch.full_like(mean, float("inf")), mean)
+
+    @staticmethod
+    def _terminating_mean_spline(dist, A: torch.Tensor, a: torch.Tensor, num_points: int = 4001) -> torch.Tensor:
+        """``E[tau | tau > a]`` under the survival ``S(tau)^A``.  ``(B,)``.
+
+        ``E = a + int_a^inf S^A d tau / S(a)^A``; the integral is a trapezoid on a cubically spaced
+        grid out to ``y_K + 40 / A`` tail scales plus the closed-form exponential remainder.
+        """
+        A_safe = A.clamp(min=1e-3)
+        span = dist.y_K + 40.0 * dist.tail_scale / A_safe  # (B,)
+        g = torch.linspace(0.0, 1.0, num_points, dtype=a.dtype, device=a.device) ** 3
+        tau = a.unsqueeze(1) + (span - a).clamp(min=0.0).unsqueeze(1) * g  # (B, N)
+        sd = dist.__class__(*(v.unsqueeze(1) for v in (dist.x, dist.y, dist.delta)))
+        surv = torch.exp(A_safe.unsqueeze(1) * sd.log_survival_function(tau))
+        integral = torch.trapezoid(surv, tau, dim=1)
+        integral = integral + surv[:, -1] * dist.tail_scale / A_safe  # S^A decays at rate A / tail_scale
+        log_S_a = dist.log_survival_function(a)
+        return a + integral * torch.exp(-A_safe * log_S_a)
 
 
 # ===========================================================================

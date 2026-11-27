@@ -142,7 +142,7 @@ source for the complete schema and the docstring of each field.
 | `dataset.context_types` | Optional list of type indices read as history but never predicted. Overrides the `context_types` of the dataset's `default_token_roles`. |
 | `dataset.ignored_types` | Optional list of type indices excluded from the evaluation targets. Overrides the `ignored_types` of the dataset's `default_token_roles`. |
 | `batching` | `batch_size`, `use_bucket_batching`, `dynamic_batch_size`, `target_total_events`, `max_sequence_length`, `truncation_strategy`. |
-| `training` | `optimizer` (`adamw` or `lbfgs`), `lbfgs_max_iter`, `lbfgs_history_size`, `num_steps`, `learning_rate`, `weight_decay`, `objective` (`mle`, `nce`, `score_matching`), `objective_kwargs`, `eval_freq`, `scheduler_type`, `grad_clip`, `early_stopping_patience`. |
+| `training` | `optimizer` (`adamw` or `lbfgs`), `lbfgs_max_iter`, `lbfgs_history_size`, `num_steps`, `learning_rate`, `weight_decay`, `objective` (`mle`, `nce`, `score_matching`; `crps` for `quantile_tpp`), `objective_kwargs`, `eval_freq`, `scheduler_type`, `grad_clip`, `early_stopping_patience`. |
 | `arch` | The architecture of `model_type`. Its fields depend on the model (see [Architecture fields](#architecture-fields)). |
 | `eval` | `limit_test_size`, `compute_marginal_type`, `eval_batch_size`, `integrate_marginal_via_grid`, `grid_points_per_unit_time`. |
 | `wandb` | `enable`, `project`, `entity`, `run_name`, `mode`. |
@@ -181,7 +181,7 @@ The following sections are present only in the models built from the correspondi
 | `arch.kernel` | `inhibitive_spline_mlpspline_hawkes` | the spline-kernel fields plus `emb_dim`, `n_hidden`, `n_layers` |
 | `arch.link` | `inhibitive_*` | `softplus` (default), `relu`, `exp` (`clamping_fn` is a deprecated alias) |
 | `arch.encoder` | `neural_*`, `thp`, `sahp` | `n_layers` (4), `n_heads` (4), `n_embd` (64), `dropout` (0.1) |
-| `arch.encoder` | `intensity_free` | the transformer fields plus `type` (`gru` or `transformer`) |
+| `arch.encoder` | `intensity_free`, `quantile_tpp` | the transformer fields plus `type` (`gru` or `transformer`) |
 | `arch.encoder` | `attnhp` | the transformer fields plus `time_emb_dim` (16), `use_layer_norm` (false) |
 | `arch.encoder` | `nhp` | `hidden_dim` (64) |
 | `arch.encoder` | `odetpp` | `hidden_dim` (32), `func_hidden` (64), `func_layers` (2), `max_step` (0.25, RK4 step in scaled time), `max_steps` (32, cap per interval) |
@@ -193,6 +193,7 @@ The following sections are present only in the models built from the correspondi
 | `arch.head` | `neural_spline`, `neural_piecewise_constant` | `num_bins` (4), `T_factor` (5.0), `knot_schedule`, `knot_power`, and for `neural_spline` also `smoothness_reg` (0.0) |
 | `arch.head` | `neural_mlp` | `n_hidden` (128), `n_layers` (2), `time_emb_dim` (null → the encoder's `n_embd`) |
 | `arch.head` | `intensity_free` | `num_mix_components` (8) |
+| `arch.head` | `quantile_tpp` | `num_bins` (8), `tail_start` (0.95): probability level where the spline hands over to the exponential tail |
 | `arch.head` | `rmtpp` | `w_init` (0.1): initial time slope |
 | `arch.head` | `fullynn` | `n_hidden` (32): width of the monotone network per type |
 | `arch.head` | `s2p2` | `bias` (true) |

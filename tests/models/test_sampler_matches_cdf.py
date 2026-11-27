@@ -45,6 +45,7 @@ def _build(model_type, arch, mean_gap):
 @pytest.mark.parametrize("time_scale", TIME_SCALES)
 @pytest.mark.parametrize("model_type,arch", [
     ("intensity_free", {"encoder": {"type": "gru", "n_layers": 1, "n_embd": 16}, "head": {"num_mix_components": 8}}),
+    ("quantile_tpp", {"encoder": {"type": "gru", "n_layers": 1, "n_embd": 16}, "head": {"num_bins": 6}}),
     ("poisson", None),
     ("nhp", {"encoder": {"hidden_dim": 16}}),
     ("fullynn", {"encoder": {"n_embd": 16}, "head": {"n_hidden": 8}}),

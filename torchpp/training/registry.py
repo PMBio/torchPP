@@ -51,6 +51,7 @@ from torchpp.tpp.hawkes import (
 from torchpp.tpp.neural import (
     AttNHPProcess,
     IntensityFreeProcess,
+    QuantileTPP,
     NeuralLogLinearProcess,
     NeuralMLPProcess,
     NeuralPiecewiseConstantProcess,
@@ -141,7 +142,7 @@ def _neural_name(head: str, with_bins: bool = False):
     return name
 
 
-def _intensity_free(arch, c):
+def _density_encoder(arch, c, model_type):
     enc = arch.encoder
     if enc.type == "transformer":
         encoder = TransformerEncoder(_transformer_config(enc, c.D), has_origin=c.has_origin)
@@ -150,8 +151,18 @@ def _intensity_free(arch, c):
             num_event_types=c.D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout, has_origin=c.has_origin
         )
     else:
-        raise ValueError(f"Unknown arch.encoder.type '{enc.type}' for intensity_free (expected 'gru' or 'transformer').")
+        raise ValueError(f"Unknown arch.encoder.type '{enc.type}' for {model_type} (expected 'gru' or 'transformer').")
+    return encoder
+
+
+def _intensity_free(arch, c):
+    encoder = _density_encoder(arch, c, "intensity_free")
     return IntensityFreeProcess(encoder, num_mix_components=arch.head.num_mix_components, **c.kw)
+
+
+def _quantile_tpp(arch, c):
+    encoder = _density_encoder(arch, c, "quantile_tpp")
+    return QuantileTPP(encoder, num_bins=arch.head.num_bins, tail_start=arch.head.tail_start, **c.kw)
 
 
 def _nhp(arch, c):
@@ -576,6 +587,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "intensity_free": _spec(
         IntensityFreeProcess, "IntensityFree, log-normal mixture (Shchur et al., 2020)", A.IntensityFreeArchConfig,
         _intensity_free, lambda arch: "intensity_free",
+    ),
+    "quantile_tpp": _spec(
+        QuantileTPP, "Quantile TPP, rational-quadratic spline quantile function (Ben Taieb, 2022)", A.QuantileArchConfig,
+        _quantile_tpp, lambda arch: f"quantile_tpp_{arch.head.num_bins}bins",
     ),
     "nhp": _spec(
         NHPProcess, "Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017)", A.NHPArchConfig,

@@ -36,7 +36,7 @@ minutes on a CPU, and "high" means that realistic data needs a GPU.
 | State-space (experimental) | `s2p2` | yes, learned | yes | no (quadrature) | medium–high | long histories with a latent state that decays in closed form between events |
 | Linear-cost encoders | `mamba_hawkes`, `local_thp` | yes, learned | yes | no (quadrature) | medium (linear in the sequence length) | long event histories with a state-space or sliding-window encoder |
 | Attentive Hawkes (experimental) | `anhn` | yes, learned | yes | no (quadrature) | medium (quadratic in the sequence length) | comparison with the attentive neural Hawkes network of Xue et al. |
-| Density-based | `intensity_free` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed |
+| Density-based | `intensity_free`, `quantile_tpp` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed; `quantile_tpp` also gives closed-form quantiles and prediction intervals |
 | Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion`, `ufm_tpp` (marked, fixed-count) | yes, as a conditioning window | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data |
 
 "Inhibition" means that an event can lower the intensity of another type. Hawkes models are
@@ -262,6 +262,7 @@ therefore comparable within one regime but not across the two. See
 | `model_type` | Class | Λ | Model |
 |---|---|---|---|
 | `intensity_free` | `IntensityFreeProcess` | density | log-normal mixture over the inter-event time + categorical mark head (Shchur et al., 2020) |
+| `quantile_tpp` | `QuantileTPP` | density | Quantile TPP (Ben Taieb, 2022): the quantile function of the inter-event time is a monotone rational-quadratic spline (`arch.head.num_bins` bins up to probability `arch.head.tail_start`) with an exponential tail that matches value and slope at the last knot, so the CDF reaches 1. The CDF is the closed-form inverse of the spline, the density is $1/Q'(F(\tau))$ and sampling evaluates $Q$ at a uniform draw. The mark is a categorical independent of the time given the history, as in `intensity_free` (the paper treats unmarked processes). The parametrisation adds a learned last knot height $y_K$ (the paper leaves it unspecified) and scales the knot derivatives by the mean slope $y_K/x_K$ instead of using a softplus in absolute units, which makes it equivariant under a rescaling of time. `time_quantile` is evaluated in closed form. Trained by likelihood by default; the paper's CRPS objective is `objective="crps"`. Same encoder options as `intensity_free` |
 | `rmtpp` | `RMTPPProcess` | closed form | Recurrent Marked TPP (Du et al., 2016): GRU encoder on event types and log inter-event times, ground intensity $\exp(v^\top h_i + b + w\,(t - t_i))$ times a type softmax $p(d \mid h_i)$; $w$ is one learnable scalar. The paper uses a plain RNN. `SharedSlopeHead` is a variant with per-type rates $\exp(v_d^\top h_i + b_d + w\,\tau)$ and one shared slope, for use with `NeuralTPP` |
 | `fullynn` | `FullyNNProcess` | closed form | FullyNN (Omi, Aoki & Shinomoto, 2019), marked variant: GRU encoder, per type a network $\Phi_d(h_i, \tau) = \sum_k \mathrm{softplus}(a_{dk}) \tanh(z_{dk}(h_i) + \mathrm{softplus}(b_{dk})\,\tau) + \mathrm{softplus}(c_d)\,\tau$ that is increasing in $\tau$. The cumulative intensity is $\Phi_d(h_i, \tau) - \Phi_d(h_i, 0)$ and the intensity its derivative; the linear term makes the next event certain. This implementation differs from the paper in four ways: the monotone network has one hidden layer, with the history only shifting its pre-activations; the network is per type, so marks are modelled (the paper models times only), $\Phi_d(h_i, 0)$ is subtracted so that $\Lambda_d(0) = 0$ holds by construction, and the linear term is added so that $\Lambda_d \to \infty$. `arch.head.n_hidden` sets $K$ |
 | `nhp` | `NHPProcess` | numerical | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
@@ -363,7 +364,7 @@ the active types. This holds because all per-type hazards share the factor $f/S$
 types scales the total hazard by $A$. $A = 1$ gives the non-terminating model, and $A = 0$
 (every type has occurred) means that there is no next event.
 
-`intensity_free` is a [`DensityBasedTPP`](./architecture.md#class-hierarchy). Its contract is
+`intensity_free` and `quantile_tpp` are [`DensityBasedTPP`]s; the text below describes `intensity_free`, and `quantile_tpp` replaces the log-normal mixture by the spline quantile function and keeps the rest (the terminating mode included). Each is a [`DensityBasedTPP`](./architecture.md#class-hierarchy). Its contract is
 computed from an inter-event-time density and a mark head, and no intensity is used on the
 contract path. A diagnostic hazard is exposed for plotting only. The encoder is set by
 `arch.encoder.type` and is either a GRU (as in Shchur et al.) or the shared transformer. `nhp`
@@ -519,7 +520,7 @@ cfg = default_fit_config(num_steps=300, objective="nce", objective_kwargs={"num_
 metrics, early stopping, best-model selection and the reported `train_ll` stay log-likelihoods (with a
 non-default objective each training step also evaluates the log-likelihood once without gradient).
 `objective="mle"` in a config leaves a model that was put on another objective with `set_objective`
-on that objective. Checkpoints record the objective and a resume under another one warns. Both objectives are for intensity-based models; others raise an error.
+on that objective. Checkpoints record the objective and a resume under another one warns. `nce` and `score_matching` are for intensity-based models; others raise an error. `quantile_tpp` offers `crps` instead (below).
 
 - **`nce`** is the noise-contrastive estimator of Mei, Wan and Eisner (2020) (their Eq. 5 and 6, up to
   a constant per noise event) with homogeneous Poisson noise (`noise="poisson"`). Each real event is
@@ -536,6 +537,19 @@ on that objective. Checkpoints record the objective and a resume under another o
   on $[t_{n-1}, T]$ does not vanish at the ends; the weight `h` (`weight="distance"` or `"natural"`)
   vanishes there and removes the boundary terms. Event types use a cross-entropy term
   (`mark_weight`).
+
+- **`crps`** (`quantile_tpp` only) is the training loss of Ben Taieb (2022): the continuous ranked
+  probability score $\int_0^\infty (F(t)-\mathbb 1\{t\ge\tau\})^2\,dt$ of each inter-event time,
+  in closed form for the spline quantile function (Gauss-Legendre per bin plus the exponential tail),
+  summed over the scored events. The paper is unmarked; here each event's mark adds
+  `mark_weight` times its negative log-probability (default 1.0). The CRPS is in scaled time units, so
+  `mark_weight` is tied to `time_scale`. The censored interval after the last event has no term, so the objective
+  ignores `T_obs`. A terminating `quantile_tpp` refuses it.
+
+  ```python
+  model.set_objective("crps", mark_weight=1.0)
+  cfg = default_fit_config(num_steps=300, objective="crps", objective_kwargs={"mark_weight": 1.0})
+  ```
 
 ## Hyper-parameters
 

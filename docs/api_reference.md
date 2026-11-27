@@ -30,7 +30,7 @@ from torchpp import (
     # neural TPPs
     NeuralPoissonProcess, NeuralLogLinearProcess, NeuralSplineProcess,
     NeuralPiecewiseConstantProcess, NeuralMLPProcess,
-    THPProcess, SAHPProcess, IntensityFreeProcess, FullyNNProcess, RMTPPProcess, NHPProcess, AttNHPProcess,
+    THPProcess, SAHPProcess, IntensityFreeProcess, QuantileTPP, FullyNNProcess, RMTPPProcess, NHPProcess, AttNHPProcess,
     # model registry, training, checkpoints
     create_model, register_model, MODEL_REGISTRY, MODEL_ALIASES, VALID_MODEL_TYPES,
     fit, FitResult, save_model, load_model,
@@ -174,7 +174,8 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   `FullyNNProcess(encoder: SequenceEncoder, *, n_hidden=32, ...)` (a `GRUEncoder` in the registry; `FullyNNHead` gives the monotone cumulative intensity),
   `NHPProcess(encoder: ContTimeLSTMEncoder, *, ...)`, `AttNHPProcess(encoder: AttNHPEncoder, *, ..., quadrature_chunk_size=10)`
   (the default `chunk_size` of its `CIConfig`),
-  `IntensityFreeProcess(encoder: SequenceEncoder, *, num_mix_components=8, ...)`.
+  `IntensityFreeProcess(encoder: SequenceEncoder, *, num_mix_components=8, ...)`,
+  `QuantileTPP(encoder: SequenceEncoder, *, num_bins=8, tail_start=0.95, ...)` (spline quantile function; the primitive is `torchpp.modules.nn.rq_quantile`).
 
 ## `torchpp.training`: building, training, checkpoints
 

@@ -170,6 +170,16 @@ class MixtureHeadConfig:
     num_mix_components: int = 8
 
 
+@dataclass
+class RQSplineHeadConfig:
+    """Spline quantile head of the quantile TPP."""
+
+    num_bins: int = 8
+    """Rational-quadratic bins of the quantile function."""
+    tail_start: float = 0.95
+    """Probability level where the spline hands over to the exponential tail."""
+
+
 # ---------------------------------------------------------------------------
 # Model configs
 # ---------------------------------------------------------------------------
@@ -287,6 +297,12 @@ class NeuralMLPArchConfig(NeuralArchConfig):
 class IntensityFreeArchConfig(ArchConfig):
     encoder: IntensityFreeEncoderConfig = field(default_factory=IntensityFreeEncoderConfig)
     head: MixtureHeadConfig = field(default_factory=MixtureHeadConfig)
+
+
+@dataclass
+class QuantileArchConfig(ArchConfig):
+    encoder: IntensityFreeEncoderConfig = field(default_factory=IntensityFreeEncoderConfig)
+    head: RQSplineHeadConfig = field(default_factory=RQSplineHeadConfig)
 
 
 @dataclass

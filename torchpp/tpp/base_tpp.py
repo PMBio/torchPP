@@ -2800,6 +2800,57 @@ class DensityBasedTPP(AutoregressiveTPP):
 
     _defines_contract = "all"
 
+    _objective: str = "mle"
+    _objective_kwargs: dict = {}
+    _force_mle: bool = False
+
+    @contextmanager
+    def likelihood_objective(self) -> Iterator[None]:
+        """Within the block :meth:`loss` is the negative log-likelihood whatever objective is set."""
+        prev, self._force_mle = self._force_mle, True
+        try:
+            yield
+        finally:
+            self._force_mle = prev
+
+    @property
+    def objective(self) -> str:
+        """Name of the training objective behind :meth:`loss` (``"mle"`` unless a model offers another)."""
+        return self._objective
+
+    def set_objective(self, name: str = "mle", **kwargs) -> None:
+        """Select the training objective that :meth:`loss` returns.
+
+        ``"mle"`` (default) is the negative log-likelihood. A density model may offer further
+        objectives through :meth:`_validate_objective` and :meth:`_objective_loss`
+        (:class:`~torchpp.tpp.neural.QuantileTPP` offers ``"crps"``). Validation and test metrics
+        (:meth:`likelihood`) are unaffected.
+
+        Raises:
+            ValueError: For an unknown name or unknown options.
+        """
+        self._objective_kwargs = self._validate_objective(name, kwargs)
+        self._objective = name
+
+    def _validate_objective(self, name: str, kwargs: dict) -> dict:
+        """Check an objective name and its options; returns the options. ``"mle"`` takes none."""
+        if name != "mle":
+            raise ValueError(f"Unknown objective {name!r} for {type(self).__name__}; expected 'mle'.")
+        if kwargs:
+            raise ValueError(f"Objective 'mle' takes no options, got {sorted(kwargs)}.")
+        return {}
+
+    def _objective_loss(self, ts: BatchedMVEventData, **kwargs) -> torch.Tensor:
+        """Per-sequence loss ``(B,)`` of the selected non-likelihood objective (native-time batch)."""
+        raise NotImplementedError
+
+    @_checked_entry
+    def loss(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-sequence training objective ``(B,)``: ``-likelihood`` unless :meth:`set_objective` chose another."""
+        if self._objective == "mle" or self._force_mle:
+            return -self.likelihood(ts)
+        return self._objective_loss(ts, **self._objective_kwargs)
+
     def __init__(
         self,
         D: int,

@@ -127,7 +127,7 @@ class TrainingConfig:
     objective: str = "mle"
     """Training objective of intensity-based models: ``mle`` (negative log-likelihood, default),
     ``nce`` (noise-contrastive estimation) or ``score_matching`` (weighted autoregressive score
-    matching). The alternatives need no cumulative intensity; validation, early stopping and the
+    matching; ``crps`` for ``quantile_tpp``). ``nce`` and ``score_matching`` need no cumulative intensity; validation, early stopping and the
     reported train log-likelihood stay log-likelihoods. ``mle`` leaves a model that was set to another objective
     with ``set_objective`` on it. See :mod:`torchpp.tpp.objectives`."""
 

@@ -48,6 +48,7 @@ from torchpp.tpp.hawkes import (
 from torchpp.tpp.neural import (
     AttNHPProcess,
     IntensityFreeProcess,
+    QuantileTPP,
     NeuralLogLinearProcess,
     NeuralMLPProcess,
     NeuralPiecewiseConstantProcess,
@@ -107,6 +108,7 @@ __all__ = [
     "THPProcess",
     "SAHPProcess",
     "IntensityFreeProcess",
+    "QuantileTPP",
     "NHPProcess",
     "FullyNNProcess",
     "RMTPPProcess",

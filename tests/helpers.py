@@ -45,6 +45,7 @@ from torchpp.tpp.neural import (
     THPProcess,
     SAHPProcess,
     IntensityFreeProcess,
+    QuantileTPP,
     NHPProcess,
     ODETPPProcess,
     S2P2Process,
@@ -158,6 +159,11 @@ ARCHETYPES = [
     "neural_log_linear",
 ]
 
+# Further models that run through the archetype contract suites (the ``archetype`` fixture) but not
+# through the number-preservation snapshot, which is frozen over ``ARCHETYPES``.
+#   quantile_tpp -> density-based; spline quantile function (closed-form inverse) x mark head
+EXTRA_CONTRACT_MODEL_TYPES = ["quantile_tpp"]
+
 # ---------------------------------------------------------------------------
 # Numerical-property families (per-model NUMERICAL tests in tests/models/ use
 # these to skip ill-posed cases). Relation/shape contracts are universal and do
@@ -178,6 +184,7 @@ STEP_INTENSITY_MODEL_TYPES = {
 # marginal mass / CDF boundary (closed-form quantities are correct).
 HEAVY_TAIL_DENSITY_MODEL_TYPES = {
     "intensity_free",
+    "quantile_tpp",
     "cov_intensity_free",
 }
 
@@ -185,6 +192,7 @@ HEAVY_TAIL_DENSITY_MODEL_TYPES = {
 # the partial-termination "CDF -> 1" invariant is ill-posed.
 NO_PER_TYPE_INTENSITY_MODEL_TYPES = {
     "intensity_free",
+    "quantile_tpp",
     "cov_intensity_free",
 }
 
@@ -333,6 +341,9 @@ _BUILDERS = {
     "sahp": lambda d, s, t: SAHPProcess(config=_tiny_transformer(d), terminating=t, seed=s),
     "intensity_free": lambda d, s, t: IntensityFreeProcess(
         GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), num_mix_components=4, terminating=t, seed=s
+    ),
+    "quantile_tpp": lambda d, s, t: QuantileTPP(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), num_bins=5, terminating=t, seed=s
     ),
     "nhp": lambda d, s, t: NHPProcess(ContTimeLSTMEncoder(num_event_types=d, hidden_dim=16), terminating=t, seed=s),
     "rmtpp": lambda d, s, t: RMTPPProcess(
