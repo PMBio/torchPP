@@ -30,6 +30,11 @@
   negative log-likelihood (float64, batched and chunked), delta-method standard errors,
   parameter draws, bands for any function of the model, a stationarity check, and the
   Laplace evidence under a Gaussian prior.
+- Quantile TPP (`quantile_tpp`, Ben Taieb 2022): the inter-event-time quantile function is a
+  monotone rational-quadratic spline with an exponential tail, with closed-form CDF, density,
+  quantiles and sampling, and an independent mark head. Trains by likelihood or by the
+  closed-form CRPS (`objective="crps"`). Density-based models take `set_objective` like
+  intensity-based ones.
 - `fit_hawkes_em` also fits `const_piecewise_hawkes` and `const_spline_hawkes` by EM. The M-step is
   closed form (expected child count per kernel basis function over its exposure, window end respected);
   the log-likelihood is non-decreasing. The exponential-kernel path is unchanged.
