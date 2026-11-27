@@ -30,6 +30,9 @@
   negative log-likelihood (float64, batched and chunked), delta-method standard errors,
   parameter draws, bands for any function of the model, a stationarity check, and the
   Laplace evidence under a Gaussian prior.
+- `fit_hawkes_em` also fits `const_piecewise_hawkes` and `const_spline_hawkes` by EM. The M-step is
+  closed form (expected child count per kernel basis function over its exposure, window end respected);
+  the log-likelihood is non-decreasing. The exponential-kernel path is unchanged.
 - Single-pass evaluation: `evaluate_tpp(..., method="auto" | "single_pass" | "per_prefix")`.
   Single pass scores every target from one run over each sequence instead of one run per
   prefix (same numbers; 5–180× faster on long sequences); `auto` uses it where it is faster.
