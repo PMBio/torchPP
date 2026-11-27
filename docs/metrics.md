@@ -125,7 +125,8 @@ complete sequences.
 
 **Cost.** Every target is predicted from its own history, so a sequence of $L$ events costs
 $O(L^2)$ history events. On a constant-exponential Hawkes process one sequence takes 0.17 s at
-$L = 200$, 0.43 s at 400 and 1.74 s at 800. For long sequences use `max_events`; `mark_calibration`
+$L = 200$, 0.43 s at 400 and 1.74 s at 800. For long sequences use `max_events` (it saves compute
+only when there are no context or ignored types, since their windows are always evaluated); `mark_calibration`
 with `marginal=True` adds a grid computation per target.
 
 **No CRPS.** The continuous ranked probability score integrates the next-event CDF out to

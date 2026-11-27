@@ -40,26 +40,7 @@ def _ks_d(x: np.ndarray) -> float:
     return float(max((np.arange(1, n + 1) / n - cdf).max(), (cdf - np.arange(0, n) / n).max()))
 
 
-def _clamp_bias(seq, mu=0.2, alpha=0.8, beta=1.0):
-    """Per-event first-order effect on ``log lambda`` of the library's exponent clamp.
-
-    ``ExpKernelModule.event_intensities`` evaluates ``exp(max(-beta dt, -20))``, so a past event
-    farther than ``20 / beta`` contributes ``alpha beta exp(-20)`` instead of its true, smaller
-    value. Returns ``delta_i / lambda_i`` with ``delta_i`` the added intensity, ``(n,)``.
-    """
-    t = seq.times.numpy()
-    lam = np.exp(seq.log_intensity_or_density.numpy())
-    delta = np.zeros_like(t)
-    for i in range(len(t)):
-        dt = t[i] - t[:i]
-        far = dt > 20.0 / beta
-        delta[i] = alpha * beta * (math.exp(-20.0) - np.exp(-beta * dt[far])).sum()
-    return delta / lam
-
-
 def test_hawkes1_true_ll_matches_const_exp_hawkes():
-    # horizon below 20 / beta: no pair reaches the library's exponent clamp, so the two
-    # log-likelihoods agree to rounding
     seq = simulate_omi("hawkes1", num_events=4000, seed=1)
     k = int((seq.times < 19.0).sum())
     assert k > 10
@@ -78,15 +59,12 @@ def test_hawkes1_true_ll_matches_const_exp_hawkes():
     assert ll_model == pytest.approx(ll_true, abs=1e-8, rel=0)
 
 
-def test_hawkes1_true_ll_long_sequence_up_to_exponent_clamp():
+def test_hawkes1_true_ll_long_sequence():
     seq = simulate_omi("hawkes1", num_events=3000, seed=1)
     model = _hawkes_model(0.2, 0.8, 1.0)
     ll_model = model.likelihood(BatchedMVEventData(mv_events=[seq.to_event_data()])).item()
     ll_true = seq.log_density_per_event[1:].sum().item()
-    bias = _clamp_bias(seq)[1:].sum()
-    print(f"hawkes1 (3000 events) LL model-true={ll_model - ll_true:.3e}, clamp bias={bias:.3e}")
-    # first-order correction; the neglected second-order term is about 3e-8
-    assert ll_model - ll_true == pytest.approx(bias, abs=1e-7, rel=0)
+    assert ll_model == pytest.approx(ll_true, abs=1e-8, rel=0)
 
 
 def test_nonstationary_poisson_true_ll_matches_quadrature():
@@ -221,7 +199,6 @@ def test_multivariate_rates_and_recovery_metrics():
 
 
 def test_score_contiguous_split_reproduces_true_nll():
-    # 400 events keep the library's exponent clamp (see _clamp_bias) below 1e-6 per event
     n = 400
     seq = simulate_omi("hawkes1", num_events=n, seed=2)
     assert seq.split_bounds("train") == (0, 256) and seq.split_bounds("test") == (320, 400)
@@ -242,11 +219,10 @@ def test_score_contiguous_split_reproduces_true_nll():
     assert bad > want
 
 
-def test_score_contiguous_split_long_up_to_exponent_clamp():
+def test_score_contiguous_split_long():
     n = 3000
     seq = simulate_omi("hawkes1", num_events=n, seed=2)
     start = seq.split_bounds("test")[0]
     got = score_contiguous_split(_hawkes_model(0.2, 0.8, 1.0), seq.to_event_data(), start)
-    want = seq.true_nll_per_event("test") - _clamp_bias(seq)[start:].mean()
-    print(f"long test NLL model={got:.9f} true-with-clamp={want:.9f}")
-    assert got == pytest.approx(want, abs=1e-8, rel=0)
+    want = seq.true_nll_per_event("test")
+    assert got == pytest.approx(want, abs=1e-10, rel=0)
