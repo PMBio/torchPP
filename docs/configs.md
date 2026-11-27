@@ -40,7 +40,7 @@ configs/
 ├── default_fit.yaml   # base training stack (batching, eval on the first 1000 test sequences)
 ├── default_eval.yaml  # base evaluation stack
 ├── demo.yaml          # every field with its default and a one-line comment
-├── model/             # one YAML per model_type (37 files); each names its training family
+├── model/             # one YAML per model_type (40 files); each names its training family
 ├── data/              # the seven benchmark datasets (taxi, stackoverflow, retweet, amazon,
 │                      #   taobao, earthquake, volcano) and the 13 unmarked_* ones
 ├── training/          # classical | neural | generative (picked by the model preset) | smoke (10 steps) | lbfgs
@@ -185,14 +185,17 @@ The following sections are present only in the models built from the correspondi
 | `arch.encoder` | `attnhp` | the transformer fields plus `time_emb_dim` (16), `use_layer_norm` (false) |
 | `arch.encoder` | `nhp` | `hidden_dim` (64) |
 | `arch.encoder` | `odetpp` | `hidden_dim` (32), `func_hidden` (64), `func_layers` (2), `max_step` (0.25, RK4 step in scaled time), `max_steps` (32, cap per interval) |
+| `arch.encoder` | `s2p2` | `hidden_dim` (32), `state_dim` (32), `n_layers` (2), `input_dependent` (false), `act_func` (`full_glu` or `gelu`), `dropout` (0.0), `pre_norm` (true), `post_norm` (false) |
 | `arch.encoder` | `rmtpp`, `fullynn` | GRU: `n_embd` (32), `n_layers` (1), `dropout` (0.0) |
 | `arch.head` | `neural_spline`, `neural_piecewise_constant` | `num_bins` (4), `T_factor` (5.0), `knot_schedule`, `knot_power`, and for `neural_spline` also `smoothness_reg` (0.0) |
 | `arch.head` | `neural_mlp` | `n_hidden` (128), `n_layers` (2), `time_emb_dim` (null → the encoder's `n_embd`) |
 | `arch.head` | `intensity_free` | `num_mix_components` (8) |
 | `arch.head` | `rmtpp` | `w_init` (0.1): initial time slope |
 | `arch.head` | `fullynn` | `n_hidden` (32): width of the monotone network per type |
+| `arch.head` | `s2p2` | `bias` (true) |
 | `arch.head` | `odetpp` | `readout` (`linear` or `mlp`), `readout_hidden` (64) |
-| flat fields | `add_thin`, `eventflow`, `edit_tpp` | `t_max` and `n_max` / `max_len` (null: from the training data) plus the model's own fields (`forecast_window` or `horizon` for the window; see `torchpp/training/arch.py`) |
+| flat fields | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion` | `t_max` and `n_max` / `max_len` (null: from the training data; `point_set_diffusion` also `mean_count`) plus the model's own fields (`forecast_window` or `horizon` for the window; see `torchpp/training/arch.py`) |
+| flat fields | `ufm_tpp` | `n_forecast` (20), `steps` (10), `embed_dim`, `hidden_size`, `denoiser_width`, `denoiser_layers`, `alpha`, `base_rate`, `iet_scale` (null: training mean gap), `position_embedding` (a deviation from the paper) |
 
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the
 same structure as a dict (`arch={"kernel": {"num_knots": 8}}`) or as the model's config

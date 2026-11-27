@@ -1,0 +1,19 @@
+# Point Set Diffusion (Luedke et al., ICLR 2025): unmarked diffusion model on [0, T]; generative, no likelihood
+# (docs/models.md). Implemented from the paper without reference code. Sizes follow the paper's appendix where
+# it gives them (width 32, 16 mixture components, 3-layer classifier); steps, schedule and Transformer depth are
+# not in the paper. t_max, n_max and mean_count default to the training data. Forecasting needs no setting:
+# a history given to sample() is conditioned on (the forecast runs to t_max).
+model_type: point_set_diffusion
+training_preset: generative   # training/generative.yaml
+arch:
+  t_max: null
+  n_max: null
+  mean_count: null
+  steps: 100
+  hidden_dims: 32
+  encoder_layers: 2
+  n_heads: 4
+  ff_dims: 64
+  classifier_layers: 3
+  mix_components: 16
+  count_head: poisson

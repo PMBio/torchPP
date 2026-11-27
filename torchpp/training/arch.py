@@ -335,6 +335,42 @@ class ODETPPArchConfig(IntensityArchConfig):
 
 
 @dataclass
+class S2P2EncoderConfig:
+    """State-space encoder of ``s2p2``."""
+
+    hidden_dim: int = 32
+    """Width of the residual stream and the event-type embedding."""
+    state_dim: int = 32
+    """Width of each layer's complex state."""
+    n_layers: int = 2
+    """Number of latent linear Hawkes layers."""
+    input_dependent: bool = False
+    """Input-dependent decay rates."""
+    act_func: str = "full_glu"
+    """``full_glu`` or ``gelu``."""
+    dropout: float = 0.0
+    """Dropout inside the activation blocks."""
+    pre_norm: bool = True
+    """Layer-normalise the input of each layer above the first."""
+    post_norm: bool = False
+    """Layer-normalise each layer's output."""
+
+
+@dataclass
+class S2P2HeadConfig:
+    """Readout of ``s2p2``."""
+
+    bias: bool = True
+    """Bias of the linear readout."""
+
+
+@dataclass
+class S2P2ArchConfig(IntensityArchConfig):
+    encoder: S2P2EncoderConfig = field(default_factory=S2P2EncoderConfig)
+    head: S2P2HeadConfig = field(default_factory=S2P2HeadConfig)
+
+
+@dataclass
 class CovariatesConfig:
     """Static covariates of a covariate-aware model (see :class:`~torchpp.modules.covariates.CovariateEncoder`)."""
 
@@ -384,6 +420,30 @@ class AddThinArchConfig(ArchConfig):
     """Forecast training windows need more than this many history events."""
     min_future: int = 1
     """Forecast training windows need more than this many events in the window."""
+
+
+@dataclass
+class PointSetDiffusionArchConfig(ArchConfig):
+    """Point Set Diffusion (generative, unmarked). ``t_max``, ``n_max`` and ``mean_count`` default to the training data."""
+
+    t_max: Optional[float] = None
+    """Window end ``T`` (native units). ``None``: the largest observation window of the training data."""
+    n_max: Optional[int] = None
+    """Longest training sequence (divides the loss). ``None``: taken from the training data."""
+    mean_count: Optional[float] = None
+    """Mean events per training sequence; the noise intensity is ``mean_count / t_max``. ``None``: from the training data."""
+    steps: int = 100
+    """Diffusion steps."""
+    hidden_dims: int = 32
+    encoder_layers: int = 2
+    """Transformer encoder layers."""
+    n_heads: int = 4
+    ff_dims: int = 64
+    classifier_layers: int = 3
+    mix_components: int = 16
+    """Gaussian components of the density of the generated points."""
+    count_head: str = "poisson"
+    """``"poisson"`` or ``"categorical"`` law of the number of generated points."""
 
 
 @dataclass
@@ -538,3 +598,29 @@ def merge_arch(model_type: str, arch: ArchConfig, overrides: dict) -> ArchConfig
 def arch_dict(arch: ArchConfig) -> dict:
     """Plain nested dict of an arch config (for checkpoints and printing)."""
     return dataclasses.asdict(arch)
+
+
+@dataclass
+class UFMTPPArchConfig(ArchConfig):
+    """UFM-TPP (generative, marked, fixed-count forecasting). ``iet_scale`` defaults to the training data."""
+
+    n_forecast: int = 20
+    """Future events ``N`` generated per draw and used as the training target."""
+    steps: int = 10
+    """Flow steps of the sampler."""
+    embed_dim: int = 32
+    hidden_size: int = 64
+    """GRU hidden size (context code)."""
+    denoiser_width: int = 64
+    denoiser_layers: int = 3
+    alpha: float = 1.0
+    """Weight of the mark loss."""
+    base_rate: Any = "context"
+    """``"context"`` (1 / mean context inter-event time) or a float rate in standardised units."""
+    iet_scale: Optional[float] = None
+    """Native-unit scale of inter-event times. ``None``: the training mean inter-event time (1 without statistics)."""
+    eps_time: float = 1e-6
+    eps_prob: float = 1e-8
+    position_embedding: bool = False
+    """Embed the index of the future event (a deviation from the paper)."""
+    min_context: int = 1

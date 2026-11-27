@@ -15,11 +15,14 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
+from torchpp.modules.nn.s2p2 import S2P2Encoder
 from torchpp.modules.nn.transformer import TransformerConfig, TransformerEncoder
 from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.add_thin import AddThin
 from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.eventflow import EventFlow
+from torchpp.tpp.point_set_diffusion import PointSetDiffusion
+from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.tpp.baseline import (
     CovariatePoissonProcess,
     LogLinearPoissonProcess,
@@ -53,6 +56,7 @@ from torchpp.tpp.neural import (
     NeuralSplineProcess,
     NHPProcess,
     ODETPPProcess,
+    S2P2Process,
     FullyNNProcess,
     RMTPPProcess,
     SAHPProcess,
@@ -162,6 +166,23 @@ def _odetpp(arch, c):
         has_origin=c.has_origin,
     )
     return ODETPPProcess(encoder, readout=arch.head.readout, readout_hidden=arch.head.readout_hidden, **c.kw)
+
+
+def _s2p2(arch, c):
+    enc = arch.encoder
+    encoder = S2P2Encoder(
+        num_event_types=c.D,
+        hidden_dim=enc.hidden_dim,
+        state_dim=enc.state_dim,
+        n_layers=enc.n_layers,
+        input_dependent=enc.input_dependent,
+        act_func=enc.act_func,
+        dropout=enc.dropout,
+        pre_norm=enc.pre_norm,
+        post_norm=enc.post_norm,
+        has_origin=c.has_origin,
+    )
+    return S2P2Process(encoder, bias=arch.head.bias, **c.kw)
 
 
 def _fullynn(arch, c):
@@ -293,6 +314,21 @@ def _add_thin(arch, c):
     )
 
 
+def _point_set_diffusion(arch, c):
+    t_max, n_max = _unmarked_extent(arch, c, "point_set_diffusion", count_field="n_max")
+    mean_count = arch.mean_count
+    if mean_count is None:
+        if c.stats is None or c.stats.mean_events_per_sequence <= 0:
+            raise ValueError("point_set_diffusion needs arch.mean_count or a model built with dataset_stats.")
+        mean_count = float(c.stats.mean_events_per_sequence)
+    return PointSetDiffusion(
+        max_time=t_max, n_max=n_max, mean_count=mean_count, num_event_types=c.D, steps=arch.steps,
+        hidden_dims=arch.hidden_dims, encoder_layers=arch.encoder_layers, n_heads=arch.n_heads, ff_dims=arch.ff_dims,
+        classifier_layers=arch.classifier_layers, mix_components=arch.mix_components, count_head=arch.count_head,
+        **_generative_kw(c),
+    )
+
+
 def _eventflow(arch, c):
     t_max, n_max = _unmarked_extent(arch, c, "eventflow", count_field="n_max")
     return EventFlow(
@@ -316,6 +352,20 @@ def _edit_tpp(arch, c):
         sample_batch_size=arch.sample_batch_size, dropout=arch.dropout, ema_beta=arch.ema_beta,
         ema_update_after_step=arch.ema_update_after_step, ema_power=arch.ema_power,
         per_sequence_mean=arch.per_sequence_mean, eval_seed=arch.eval_seed, **_generative_kw(c),
+    )
+
+
+def _ufm_tpp(arch, c):
+    scale = arch.iet_scale
+    if scale is None:
+        stats = c.stats
+        scale = 1.0 if stats is None or stats.mean_inter_event_time <= 0 else float(stats.mean_inter_event_time)
+        scale *= float(c.kw.get("time_scale", 1.0))
+    return UFMTPP(
+        num_event_types=c.D, n_forecast=arch.n_forecast, steps=arch.steps, embed_dim=arch.embed_dim,
+        hidden_size=arch.hidden_size, denoiser_width=arch.denoiser_width, denoiser_layers=arch.denoiser_layers,
+        alpha=arch.alpha, base_rate=arch.base_rate, iet_scale=scale, eps_time=arch.eps_time, eps_prob=arch.eps_prob,
+        position_embedding=arch.position_embedding, min_context=arch.min_context, **_generative_kw(c),
     )
 
 
@@ -518,6 +568,11 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ODETPPProcess, "Neural-ODE TPP, latent state flowing between events with GRU jumps (experimental)",
         A.ODETPPArchConfig, _odetpp, lambda arch: f"odetpp_{arch.encoder.hidden_dim}d", experimental=True,
     ),
+    "s2p2": _spec(
+        S2P2Process, "State-space point process, deep latent linear Hawkes layers (Chang et al., 2025) (experimental)",
+        A.S2P2ArchConfig, _s2p2, lambda arch: f"s2p2_{arch.encoder.n_layers}l_{arch.encoder.state_dim}p",
+        experimental=True,
+    ),
     # --- covariate-aware models (static covariates scale the baseline) ---
     "cov_poisson": _spec(
         CovariatePoissonProcess, "Cox-type Poisson process, constant rate scaled by exp(x . beta)",
@@ -567,6 +622,18 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "edit_tpp": _spec(
         EditTPP, "EdiTPP edit-based flow matching for unmarked TPPs (Lüdke et al., 2026; generative, experimental)",
         A.EditTPPArchConfig, _edit_tpp, lambda arch: f"edit_tpp_{arch.num_layers}l_{arch.hidden_size}d",
+        experimental=True,
+    ),
+    "point_set_diffusion": _spec(
+        PointSetDiffusion,
+        "Point Set Diffusion for unmarked TPPs (Lüdke et al., ICLR 2025; generative, experimental, reimplemented from the paper)",
+        A.PointSetDiffusionArchConfig, _point_set_diffusion,
+        lambda arch: f"point_set_diffusion_{arch.steps}s_{arch.hidden_dims}d", experimental=True,
+    ),
+    "ufm_tpp": _spec(
+        UFMTPP, "UFM-TPP flow matching, marked fixed-count forecasting (Shou, 2025; generative, experimental, "
+        "reimplemented from the paper)",
+        A.UFMTPPArchConfig, _ufm_tpp, lambda arch: f"ufm_tpp_{arch.n_forecast}n_{arch.hidden_size}d",
         experimental=True,
     ),
 }

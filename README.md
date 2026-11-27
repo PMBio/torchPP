@@ -19,9 +19,9 @@ they can be compared directly.
 
 **Why TorchPP**
 
-- **One interface for 37 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
-  (THP, SAHP, NHP, AttNHP, RMTPP, FullyNN, IntensityFree, an experimental neural-ODE TPP) and
-  experimental generative baselines for unmarked data (Add-Thin, EventFlow, EdiTPP; no
+- **One interface for 40 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
+  (THP, SAHP, NHP, AttNHP, RMTPP, FullyNN, IntensityFree, an experimental neural-ODE TPP, an experimental state-space TPP (S2P2)) and
+  experimental generative baselines for unmarked data (Add-Thin, EventFlow, EdiTPP, Point Set Diffusion; no
   likelihood) share the calls for intensity, likelihood and sampling. Intensity-based and
   density-based models sit behind the same interface.
 - **Composable and exact.** `HawkesProcess(baseline, kernel, D, link=...)` and
@@ -244,11 +244,12 @@ The table below lists a selection of the models.
 | | `nhp` | `NHPProcess` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | | `attnhp` | `AttNHPProcess` | Attentive Neural Hawkes Process (Yang et al., 2022) |
 | | `odetpp` | `ODETPPProcess` | Neural-ODE TPP: latent state flowing between events, GRU jump at events (experimental) |
+| | `s2p2` | `S2P2Process` | State-space point process: stacked latent linear Hawkes layers (Chang et al., 2025, experimental) |
 | | `cov_rmtpp` | `RMTPPProcess` | RMTPP on a GRU whose initial state is set by static covariates (experimental) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
 | | `cov_intensity_free` | `IntensityFreeProcess` | IntensityFree on a covariate-initialised GRU (experimental) |
 
-All 37 types are defined in the model registry (`torchpp/training/registry.py`,
+All 40 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 

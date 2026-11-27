@@ -60,6 +60,7 @@ from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles, sing
 from .base_tpp import CIConfig, DensityBasedTPP, IntensityBasedTPP, SamplingConfig
 from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
 from ..modules.nn.attnhp import AttNHPEncoder
+from ..modules.nn.s2p2 import S2P2Encoder, S2P2Head
 from ..modules.nn.lognormal_mixture import (
     LogNormalMixtureDistribution,
     clamp_preserve_gradients,
@@ -1468,6 +1469,62 @@ class ODETPPProcess(NeuralTPP):
         """Per-interval intensity from the state after each interval's left event. ``(B,R,P) -> (B,R,P,D)``."""
         B, R, P = query_times.shape
         full = self._full_params_cached(ts)  # (B, L+1, H)
+        tp = ts.time_points
+        t_start = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)[:, :R]  # (B, R)
+        params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])
+        return self.head.intensity(params, query_times - t_start.unsqueeze(-1))  # (B, R, P, D)
+
+
+# ===========================================================================
+# State-space point process (Chang et al., NeurIPS 2025)
+# ===========================================================================
+
+
+class S2P2Process(NeuralTPP):
+    """State-space point process (S2P2; Chang et al., NeurIPS 2025): deep latent linear Hawkes layers.
+
+    An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder` gives the right-limit states of a stack of
+    linear state-space layers after each event; :class:`~torchpp.modules.nn.s2p2.S2P2Head` evolves
+    them in closed form to the query time, applies the stack to the left limits and reads out
+    ``softplus_beta(W u(t))``. Integrated numerically per interval with the trapezoidal rule. The
+    intensity is continuous inside an interval and jumps at events.
+
+    Args:
+        encoder: An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder`.
+        bias: Bias of the readout.
+    """
+
+    # Interval i is governed by the states after the event at its left endpoint.
+    _interval_hook_includes_left_event = True
+
+    def __init__(
+        self,
+        encoder: S2P2Encoder,
+        *,
+        bias: bool = True,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        head = S2P2Head(encoder.n_embd, encoder.hidden_dim, encoder.num_event_types, bias=bias).bind(encoder)
+        super().__init__(
+            encoder, head,
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "encoder" and "head" in self._modules:
+            self.head.bind(value)  # the head evolves with the current encoder
+
+    def _interval_intensities(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-interval intensity from the states after each interval's left event. ``(B,R,P) -> (B,R,P,D)``."""
+        B, R, P = query_times.shape
+        full = self._full_params_cached(ts)  # (B, L+1, W)
         tp = ts.time_points
         t_start = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)[:, :R]  # (B, R)
         params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])

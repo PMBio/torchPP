@@ -21,6 +21,7 @@ from torchpp.utils.forecast import forecast_samples
 
 T = 10.0
 GEN = sorted(GENERATIVE_MODEL_TYPES)
+UNMARKED_GEN = [m for m in GEN if m != "ufm_tpp"]  # ufm_tpp is marked and forecasts a fixed event count
 
 
 def _sequences(n=12, seed=0, t_max=T):
@@ -41,6 +42,10 @@ def _forecasting(model_type):
         "eventflow": {"horizon": 2.0, "d_model": 16, "d_ff": 32, "n_heads": 2, "n_layers": 2, "num_steps": 3},
         "edit_tpp": {"hidden_size": 16, "num_layers": 1, "num_heads": 2, "n_ins_bins": 8, "n_sub_bins": 8,
                      "num_steps": 3},
+        "point_set_diffusion": {"steps": 4, "hidden_dims": 16, "encoder_layers": 1, "n_heads": 2, "ff_dims": 32,
+                                "mix_components": 2},
+        "ufm_tpp": {"n_forecast": 3, "steps": 3, "embed_dim": 8, "hidden_size": 16, "denoiser_width": 16,
+                    "denoiser_layers": 2},
     }[model_type]
     stats = DatasetStats.from_sequences(_sequences(), D=1, T_obs=T)
     return create_model(model_type, 1, arch=arch, dataset_stats=stats, seed=0)
@@ -53,7 +58,7 @@ def test_family_is_registered_experimental_and_outside_the_generic_fans():
     assert all(MODEL_REGISTRY[m].experimental for m in GEN)
 
 
-@pytest.mark.parametrize("model_type", GEN)
+@pytest.mark.parametrize("model_type", UNMARKED_GEN)
 def test_factory_reads_window_and_length_from_dataset_stats(model_type):
     model = _forecasting(model_type)
     assert isinstance(model, GenerativeTPP) and model.D == 1
@@ -61,7 +66,7 @@ def test_factory_reads_window_and_length_from_dataset_stats(model_type):
     assert float(model.time_scale) in (1.0, T / 2.0)  # eventflow normalises by T / 2, the others do not rescale
 
 
-@pytest.mark.parametrize("model_type", GEN)
+@pytest.mark.parametrize("model_type", UNMARKED_GEN)
 def test_marked_data_is_rejected(model_type):
     with pytest.raises(ValueError):
         create_model(model_type, 3, arch={"t_max": T, **({"n_max": 5} if model_type != "edit_tpp" else {"max_len": 5})})
@@ -116,7 +121,8 @@ def test_sample_unconditional_or_forecast_returns_a_sample(model_type):
     assert out.sequence.time_points.numel() == 3 + n_new and len(out.mark_probs) == n_new
     assert torch.equal(out.sequence.time_points[:3], hist.time_points)
     new = torch.stack(out.times).reshape(-1) if n_new else torch.zeros(0)
-    window_end = model.T if model_type == "edit_tpp" else 4.5 + 2.0
+    window_end = {"edit_tpp": getattr(model, "T", None), "point_set_diffusion": getattr(model, "T", None),
+                  "ufm_tpp": float("inf")}.get(model_type, 4.5 + 2.0)
     assert ((new >= 4.5) & (new <= window_end)).all()
     assert torch.equal(out.sequence.time_points, torch.sort(out.sequence.time_points).values)
     assert model.sample(hist, rng=3).sequence.time_points.tolist() == out.sequence.time_points.tolist()

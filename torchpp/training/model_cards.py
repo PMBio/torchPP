@@ -58,12 +58,14 @@ CARD_MAX_EVENTS = 20
 
 
 def _arch(spec) -> dict:
-    """Extent fields of a config that has them (``t_max`` and the longest-sequence count), else empty."""
+    """Extent fields of a config that has them (``t_max``, the longest-sequence count, ``mean_count``), else empty."""
     fields = {f.name for f in dataclasses.fields(spec.config_cls)}
     arch = {"t_max": CARD_WINDOW} if "t_max" in fields else {}
     for count in ("n_max", "max_len"):
         if count in fields:
             arch[count] = CARD_MAX_EVENTS
+    if "mean_count" in fields:
+        arch["mean_count"] = CARD_MAX_EVENTS / 2
     return arch
 
 

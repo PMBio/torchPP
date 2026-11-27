@@ -25,9 +25,10 @@ import warnings
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Any, Iterator, List, Literal, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Iterator, List, Literal, NamedTuple, Optional, Sequence, Tuple, Union
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from ..utils.event_data import (
     TokenRoles,
@@ -3151,7 +3152,7 @@ class GenerativeTPP(TemporalPointProcess):
     * ``_draw_events(history, start, rng)``: one sampled window, see :meth:`sample`.
 
     The reported validation quantity of the trainer is ``-loss`` per event: a loss, not a
-    log-likelihood. Models are unmarked (``D = 1``).
+    log-likelihood. Models are unmarked (``D = 1``) unless :meth:`_draw_events` returns event types.
     """
 
     _defines_contract = "all"
@@ -3172,7 +3173,7 @@ class GenerativeTPP(TemporalPointProcess):
     @abstractmethod
     def _draw_events(
         self, history: Optional[MVEventData], start: Optional[float], rng
-    ) -> Tuple[torch.Tensor, float]:
+    ) -> Union[Tuple[torch.Tensor, float], Tuple[torch.Tensor, torch.Tensor, float]]:
         """Draw one window of events.
 
         Args:
@@ -3185,7 +3186,9 @@ class GenerativeTPP(TemporalPointProcess):
         Returns:
             ``(times, window_end)``: 1-D absolute event times (the base class drops those outside
             ``[start, window_end]``, or ``[0, window_end]`` unconditionally, and sorts) and the
-            latest time the model can generate (native units).
+            latest time the model can generate (native units). A marked model returns
+            ``(times, types, window_end)`` with ``types`` the integer event types ``(n,)``; they are
+            sorted, filtered and truncated together with the times.
         """
 
     def _history_mode(self) -> str:
@@ -3241,7 +3244,9 @@ class GenerativeTPP(TemporalPointProcess):
         Returns:
             :class:`Sample` ``(sequence, times, mark_probs)``: the history up to ``start``
             followed by the sampled events (just the sampled events when unconditional), their
-            absolute times, and a trivial mark distribution ``(1,)`` per event.
+            absolute times, and a mark distribution ``(D,)`` per event: trivial for unmarked models,
+            the one-hot vector of the drawn type for marked ones (generative models have no
+            per-event predictive distribution).
         """
         if isinstance(ts, BatchedMVEventData):
             if ts.time_points.shape[0] != 1:
@@ -3260,18 +3265,28 @@ class GenerativeTPP(TemporalPointProcess):
                 t_obs = getattr(ts, "T_obs", None)
                 start = float(ts.time_points[-1]) if t_obs is None else float(t_obs)
             start = float(start)
-        times, window_end = self._draw_events(history, start, rng)
+        drawn = self._draw_events(history, start, rng)
+        times, window_end = drawn[0], drawn[-1]
+        types = drawn[1] if len(drawn) == 3 else None
         times = times.detach().to(torch.float64)
-        times = torch.sort(times[(times >= (start if history is not None else 0.0)) & (times <= window_end)]).values
+        in_window = (times >= (start if history is not None else 0.0)) & (times <= window_end)
+        if types is None:
+            times = torch.sort(times[in_window]).values
+        else:
+            order = torch.sort(times[in_window], stable=True)
+            times, types = order.values, types.detach().reshape(-1).to(torch.long)[in_window][order.indices]
         if t_max is not None:
             if float(t_max) > window_end + 1e-6 * max(1.0, abs(window_end)):
                 raise ValueError(
                     f"t_max={float(t_max):g} lies beyond the window end {window_end:g} that {type(self).__name__} "
                     "can generate from this start; shorten the window or build the model for a longer horizon."
                 )
-            times = times[times <= float(t_max)]
+            within = times <= float(t_max)
+            times = times[within]
+            types = None if types is None else types[within]
         if num_steps is not None:
             times = times[: max(int(num_steps), 0)]
+            types = None if types is None else types[: max(int(num_steps), 0)]
         dtype = torch.float64
         times = times.to(dev, dtype)
         if history is not None:
@@ -3279,8 +3294,18 @@ class GenerativeTPP(TemporalPointProcess):
             all_times = torch.cat([kept, times])
         else:
             all_times = times
-        events = MVEventData(all_times, torch.zeros(len(all_times), dtype=torch.long, device=dev))
-        marks = [torch.ones(1, device=dev) for _ in times]
+        if types is None:
+            new_types = torch.zeros(len(times), dtype=torch.long, device=dev)
+            marks = [torch.ones(1, device=dev) for _ in times]
+        else:
+            new_types = types.to(dev)
+            marks = list(F.one_hot(new_types, self.D).to(dev, torch.get_default_dtype()))
+        if history is not None:
+            kept_types = history.event_types[: len(kept)].to(dev, torch.long)
+            event_types = torch.cat([kept_types if types is not None else torch.zeros_like(kept_types), new_types])
+        else:
+            event_types = new_types
+        events = MVEventData(all_times, event_types)
         return Sample(events, [t.reshape(1) for t in times], marks)
 
 

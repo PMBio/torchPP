@@ -19,10 +19,11 @@ Adapted and modified for TorchPP:
 | `torchpp/modules/nn/encoder.py` (`ContTimeLSTMCell`, `GRUEncoder`) | `torch_nhp.py`, `torch_intensity_free.py` |
 | `torchpp/modules/nn/lognormal_mixture.py` | `torch_intensity_free.py` |
 | `torchpp/modules/nn/heads.py` (`ScaledSoftplus`, `THPHead`, `SAHPHead`, `CTLSTMHead`) | `torch_baselayer.py`, `torch_thp.py`, `torch_sahp.py`, `torch_nhp.py` |
+| `torchpp/modules/nn/s2p2.py`, `S2P2Process` in `torchpp/tpp/neural.py` | `torch_s2p2.py`, `ssm/models.py`, `ssm/initializers.py` (EasyTPP commit 19f6270) |
 
 EasyTPP's implementations of these models follow the original authors' code: NHP (Mei & Eisner, 2017),
 AttNHP (Yang et al., 2022), IntensityFree (Shchur et al., 2020), THP (Zuo et al., 2020) and SAHP
-(Zhang et al., 2020).
+(Zhang et al., 2020). Its S2P2 follows Chang et al. (NeurIPS 2025), whose HiPPO initialisation follows S4 and S5.
 
 ## nanoGPT and Delphi
 

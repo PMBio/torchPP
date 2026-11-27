@@ -16,7 +16,9 @@ from torchpp.tpp.base_tpp import (
 )
 from torchpp.tpp.add_thin import AddThin
 from torchpp.tpp.edit_tpp import EditTPP
+from torchpp.tpp.point_set_diffusion import PointSetDiffusion
 from torchpp.tpp.eventflow import EventFlow
+from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.tpp.baseline import (
     CovariatePoissonProcess,
     BaselineTPP,
@@ -54,6 +56,7 @@ from torchpp.tpp.neural import (
     NeuralTPP,
     NHPProcess,
     ODETPPProcess,
+    S2P2Process,
     FullyNNProcess,
     RMTPPProcess,
     SAHPProcess,
@@ -108,10 +111,13 @@ __all__ = [
     "RMTPPProcess",
     "AttNHPProcess",
     "ODETPPProcess",
+    "S2P2Process",
     # Generative (non-autoregressive, unmarked; no likelihood)
     "AddThin",
     "EventFlow",
     "EditTPP",
+    "PointSetDiffusion",
+    "UFMTPP",
     # Covariate-aware
     "CovariatePoissonProcess",
     "CovConstBaselineExpKernelHawkesProcess",

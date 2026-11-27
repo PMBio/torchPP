@@ -49,6 +49,7 @@ _MODELS = [
     "neural_piecewise_constant",
     "inhibitive_spline_mlpspline_hawkes",
     "odetpp",
+    "s2p2",
     "cov_poisson",
     "cov_rmtpp",  # covariates set the initial GRU state; they are not time-scaled
     "cov_intensity_free",

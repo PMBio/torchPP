@@ -1,0 +1,17 @@
+# State-space point process (experimental, Chang et al., NeurIPS 2025): a stack of latent linear Hawkes
+# layers with a complex diagonal state that decays in closed form between events and jumps at events;
+# the intensity is softplus(readout(stack(state))). Cumulative intensity is numerical (trapezoid per interval).
+model_type: s2p2
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)
+arch:
+  encoder:
+    hidden_dim: 32          # residual-stream width
+    state_dim: 32           # complex state width per layer
+    n_layers: 2
+    input_dependent: false  # input-dependent decay rates
+    act_func: full_glu      # full_glu | gelu
+    dropout: 0.0
+  head:
+    bias: true
+  ci:
+    n_points: 20   # trapezoid points in every inter-event interval

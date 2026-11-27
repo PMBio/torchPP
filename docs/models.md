@@ -33,8 +33,9 @@ minutes on a CPU, and "high" means that realistic data needs a GPU.
 | Recurrent, closed-form head | `rmtpp`, `fullynn` | yes, learned | yes | yes | low–medium | a classic recurrent baseline with an exact likelihood |
 | Recurrent / attention | `nhp`, `attnhp` | yes, learned | yes | no (quadrature) | high | comparison with NHP / AttNHP |
 | Neural ODE (experimental) | `odetpp` | yes, learned | yes | no (quadrature) | high | a latent state with learned continuous dynamics between events |
+| State-space (experimental) | `s2p2` | yes, learned | yes | no (quadrature) | medium–high | long histories with a latent state that decays in closed form between events |
 | Density-based | `intensity_free` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed |
-| Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp` | yes, as a conditioning window | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data |
+| Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion` | yes, as a conditioning window | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data |
 
 "Inhibition" means that an event can lower the intensity of another type. Hawkes models are
 interpretable (see [Reading a fitted model](#reading-a-fitted-model)). Neural models are more
@@ -262,6 +263,7 @@ therefore comparable within one regime but not across the two. See
 | `nhp` | `NHPProcess` | numerical | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | `attnhp` | `AttNHPProcess` | numerical | Attentive Neural Hawkes Process, continuous-time attention (Yang et al., 2022) |
 | `odetpp` | `ODETPPProcess` | numerical | Neural-ODE TPP (experimental), see below |
+| `s2p2` | `S2P2Process` | numerical | State-space point process (experimental), see below |
 
 `odetpp` carries a latent state $h$ that follows a learned autonomous ODE $\mathrm{d}h/\mathrm{d}s = f(h)$
 between events and is updated by a GRU cell with the event-type embedding at each event. The
@@ -282,6 +284,21 @@ rows that still have steps left are integrated, and the default is 20 points per
 encoder runs a Python loop over events with one host sync per interval. Intervals longer than
 `max_step * max_steps` scaled time units use steps larger than `max_step`, so there the intensity
 (and any forecast or quantile over such horizons) depends on `max_steps` and not only on the ODE.
+
+`s2p2` is the state-space point process of Chang et al. (2025). A stack of latent linear Hawkes layers
+holds, per layer, a complex diagonal state $x \in \mathbb{C}^P$ that decays between events as
+$x(t) = e^{\Lambda (t - t_i)} x(t_i^+)$ ($\mathrm{Re}\,\Lambda < 0$, HiPPO initialisation) and jumps at an event by
+$E m_i$ (event-type embedding $m_i$) plus $B u$ for layers above the first, with $u$ the output of the layer
+below. A layer returns $\mathrm{act}(2\,\mathrm{Re}(C x) + D \odot \mathrm{norm}(u)) + u$, and the intensity is
+$\lambda_d(t) = \mathrm{softplus}_\beta(W\,u(t))_d$, read from the left-limit states, so the state evolution
+between events is closed form and no ODE is integrated. `arch.encoder.input_dependent=true` scales the decay rates
+of the interval after an event by $\mathrm{softplus}(W\,\mathrm{norm}(u) + b)$. The states over a history are
+computed with a log-step parallel scan. The cumulative intensity is integrated numerically per interval. The
+implementation is adapted from the authors' code in EasyTPP (`THIRD_PARTY_NOTICES.md`) and matches its layers
+numerically on copied weights (`tests/models/test_s2p2.py`). It covers EasyTPP's default LLH layer with complex
+values and `simple_mark`; its integral-forward and integral-backward variants, real-valued states and the
+`half_glu` activation are not implemented. The first interval evolves the learned initial state from time 0, and
+`has_origin` exposes that state as the no-event column. It has not been benchmarked here.
 
 In terminating mode, a type can no longer fire in IntensityFree once it has occurred. Let
 $A = \sum_{d \text{ still active}} p(d \mid H)$ be the share of the type distribution on the
@@ -338,6 +355,45 @@ data. `edit_tpp` updates its EMA weights on every training `loss()` call, before
 alignment runs and a warning says so. The training preset `training/generative.yaml` is a
 starting point, not the recipes of the papers.
 
+`point_set_diffusion` (D. Lüdke, E. Rabasseda Raventós, M. Kollovieh, S. Günnemann, "Unlocking Point
+Processes through Point Set Diffusion", ICLR 2025, arXiv:2410.22493) is the exception to the
+"authors' public code" rule above: it is implemented from the paper alone, without reference code,
+and has not been checked against published numbers. It diffuses a whole sequence on `[0, T]` by
+thinning plus a homogeneous Poisson noise process, with a Transformer set encoder, a per-point
+classifier and a Gaussian-mixture head for the re-added points (`torchpp/tpp/point_set_diffusion.py`;
+the module docstring lists every choice the paper leaves open: number of steps, schedule, encoder
+depth, count head, loss weights). It is trained unconditionally. Forecasting conditions at sampling
+time (the paper's Algorithm 1): `sample(history, start=...)` regenerates the window `[start, T]`
+given the events before `start`; `forecast_samples(horizon=h)` cuts it at `start + h`. The paper's
+sample-based early stopping is not implemented; model selection uses the generic validation loss.
+The paper evaluates spatial and spatio-temporal data only, so no temporal benchmark number comes from it.
+
+### UFM-TPP (`ufm_tpp`): marked, fixed-count forecasting
+
+`ufm_tpp` implements S. Shou, "Unified Flow Matching for Long Horizon Event Forecasting",
+arXiv:2508.04843 (2025). It is implemented from the paper alone, without reference code, and has
+not been checked against the published numbers. Unlike the models above it is marked
+(`D` event types) and forecasts a fixed number of events, not a time window: a GRU encodes the
+context, and the next `arch.n_forecast` (default 20) inter-event times and marks are generated
+jointly by continuous flow matching (times) and a discrete mixture-path flow (marks), treated as
+i.i.d. given the context. The paper leaves the denoiser, the base rate, the training windows, the
+sampler step count and the units open; the choices made are listed in the module docstring of
+[`torchpp/tpp/ufm_tpp.py`](../torchpp/tpp/ufm_tpp.py) under "Choices not fixed by the paper".
+`arch.position_embedding` adds the index of the forecast event and is a deviation from the paper.
+
+- `model.sample(history)` returns the history plus `n_forecast` events with real types (one-hot
+  `mark_probs`). The first forecast gap is measured from the last history event. Events that fall
+  before `start` are dropped, and `t_max` truncates without raising (the model has no window end).
+- `model.forecast_n(histories, n, num_samples, seed)` is the fixed-count protocol of the paper:
+  absolute times and types `(B, S, n)`.
+- `torchpp.tpp.ufm_tpp.ufm_forecast_samples` adapts the model to `forecast_samples` (a time
+  window). That is a protocol mismatch: the model cannot generate more than `n_forecast` events, a
+  window in which all of them fall inside the horizon is flagged `capped`, and the scores are not
+  comparable with the paper's. Count-based metrics on capped windows are biased low.
+- The paper's metrics (RMSE_x, sMAPE, RMSE_y in the CDiff reading) are in
+  `torchpp.utils.fixed_count_forecast_metrics`, for reproduction only and not part of the headline
+  forecast metrics; OTD is not implemented. Their definitions come from Zeng et al., ICML 2024.
+
 ## Hyper-parameters
 
 Each model type has its own architecture config
@@ -390,6 +446,7 @@ below.
 - G. Kerrigan, K. Nelson, P. Smyth. EventFlow: Forecasting Temporal Point Processes with Flow Matching. *AISTATS*, 2026.
 - O. Shchur, M. Biloš, S. Günnemann. Intensity-Free Learning of Temporal Point Processes. *ICLR*, 2020.
 - C. Yang, H. Mei, J. Eisner. Transformer Embeddings of Irregularly Spaced Events and Their Applications. *ICLR*, 2022.
+- Y. Chang, A. Boyd, C. Xiao, T. Kass-Hout, P. Bhatia, A. Warrington, P. Smyth. Deep Continuous-Time State-Space Models for Marked Event Sequences. *NeurIPS*, 2025 (arXiv:2412.19634).
 - J. Jia and A. R. Benson. Neural Jump Stochastic Differential Equations. *NeurIPS*, 2019.
 - Y. Rubanova, R. T. Q. Chen and D. Duvenaud. Latent Ordinary Differential Equations for Irregularly-Sampled Time Series. *NeurIPS*, 2019.
 - R. T. Q. Chen, B. Amos and M. Nickel. Neural Spatio-Temporal Point Processes. *ICLR*, 2021.

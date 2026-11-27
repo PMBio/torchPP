@@ -18,6 +18,7 @@ from torchpp.modules.nn.heads import (
     SplineHead,
     THPHead,
 )
+from torchpp.modules.nn.s2p2 import S2P2Encoder, S2P2Head
 from torchpp.modules.nn.transformer import Transformer, TransformerConfig, TransformerEncoder
 
 __all__ = [
@@ -43,4 +44,6 @@ __all__ = [
     "ScaledSoftplus",
     "ODEEncoder",
     "ODEHead",
+    "S2P2Encoder",
+    "S2P2Head",
 ]

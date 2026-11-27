@@ -47,16 +47,20 @@ from torchpp.tpp.neural import (
     IntensityFreeProcess,
     NHPProcess,
     ODETPPProcess,
+    S2P2Process,
     FullyNNProcess,
     RMTPPProcess,
     AttNHPProcess,
     NeuralMLPProcess,
 )
 from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.point_set_diffusion import PointSetDiffusion
 from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.eventflow import EventFlow
+from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.modules.nn.transformer import TransformerConfig
 from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder, ODEEncoder
+from torchpp.modules.nn.s2p2 import S2P2Encoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 
 
@@ -116,9 +120,9 @@ _CI_METHOD_FORCED_MODEL_TYPES = {
 # per-event density; trained through ``loss`` and evaluated on samples. The generic fans
 # below (likelihood, density, CI and termination contracts, the registry smoke test) assume
 # an autoregressive model and an event-type count D = 3, so they run over MODEL_TYPES, which
-# leaves this family out. Its tests are tests/unit/tpp/test_{add_thin,eventflow,edit_tpp}.py
+# leaves this family out. Its tests are tests/unit/tpp/test_{add_thin,eventflow,edit_tpp,point_set_diffusion,ufm_tpp}.py
 # and tests/models/test_generative_models.py.
-GENERATIVE_MODEL_TYPES = {"add_thin", "eventflow", "edit_tpp"}
+GENERATIVE_MODEL_TYPES = {"add_thin", "eventflow", "edit_tpp", "point_set_diffusion", "ufm_tpp"}
 
 # The full registry minus the generative family. Any other model added to the registry is
 # automatically exercised (``_BUILDERS`` below must grow a matching entry for every registered
@@ -338,6 +342,9 @@ _BUILDERS = {
     "odetpp": lambda d, s, t: ODETPPProcess(
         ODEEncoder(num_event_types=d, hidden_dim=8, func_hidden=16, max_steps=8), terminating=t, seed=s
     ),
+    "s2p2": lambda d, s, t: S2P2Process(
+        S2P2Encoder(num_event_types=d, hidden_dim=8, state_dim=8, n_layers=2), terminating=t, seed=s
+    ),
     "cov_rmtpp": lambda d, s, t: RMTPPProcess(
         GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0, covariates=_cov_encoder()),
         terminating=t, seed=s,
@@ -362,6 +369,15 @@ _BUILDERS = {
     "edit_tpp": lambda d, s, t: EditTPP(
         T=10.0, max_len=8, hidden_size=16, num_layers=1, num_heads=2, n_ins_bins=8, n_sub_bins=8,
         num_steps=3, seed=s, terminating=t,
+    ),
+    "point_set_diffusion": lambda d, s, t: PointSetDiffusion(
+        max_time=10.0, n_max=8, mean_count=6.0, steps=4, hidden_dims=16, encoder_layers=1, n_heads=2, ff_dims=32,
+        mix_components=2, seed=s, terminating=t,
+    ),
+    # Marked: honours ``d``.
+    "ufm_tpp": lambda d, s, t: UFMTPP(
+        num_event_types=d, n_forecast=4, steps=3, embed_dim=8, hidden_size=16, denoiser_width=16, denoiser_layers=2,
+        seed=s, terminating=t,
     ),
 }
 assert set(_BUILDERS) == set(VALID_MODEL_TYPES), sorted(set(VALID_MODEL_TYPES) ^ set(_BUILDERS))
