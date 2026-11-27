@@ -75,7 +75,7 @@ def test_control_earlier_events_matter(causal_model, archetype):
     assert not torch.allclose(a, b, rtol=1e-6, atol=1e-9)
 
 
-@pytest.mark.parametrize("model_type", ["thp", "sahp", "attnhp"])
+@pytest.mark.parametrize("model_type", ["thp", "sahp", "attnhp", "mamba_hawkes", "local_thp"])
 def test_attention_encoders_ignore_later_events(model_type):
     model = create_model(model_type).eval()
     full, other = _batch(_TIMES, _TYPES), _after_perturbed()
@@ -90,7 +90,7 @@ def test_attention_encoders_ignore_later_events(model_type):
         )
 
 
-@pytest.mark.parametrize("model_type", ["const_exp_hawkes", "thp", "nhp", "odetpp", "s2p2", "anhn"])
+@pytest.mark.parametrize("model_type", ["const_exp_hawkes", "thp", "nhp", "odetpp", "s2p2", "anhn", "mamba_hawkes", "local_thp"])
 def test_padded_batch_ignores_later_events(model_type):
     """Two sequences of different length in one padded batch: the first sequence's intensities at
     queries up to its last shared event do not depend on the second sequence or on later events."""

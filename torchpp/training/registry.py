@@ -17,6 +17,7 @@ from torchpp.modules.nn.attnhp import AttNHPEncoder
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
 from torchpp.modules.nn.s2p2 import S2P2Encoder
 from torchpp.modules.nn.anhn import ANHNEncoder
+from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from torchpp.modules.nn.transformer import TransformerConfig, TransformerEncoder
 from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.add_thin import AddThin
@@ -55,6 +56,8 @@ from torchpp.tpp.neural import (
     NeuralPiecewiseConstantProcess,
     NeuralPoissonProcess,
     NeuralSplineProcess,
+    LocalTHPProcess,
+    MambaHawkesProcess,
     NHPProcess,
     ODETPPProcess,
     S2P2Process,
@@ -185,6 +188,25 @@ def _s2p2(arch, c):
         has_origin=c.has_origin,
     )
     return S2P2Process(encoder, bias=arch.head.bias, **c.kw)
+
+
+def _mamba_hawkes(arch, c):
+    enc = arch.encoder
+    encoder = MambaEncoder(
+        num_event_types=c.D, n_embd=enc.n_embd, n_layers=enc.n_layers, d_state=enc.d_state, d_conv=enc.d_conv,
+        expand=enc.expand, delta_mode=enc.delta_mode, zoh=enc.zoh, delta_floor=enc.delta_floor, dropout=enc.dropout,
+        has_origin=c.has_origin,
+    )
+    return MambaHawkesProcess(encoder, **c.kw)
+
+
+def _local_thp(arch, c):
+    enc = arch.encoder
+    encoder = LocalAttentionEncoder(
+        num_event_types=c.D, n_embd=enc.n_embd, n_layers=enc.n_layers, n_heads=enc.n_heads, window=enc.window,
+        dropout=enc.dropout, has_origin=c.has_origin,
+    )
+    return LocalTHPProcess(encoder, **c.kw)
 
 
 def _anhn(arch, c):
@@ -332,7 +354,7 @@ def _point_set_diffusion(arch, c):
         max_time=t_max, n_max=n_max, mean_count=mean_count, num_event_types=c.D, steps=arch.steps,
         hidden_dims=arch.hidden_dims, encoder_layers=arch.encoder_layers, n_heads=arch.n_heads, ff_dims=arch.ff_dims,
         classifier_layers=arch.classifier_layers, mix_components=arch.mix_components, count_head=arch.count_head,
-        **_generative_kw(c),
+        backbone=arch.backbone, window=arch.window, **_generative_kw(c),
     )
 
 
@@ -579,6 +601,15 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         S2P2Process, "State-space point process, deep latent linear Hawkes layers (Chang et al., 2025) (experimental)",
         A.S2P2ArchConfig, _s2p2, lambda arch: f"s2p2_{arch.encoder.n_layers}l_{arch.encoder.state_dim}p",
         experimental=True,
+    ),
+    "mamba_hawkes": _spec(
+        MambaHawkesProcess, "Mamba Hawkes Process, selective state-space encoder + THP intensity (Dai et al., 2024)",
+        A.MambaHawkesArchConfig, _mamba_hawkes, lambda arch: f"mamba_hawkes_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
+    ),
+    "local_thp": _spec(
+        LocalTHPProcess, "THP intensity on a sliding-window (local) attention encoder, linear cost in the sequence length",
+        A.LocalTHPArchConfig, _local_thp,
+        lambda arch: f"local_thp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d_w{arch.encoder.window}",
     ),
     "anhn": _spec(
         ANHNProcess, "Attentive Neural Hawkes Network, attention-weighted Hawkes sums (Xue et al., 2021) (experimental)",

@@ -62,6 +62,7 @@ from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, GRUEncode
 from ..modules.nn.attnhp import AttNHPEncoder
 from ..modules.nn.s2p2 import S2P2Encoder, S2P2Head
 from ..modules.nn.anhn import ANHNEncoder, ANHNHead
+from ..modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from ..modules.nn.lognormal_mixture import (
     LogNormalMixtureDistribution,
     clamp_preserve_gradients,
@@ -1530,6 +1531,73 @@ class S2P2Process(NeuralTPP):
         t_start = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)[:, :R]  # (B, R)
         params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])
         return self.head.intensity(params, query_times - t_start.unsqueeze(-1))  # (B, R, P, D)
+
+
+# ===========================================================================
+# Linear-cost causal encoders with the THP intensity head
+# ===========================================================================
+
+
+class MambaHawkesProcess(NeuralTPP):
+    """Mamba Hawkes Process (Dai et al., 2024): a selective state-space encoder and the THP intensity.
+
+    A :class:`~torchpp.modules.nn.sequence_encoders.MambaEncoder` runs selective state-space layers over the
+    event-type embeddings, with the inter-event time as the step size (``delta_mode="time"``). After event
+    ``i`` the intensity is ``lambda_d(t) = softplus_beta(alpha_d (t - t_i) + (W h_i)_d + b_d)``
+    (:class:`~torchpp.modules.nn.heads.THPHead`). Integrated numerically per interval with the trapezoidal
+    rule (the paper uses Monte Carlo). Cost is linear in the sequence length. By default the step size has a learned
+    floor so that simultaneous events enter the state (``delta_floor``). The paper's adaptive variant (A-MHP) scales the step with a
+    learned gate; ``delta_mode="time_selective"`` is a simpler gate of that kind, not the paper's exact one.
+
+    Args:
+        encoder: A :class:`~torchpp.modules.nn.sequence_encoders.MambaEncoder`.
+    """
+
+    def __init__(
+        self,
+        encoder: MambaEncoder,
+        *,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        super().__init__(
+            encoder, THPHead(encoder.n_embd, encoder.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+
+class LocalTHPProcess(NeuralTPP):
+    """Transformer Hawkes intensity on a sliding-window attention encoder.
+
+    Like :class:`THPProcess`, but each event attends only to the ``window`` events before it
+    (:class:`~torchpp.modules.nn.sequence_encoders.LocalAttentionEncoder`): time and memory are linear in the
+    sequence length.
+
+    Args:
+        encoder: A :class:`~torchpp.modules.nn.sequence_encoders.LocalAttentionEncoder`.
+    """
+
+    def __init__(
+        self,
+        encoder: LocalAttentionEncoder,
+        *,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        super().__init__(
+            encoder, THPHead(encoder.n_embd, encoder.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
 
 
 # ===========================================================================

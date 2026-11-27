@@ -186,6 +186,8 @@ The following sections are present only in the models built from the correspondi
 | `arch.encoder` | `nhp` | `hidden_dim` (64) |
 | `arch.encoder` | `odetpp` | `hidden_dim` (32), `func_hidden` (64), `func_layers` (2), `max_step` (0.25, RK4 step in scaled time), `max_steps` (32, cap per interval) |
 | `arch.encoder` | `s2p2` | `hidden_dim` (32), `state_dim` (32), `n_layers` (2), `input_dependent` (false), `act_func` (`full_glu` or `gelu`), `dropout` (0.0), `pre_norm` (true), `post_norm` (false) |
+| `arch.encoder` | `mamba_hawkes` | `n_embd` (32), `n_layers` (2), `d_state` (16), `d_conv` (4), `expand` (2), `delta_mode` (`time`, `selective` or `time_selective`), `zoh` (true), `delta_floor` (`learned` or `none`), `dropout` (0.0) |
+| `arch.encoder` | `local_thp` | `n_embd` (32, even), `n_layers` (2), `n_heads` (4), `window` (32: preceding events each event attends to), `dropout` (0.0) |
 | `arch.encoder` | `anhn` | `hidden_dim` (32) |
 | `arch.encoder` | `rmtpp`, `fullynn` | GRU: `n_embd` (32), `n_layers` (1), `dropout` (0.0) |
 | `arch.head` | `neural_spline`, `neural_piecewise_constant` | `num_bins` (4), `T_factor` (5.0), `knot_schedule`, `knot_power`, and for `neural_spline` also `smoothness_reg` (0.0) |
@@ -196,7 +198,7 @@ The following sections are present only in the models built from the correspondi
 | `arch.head` | `s2p2` | `bias` (true) |
 | `arch.head` | `anhn` | `n_heads` (2, divides `hidden_dim`), `dropout` (0.0, on the attention weights) |
 | `arch.head` | `odetpp` | `readout` (`linear` or `mlp`), `readout_hidden` (64) |
-| flat fields | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion` | `t_max` and `n_max` / `max_len` (null: from the training data; `point_set_diffusion` also `mean_count`) plus the model's own fields (`forecast_window` or `horizon` for the window; see `torchpp/training/arch.py`) |
+| flat fields | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion` | `t_max` and `n_max` / `max_len` (null: from the training data; `point_set_diffusion` also `mean_count`, `backbone` (`transformer`, `mamba`, `local_attention`) and `window`) plus the model's own fields (`forecast_window` or `horizon` for the window; see `torchpp/training/arch.py`) |
 | flat fields | `ufm_tpp` | `n_forecast` (20), `steps` (10), `embed_dim`, `hidden_size`, `denoiser_width`, `denoiser_layers`, `alpha`, `base_rate`, `iet_scale` (null: training mean gap), `position_embedding` (a deviation from the paper) |
 
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the

@@ -51,6 +51,8 @@ _MODELS = [
     "odetpp",
     "s2p2",
     "anhn",
+    "mamba_hawkes",
+    "local_thp",
     "cov_poisson",
     "cov_rmtpp",  # covariates set the initial GRU state; they are not time-scaled
     "cov_intensity_free",

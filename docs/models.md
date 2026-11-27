@@ -34,6 +34,7 @@ minutes on a CPU, and "high" means that realistic data needs a GPU.
 | Recurrent / attention | `nhp`, `attnhp` | yes, learned | yes | no (quadrature) | high | comparison with NHP / AttNHP |
 | Neural ODE (experimental) | `odetpp` | yes, learned | yes | no (quadrature) | high | a latent state with learned continuous dynamics between events |
 | State-space (experimental) | `s2p2` | yes, learned | yes | no (quadrature) | medium–high | long histories with a latent state that decays in closed form between events |
+| Linear-cost encoders | `mamba_hawkes`, `local_thp` | yes, learned | yes | no (quadrature) | medium (linear in the sequence length) | long event histories with a state-space or sliding-window encoder |
 | Attentive Hawkes (experimental) | `anhn` | yes, learned | yes | no (quadrature) | medium (quadratic in the sequence length) | comparison with the attentive neural Hawkes network of Xue et al. |
 | Density-based | `intensity_free` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed |
 | Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion`, `ufm_tpp` (marked, fixed-count) | yes, as a conditioning window | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data |
@@ -265,6 +266,8 @@ therefore comparable within one regime but not across the two. See
 | `attnhp` | `AttNHPProcess` | numerical | Attentive Neural Hawkes Process, continuous-time attention (Yang et al., 2022) |
 | `odetpp` | `ODETPPProcess` | numerical | Neural-ODE TPP (experimental), see below |
 | `s2p2` | `S2P2Process` | numerical | State-space point process (experimental), see below |
+| `mamba_hawkes` | `MambaHawkesProcess` | numerical | Mamba Hawkes Process (Dai et al., 2024), see below |
+| `local_thp` | `LocalTHPProcess` | numerical | THP intensity on a sliding-window attention encoder, see below |
 | `anhn` | `ANHNProcess` | numerical | Attentive Neural Hawkes Network (experimental), see below |
 
 `odetpp` carries a latent state $h$ that follows a learned autonomous ODE $\mathrm{d}h/\mathrm{d}s = f(h)$
@@ -301,6 +304,31 @@ numerically on copied weights (`tests/models/test_s2p2.py`). It covers EasyTPP's
 values and `simple_mark`; its integral-forward and integral-backward variants, real-valued states and the
 `half_glu` activation are not implemented. The first interval evolves the learned initial state from time 0, and
 `has_origin` exposes that state as the no-event column. Unlike EasyTPP, which sets the first time step to 0 and never scores the first event, the initial state sits at time 0 and decays to the first event. It has not been benchmarked here.
+
+`mamba_hawkes` is the Mamba Hawkes Process of Dai et al. (2024). The event-type embeddings $x_j$ run through
+selective state-space layers $h_j = \bar A_j h_{j-1} + \bar B_j x_j$ with $\bar A_j = \exp(\Delta_j A)$ and the
+inter-event time $\Delta_j = t_j - t_{j-1}$ as the step size (`arch.encoder.delta_mode=time`); $B_j$ and $C_j$ are linear in
+the input and the input term is discretised with zero-order hold. After event $i$ the intensity is the THP read-out
+$\lambda_d(t) = \mathrm{softplus}_\beta(\alpha_d (t - t_i) + (W h_i)_d + b_d)$, integrated numerically per interval. Cost
+and memory are linear in the sequence length; the scan is pure PyTorch (a chunked log-step parallel scan, tested against
+the sequential recurrence). The Mamba layers around the scan (in-projection, causal depthwise convolution, gate, residual
+and norm) follow the Mamba block, not the paper's code, which we could not inspect. `delta_mode=selective` is the
+original input-dependent step size, with a $\log\Delta_j$ input so that the history is not blind to time;
+`time_selective` scales the inter-event time with a learned gate, a simpler cousin of the paper's adaptive A-MHP,
+not its exact gate. Two differences from the paper. (1) With $\Delta_j = 0$ (events with equal times, such as the codes of one visit) the paper's
+state neither decays nor takes input, so such an event reaches later positions only through the convolution. The default
+`arch.encoder.delta_floor=learned` adds a learned positive per-channel floor $\mathrm{softplus}(c)$ to $\Delta_j$
+(initially 0.05, also in the reversed pass of a bidirectional backbone) so that every event enters the state; `none` is
+the paper. (2) The paper approximates $\int\lambda$ by Monte Carlo; here it is a trapezoid rule per interval
+(`arch.ci.n_points`). The paper is not in the project's library; the model was written from the arXiv text. The
+parallel scan recomputes each chunk in the backward pass (`checkpoint_scan`), which cuts the training memory of a
+long sequence by about 3x. It has not been benchmarked here.
+
+`local_thp` is the THP intensity on a causal sliding-window attention encoder: each event attends to the `window`
+events before it (and itself), with blocked computation, so time and memory are linear in the sequence length.
+Both encoders are built on the backbones in `torchpp.modules.nn.backbones` (`MambaBackbone`, `LocalAttentionBackbone`),
+which work on any `(B, L, d)` embeddings with a padding mask and also run bidirectionally (the second pass reverses each
+sequence within its true length), for use in generative models.
 
 `anhn` is the attentive neural Hawkes network of Xue et al. (2021), the variant without the graph
 regularizer. An LSTM over the event-type embeddings gives $r_j$ per event. In the interval after event $i$,

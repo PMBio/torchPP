@@ -17,3 +17,5 @@ arch:
   classifier_layers: 3
   mix_components: 16
   count_head: poisson
+  backbone: transformer   # transformer | mamba | local_attention (the last two: bidirectional, linear cost, over the time-sorted points)
+  window: 16              # attention window of local_attention

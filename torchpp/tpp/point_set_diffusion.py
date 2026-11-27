@@ -16,7 +16,9 @@ forecasting conditions at sampling time with the mask of Algorithm 1: the known 
 ``[start, T]``.
 
 Set encoder: pre-LN Transformer without positional encoding and with a key-padding mask, so
-the output is permutation-equivariant and padding-invariant. Every token carries a sinusoidal
+the output is permutation-equivariant and padding-invariant. ``backbone="mamba"`` or ``"local_attention"``
+replaces it by a bidirectional linear-cost backbone over the time-sorted points (padding-invariant, not
+permutation-equivariant). Every token carries a sinusoidal
 embedding of the diffusion step and of the set size ``n = |X_t|``. A learned token that is always
 present keeps the encoder defined for an empty ``X_t``.
 
@@ -64,6 +66,7 @@ from torch import Tensor
 
 from .add_thin import MixtureIntensity, NyquistFrequencyEmbedding, Points, _seeded, cosine_betas, hpp, pack, superpose, thin
 from .base_tpp import GenerativeTPP
+from ..modules.nn.backbones import LocalAttentionBackbone, MambaBackbone
 from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
 
 
@@ -174,6 +177,11 @@ class PointSetDiffusion(GenerativeTPP):
         classifier_layers: linear layers of the point classifier.
         mix_components: Gaussian components for the removed points.
         count_head: ``"poisson"`` or ``"categorical"`` (see the module docstring).
+        backbone: the set encoder. ``"transformer"`` (default; permutation-equivariant, quadratic in the set
+            size), ``"mamba"`` (bidirectional selective state-space layers over the time-sorted points) or
+            ``"local_attention"`` (bidirectional sliding-window attention over the time-sorted points). The
+            last two are linear in the set size and use the order of the points, which is by time.
+        window: attention window of ``backbone="local_attention"`` (points on each side).
         alphas: optional per-step keep probabilities ``alpha_1..alpha_T`` replacing the cosine
             schedule (``abar`` is their cumulative product).
             The sampler starts from pure noise, so ``prod(alphas)`` should be 0 (the paper requires
@@ -198,6 +206,8 @@ class PointSetDiffusion(GenerativeTPP):
         classifier_layers: int = 3,
         mix_components: int = 16,
         count_head: str = "poisson",
+        backbone: str = "transformer",
+        window: int = 16,
         alphas: Optional[Sequence[float]] = None,
         time_scale: float = 1.0,
         seed: Optional[int] = 42,
@@ -210,6 +220,8 @@ class PointSetDiffusion(GenerativeTPP):
             raise ValueError("PointSetDiffusion does not support terminating mode.")
         if not mean_count > 0:
             raise ValueError(f"mean_count must be positive, got {mean_count}.")
+        if backbone not in ("transformer", "mamba", "local_attention"):
+            raise ValueError(f"backbone must be 'transformer', 'mamba' or 'local_attention', got '{backbone}'.")
         super().__init__(D=1, seed=seed, terminating=False, time_scale=time_scale, token_roles=token_roles)
         self.T, self.n_max = float(max_time), int(n_max)
         if alphas is None:
@@ -230,10 +242,16 @@ class PointSetDiffusion(GenerativeTPP):
         )
         self.empty_token = nn.Parameter(torch.randn(d) * 0.02)
         self.token_proj = nn.Linear(3 * d, d)
-        layer = nn.TransformerEncoderLayer(
-            d, n_heads, ff_dims, dropout=0.0, batch_first=True, norm_first=True
-        )
-        self.encoder = nn.TransformerEncoder(layer, encoder_layers, enable_nested_tensor=False)
+        self.backbone = backbone
+        if backbone == "transformer":
+            layer = nn.TransformerEncoderLayer(
+                d, n_heads, ff_dims, dropout=0.0, batch_first=True, norm_first=True
+            )
+            self.encoder = nn.TransformerEncoder(layer, encoder_layers, enable_nested_tensor=False)
+        elif backbone == "mamba":
+            self.encoder = MambaBackbone(d, encoder_layers, delta_mode="selective", bidirectional=True)
+        else:
+            self.encoder = LocalAttentionBackbone(d, encoder_layers, n_heads, window=window, bidirectional=True)
         mods: List[nn.Module] = [nn.Linear(4 * d, d), nn.ReLU()]
         for _ in range(classifier_layers - 2):
             mods += [nn.Linear(d, d), nn.ReLU()]
@@ -252,7 +270,10 @@ class PointSetDiffusion(GenerativeTPP):
             torch.cat([feat, step_emb[:, None].expand(B, L + 1, -1), size_emb[:, None].expand(B, L + 1, -1)], -1)
         )
         valid = torch.cat([torch.ones_like(x.mask[:, :1]), x.mask], dim=1)
-        h = self.encoder(tok, src_key_padding_mask=~valid)
+        if self.backbone == "transformer":
+            h = self.encoder(tok, src_key_padding_mask=~valid)
+        else:
+            h = self.encoder(tok, valid)
         pooled = (h * valid[..., None]).sum(1) / valid.sum(1, keepdim=True)
         return h[:, 1:], torch.cat([pooled, step_emb, size_emb], dim=-1)
 

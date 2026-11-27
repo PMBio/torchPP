@@ -371,6 +371,51 @@ class S2P2ArchConfig(IntensityArchConfig):
 
 
 @dataclass
+class MambaEncoderConfig:
+    """Selective state-space encoder of ``mamba_hawkes``."""
+
+    n_embd: int = 32
+    """Width of the type embedding and of the output."""
+    n_layers: int = 2
+    d_state: int = 16
+    """State size per channel."""
+    d_conv: int = 4
+    """Kernel of the causal depthwise convolution."""
+    expand: int = 2
+    """Inner width is ``expand * n_embd``."""
+    delta_mode: str = "time"
+    """Step size of the state-space layers: ``time`` (the inter-event time, as in the Mamba Hawkes Process),
+    ``selective`` (input-dependent, plus a log inter-event-time input) or ``time_selective``."""
+    zoh: bool = True
+    """Zero-order-hold discretisation of the input term."""
+    delta_floor: str = "learned"
+    """``learned`` adds a learned positive floor to the step size so that simultaneous events (``dt = 0``) enter the
+    state; ``none`` is the paper's step size, which ignores them."""
+    dropout: float = 0.0
+
+
+@dataclass
+class MambaHawkesArchConfig(IntensityArchConfig):
+    encoder: MambaEncoderConfig = field(default_factory=MambaEncoderConfig)
+
+
+@dataclass
+class LocalAttentionEncoderConfig(TransformerEncoderConfig):
+    """Sliding-window attention encoder of ``local_thp``; ``n_embd`` is even."""
+
+    n_layers: int = 2
+    n_embd: int = 32
+    window: int = 32
+    """Number of preceding events each position attends to."""
+    dropout: float = 0.0
+
+
+@dataclass
+class LocalTHPArchConfig(IntensityArchConfig):
+    encoder: LocalAttentionEncoderConfig = field(default_factory=LocalAttentionEncoderConfig)
+
+
+@dataclass
 class ANHNEncoderConfig:
     """LSTM encoder of ``anhn``."""
 
@@ -468,6 +513,10 @@ class PointSetDiffusionArchConfig(ArchConfig):
     """Gaussian components of the density of the generated points."""
     count_head: str = "poisson"
     """``"poisson"`` or ``"categorical"`` law of the number of generated points."""
+    backbone: str = "transformer"
+    """Set encoder: ``transformer``, ``mamba`` or ``local_attention`` (bidirectional, linear cost)."""
+    window: int = 16
+    """Attention window of ``backbone=local_attention`` (points on each side)."""
 
 
 @dataclass

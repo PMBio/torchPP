@@ -48,6 +48,8 @@ from torchpp.tpp.neural import (
     NHPProcess,
     ODETPPProcess,
     S2P2Process,
+    LocalTHPProcess,
+    MambaHawkesProcess,
     ANHNProcess,
     FullyNNProcess,
     RMTPPProcess,
@@ -62,6 +64,7 @@ from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.modules.nn.transformer import TransformerConfig
 from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder, ODEEncoder
 from torchpp.modules.nn.s2p2 import S2P2Encoder
+from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from torchpp.modules.nn.anhn import ANHNEncoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 
@@ -346,6 +349,12 @@ _BUILDERS = {
     ),
     "s2p2": lambda d, s, t: S2P2Process(
         S2P2Encoder(num_event_types=d, hidden_dim=8, state_dim=8, n_layers=2), terminating=t, seed=s
+    ),
+    "mamba_hawkes": lambda d, s, t: MambaHawkesProcess(
+        MambaEncoder(num_event_types=d, n_embd=16, n_layers=2, d_state=4), terminating=t, seed=s
+    ),
+    "local_thp": lambda d, s, t: LocalTHPProcess(
+        LocalAttentionEncoder(num_event_types=d, n_embd=16, n_layers=2, n_heads=2, window=3), terminating=t, seed=s
     ),
     "anhn": lambda d, s, t: ANHNProcess(ANHNEncoder(num_event_types=d, hidden_dim=8), terminating=t, seed=s),
     "cov_rmtpp": lambda d, s, t: RMTPPProcess(

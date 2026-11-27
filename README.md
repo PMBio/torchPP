@@ -245,6 +245,8 @@ The table below lists a selection of the models.
 | | `attnhp` | `AttNHPProcess` | Attentive Neural Hawkes Process (Yang et al., 2022) |
 | | `odetpp` | `ODETPPProcess` | Neural-ODE TPP: latent state flowing between events, GRU jump at events (experimental) |
 | | `s2p2` | `S2P2Process` | State-space point process: stacked latent linear Hawkes layers (Chang et al., 2025, experimental) |
+| | `mamba_hawkes` | `MambaHawkesProcess` | Mamba Hawkes Process: selective state-space encoder with the inter-event time as step size, THP intensity (Dai et al., 2024) |
+| | `local_thp` | `LocalTHPProcess` | THP intensity on a sliding-window attention encoder, linear in the sequence length |
 | | `anhn` | `ANHNProcess` | Attentive Neural Hawkes Network: LSTM encoder, attention-weighted pairwise Hawkes terms (Xue et al., 2021, experimental) |
 | | `cov_rmtpp` | `RMTPPProcess` | RMTPP on a GRU whose initial state is set by static covariates (experimental) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
