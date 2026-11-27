@@ -39,6 +39,7 @@ Adapted and modified for TorchPP (NumPy/SciPy re-implementation of the metric de
 |---|---|
 | `torchpp/utils/horizon_metrics.py` | `hotpp/metrics/tmap.py`, `otd.py`, `horizon.py` |
 | `torchpp/forecast_baselines.py` | `hotpp/modules/most_popular.py`, `history_density.py`, `recent_history.py` |
+| `torchpp/forecasters.py` (`NextK`, `DeTPP`) | `hotpp/modules/next_k.py`, `hotpp/losses/next_k.py`, `hotpp/losses/detection.py`, `experiments/methods/detection.yaml` (loss structure, matching cost, presence calibration); method after Karpukhin and Savchenko, DeTPP (arXiv:2408.13131) |
 
 ## nanoGPT and Delphi
 

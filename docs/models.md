@@ -438,6 +438,30 @@ the [HoTPP protocol](metrics.md#long-horizon-set-metrics-hotpp-protocol). Import
 Short histories use what is available; HoTPP's `LastK` wraps around the padded sequence instead.
 These baselines rank first on several of HoTPP's long-horizon tasks, so report them next to any forecaster.
 
+## Trainable forecasters
+
+`torchpp.forecasters` holds the two trainable horizon forecasters of HoTPP: `NextK` and `DeTPP`. Like the
+baselines above they are not temporal point processes (no intensity or likelihood, outside the registry) and plug
+into `evaluate_forecaster` through `predict(history, horizon)`. They are a sibling module because they are
+trained, carry parameters and have a loss, which the stateless `ForecastBaseline` family deliberately does not.
+Import explicitly: `from torchpp.forecasters import NextK, DeTPP, fit_forecaster`.
+
+| Forecaster | Prediction and loss |
+|---|---|
+| `NextK(D, k)` | a GRU state after each event predicts the next `k` events at once: time offsets (cumulative positive increments) with mean absolute error, types with cross-entropy |
+| `DeTPP(D, k, horizon=...)` | `k` heads, each with a presence logit, type logits and a time offset. The events of the next `horizon` are assigned to heads by minimum-cost matching (Hungarian), matched heads get MAE and cross-entropy and presence 1, the others presence 0. Inference keeps heads above a per-head threshold calibrated during training and sorts them by time |
+
+`fit_forecaster(model, train_seqs, val_seqs, *, steps, lr, seed)` is a minimal seeded Adam loop with early stopping
+on the validation loss. Both follow HoTPP's `NextKLoss` and `DetectionLoss` (full windows only for Next-K; matching
+cost from the pairwise MAE, cross-entropy and presence likelihood ratio, with `match_weights` as in HoTPP; the loss is
+the mean time MAE and mean cross-entropy over matched pairs plus the mean presence BCE over all heads; per-head
+thresholds from moving averages of match frequencies and presence-logit quantiles over full-window positions).
+`DeTPP.predict` returns `exp(presence logit)` as `probs`, like HoTPP's `PRESENCE_PROB` (`probs="sigmoid"` gives the
+probability). Intentional deviations: a small GRU backbone instead of the Lightning modules; the time loss is a plain
+MAE on a scaled softplus output (and cumulative increments for `NextK`), without HoTPP's smoothing and `max_delta`;
+no `loss_subset`, `prefetch_factor` or next-item auxiliary loss; SciPy/NumPy assignment (one per position, so use
+small `k` and short windows); `predict` keeps at least the most probable head.
+
 ## Hyper-parameters
 
 Each model type has its own architecture config

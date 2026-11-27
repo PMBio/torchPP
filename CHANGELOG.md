@@ -168,6 +168,14 @@
   installed.
 - `torchpp.forecast_baselines`: `MostPopular`, `HistoryDensity` and `LastK` of HoTPP. Not point
   processes (no likelihood or intensity, outside the model registry).
+- `anhn` (`ANHNProcess`, `ANHNEncoder`, `ANHNHead`, experimental): the attentive neural Hawkes
+  network of Xue et al. (IJCNN 2021), an LSTM encoder and an intensity of attention-weighted
+  pairwise Hawkes terms. Adapted from EasyTPP (`THIRD_PARTY_NOTICES.md`) and checked numerically
+  against it; the elapsed times follow the paper (t - t_j), because EasyTPP's are not causal. The
+  cumulative intensity is numerical and the cost is quadratic in the sequence length.
+- Trainable HoTPP forecasters `torchpp.forecasters.NextK` and `DeTPP` (GRU backbone, K-event
+  heads, Hungarian-matched detection loss with calibrated presence thresholds, following HoTPP),
+  `fit_forecaster`, usable with `evaluate_forecaster`.
 
 **Changed** (may need changes in your code)
 
