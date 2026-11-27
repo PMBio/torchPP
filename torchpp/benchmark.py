@@ -50,6 +50,7 @@ import torch
 import torchpp
 from torchpp.training.dataset_registry import get_data_root, load_split
 from torchpp.training.model_factory import create_model
+from torchpp.tpp.base_tpp import GenerativeTPP
 from torchpp.training.registry import MODEL_REGISTRY, resolve_model_type
 from torchpp.training.trainer import default_fit_config, fit
 from torchpp.utils.compile_utils import unwrap_compiled
@@ -110,6 +111,14 @@ class BenchmarkResult:
 # ---------------------------------------------------------------------------------------------
 
 
+def _reject_generative(name: str, model_type: str) -> None:
+    if model_family(model_type) == "generative":
+        raise ValueError(
+            f"Model {name!r} ({model_type}) is a generative model without a likelihood; the benchmark scores "
+            "likelihood-based metrics. Evaluate it with torchpp.utils.forecast.forecast_samples instead."
+        )
+
+
 def _model_entries(models: Union[Sequence, Mapping]) -> List[ModelEntry]:
     if isinstance(models, Mapping):
         items = list(models.items())
@@ -119,12 +128,15 @@ def _model_entries(models: Union[Sequence, Mapping]) -> List[ModelEntry]:
     for name, spec in items:
         if isinstance(spec, ModelEntry):
             entries.append(spec)
+            _reject_generative(spec.name, spec.model_type)
             continue
         spec = dict(spec or {})
+        model_type = resolve_model_type(spec.pop("model_type", name))
+        _reject_generative(name, model_type)
         entries.append(
             ModelEntry(
                 name=name,
-                model_type=resolve_model_type(spec.pop("model_type", name)),
+                model_type=model_type,
                 arch=dict(spec.pop("arch", {}) or {}),
                 training=dict(spec.pop("training", {}) or {}),
             )
@@ -159,8 +171,12 @@ def _dataset_entries(datasets: Union[Sequence, Mapping], common_cfg: Mapping[str
 
 
 def model_family(model_type: str) -> str:
-    """``"neural"`` for models with a neural encoder or MLP kernel, else ``"classical"``."""
-    arch = MODEL_REGISTRY[resolve_model_type(model_type)].config_cls()
+    """``"generative"`` for :class:`~torchpp.tpp.base_tpp.GenerativeTPP` models, ``"neural"`` for models with a
+    neural encoder or MLP kernel, else ``"classical"``."""
+    spec = MODEL_REGISTRY[resolve_model_type(model_type)]
+    if issubclass(spec.cls, GenerativeTPP):
+        return "generative"
+    arch = spec.config_cls()
     if hasattr(arch, "encoder"):
         return "neural"
     kernel = getattr(arch, "kernel", None)

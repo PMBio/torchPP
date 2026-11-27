@@ -3132,5 +3132,185 @@ class DensityBasedTPP(AutoregressiveTPP):
         type_idx = torch.multinomial(probs, num_samples=1, generator=rng)
         return t_next, type_idx, probs
 
+class GenerativeTPP(TemporalPointProcess):
+    """Root for generative TPPs that model a whole event window jointly.
+
+    A third family next to :class:`IntensityBasedTPP` and :class:`DensityBasedTPP`. The
+    models generate every event of a window at once (diffusion or flow matching over event
+    sets), train with a simulation objective, and sample by running the learned dynamics.
+    No per-event density or intensity exists, so everything built on one raises
+    ``NotImplementedError`` naming this family: ``likelihood``, ``intensity``, ``cumulative_intensity``, the ``density_*`` /
+    ``prob_*`` / ``survival_time`` / ``cdf_time`` / ``time_*`` methods. Models are trained
+    through :meth:`loss` and evaluated on samples, e.g. with
+    :func:`torchpp.utils.forecast.forecast_samples`.
+
+    A model implements two hooks, both in native time units (``time_scale`` plays no role):
+
+    * ``_generative_loss(ts)``: per-sequence training objective ``(B,)``, normalised so that
+      ``loss(ts).sum() / ts.real_counts.sum()`` is the objective the trainer minimises.
+    * ``_draw_events(history, start, rng)``: one sampled window, see :meth:`sample`.
+
+    The reported validation quantity of the trainer is ``-loss`` per event: a loss, not a
+    log-likelihood. Models are unmarked (``D = 1``).
+    """
+
+    _defines_contract = "all"
+
+    _FAMILY_MESSAGE = (
+        "{name} is a generative model that produces a whole event window jointly; it has no "
+        "tractable per-event density or intensity, so {method}() is not available. Train it "
+        "through loss() and evaluate it on samples (see torchpp.utils.forecast.forecast_samples)."
+    )
+
+    def _unavailable(self, method: str):
+        raise NotImplementedError(self._FAMILY_MESSAGE.format(name=type(self).__name__, method=method))
+
+    @abstractmethod
+    def _generative_loss(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-sequence training objective ``(B,)`` for a batch in native time units."""
+
+    @abstractmethod
+    def _draw_events(
+        self, history: Optional[MVEventData], start: Optional[float], rng
+    ) -> Tuple[torch.Tensor, float]:
+        """Draw one window of events.
+
+        Args:
+            history: The conditioning sequence in native units, or ``None`` for unconditional
+                generation. Never given when :meth:`_history_mode` is ``"none"``.
+            start: Window start in native units (events of ``history`` up to ``start`` are
+                conditioned on); ``None`` when unconditional.
+            rng: ``None`` (global RNG), an ``int`` seed or a ``torch.Generator``.
+
+        Returns:
+            ``(times, window_end)``: 1-D absolute event times (the base class drops those outside
+            ``[start, window_end]``, or ``[0, window_end]`` unconditionally, and sorts) and the
+            latest time the model can generate (native units).
+        """
+
+    def _history_mode(self) -> str:
+        """``"none"`` (generates whole sequences), ``"optional"`` (a non-empty ``ts`` is conditioned on,
+        otherwise generates from scratch) or ``"required"`` (forecasting)."""
+        return "none"
+
+    def transform_params(self) -> Tuple[torch.Tensor, ...]:
+        """Not defined: the dynamics are network weights, there is no static parameter transform."""
+        self._unavailable("transform_params")
+
+    @_checked_entry
+    def likelihood(
+        self, ts: BatchedMVEventData, T: Optional[torch.Tensor] = None, *, log: bool = True
+    ) -> torch.Tensor:
+        """Unavailable: generative TPPs have no tractable likelihood (raises ``NotImplementedError``)."""
+        self._unavailable("likelihood")
+
+    @_checked_entry
+    def loss(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-sequence training objective ``(B,)`` to minimise (a simulation loss, not ``-likelihood``)."""
+        return self._generative_loss(ts)
+
+    @_scoped_entry
+    @torch.no_grad()
+    def sample(
+        self,
+        ts=None,
+        num_steps: Optional[int] = None,
+        rng=None,
+        sampling_config=None,
+        t_max: Optional[float] = None,
+        *,
+        start: Optional[float] = None,
+    ) -> Sample:
+        """Draw one window of events; returns a :class:`Sample`.
+
+        Without a forecast window (unconditional model) the window is a whole sequence on
+        ``[0, T]`` and ``ts`` is ignored. Otherwise the window begins at ``start`` and is
+        conditioned on the events of ``ts`` up to ``start``; the model generates it up to its
+        own limit (forecast horizon or ``T``).
+
+        Args:
+            ts: Conditioning history, one ``MVEventData`` or a one-row batch, native units.
+            num_steps: Keep at most this many sampled events (the earliest); ``None`` keeps all.
+                Unlike autoregressive models, the number of events is not generated one by one.
+            rng: ``None`` (global RNG), an ``int`` seed or a ``torch.Generator``.
+            sampling_config: Ignored (generative models have no ``SamplingConfig`` modes).
+            t_max: Drop sampled events after this time. A ``t_max`` beyond the end of the window
+                the model can generate raises ``ValueError`` instead of truncating silently.
+            start: Window start; default ``ts.T_obs`` if set, else the last event of ``ts``.
+
+        Returns:
+            :class:`Sample` ``(sequence, times, mark_probs)``: the history up to ``start``
+            followed by the sampled events (just the sampled events when unconditional), their
+            absolute times, and a trivial mark distribution ``(1,)`` per event.
+        """
+        if isinstance(ts, BatchedMVEventData):
+            if ts.time_points.shape[0] != 1:
+                raise ValueError(f"sample() draws one sequence; got a batch of {ts.time_points.shape[0]}.")
+            ts = ts.to_sequences()[0]
+        dev = self.time_scale.device
+        mode = self._history_mode()
+        has_history = ts is not None and ts.time_points.numel() > 0
+        if mode == "required" and not has_history:
+            raise ValueError(f"{type(self).__name__} forecasts a window and needs a non-empty history.")
+        history = ts if has_history and mode != "none" else None
+        if history is None and start is not None:
+            raise ValueError(f"{type(self).__name__} is generating a whole sequence; `start` does not apply.")
+        if history is not None:
+            if start is None:
+                t_obs = getattr(ts, "T_obs", None)
+                start = float(ts.time_points[-1]) if t_obs is None else float(t_obs)
+            start = float(start)
+        times, window_end = self._draw_events(history, start, rng)
+        times = times.detach().to(torch.float64)
+        times = torch.sort(times[(times >= (start if history is not None else 0.0)) & (times <= window_end)]).values
+        if t_max is not None:
+            if float(t_max) > window_end + 1e-6 * max(1.0, abs(window_end)):
+                raise ValueError(
+                    f"t_max={float(t_max):g} lies beyond the window end {window_end:g} that {type(self).__name__} "
+                    "can generate from this start; shorten the window or build the model for a longer horizon."
+                )
+            times = times[times <= float(t_max)]
+        if num_steps is not None:
+            times = times[: max(int(num_steps), 0)]
+        dtype = torch.float64
+        times = times.to(dev, dtype)
+        if history is not None:
+            kept = history.time_points[history.time_points <= start].to(dev, dtype)
+            all_times = torch.cat([kept, times])
+        else:
+            all_times = times
+        events = MVEventData(all_times, torch.zeros(len(all_times), dtype=torch.long, device=dev))
+        marks = [torch.ones(1, device=dev) for _ in times]
+        return Sample(events, [t.reshape(1) for t in times], marks)
+
+
+def _unavailable_method(name: str):
+    def method(self, *args, **kwargs):
+        self._unavailable(name)
+
+    method.__name__ = name
+    method.__qualname__ = f"GenerativeTPP.{name}"
+    method.__doc__ = "Unavailable for generative models (raises ``NotImplementedError``)."
+    root = getattr(TemporalPointProcess, name, None) or getattr(IntensityBasedTPP, name)
+    method.__signature__ = inspect.signature(root)
+    return method
+
+
+for _name in (
+    "intensity",
+    "cumulative_intensity",
+    "density_joint",
+    "density_time",
+    "prob_mark_given_time",
+    "density_time_given_mark",
+    "prob_mark",
+    "survival_time",
+    "cdf_time",
+    "time_mean",
+    "time_quantile",
+):
+    setattr(GenerativeTPP, _name, _unavailable_method(_name))
+del _name
+
 
 TemporalPointProcess.__init__ = _seeded_constructor(TemporalPointProcess.__init__)

@@ -14,7 +14,7 @@ from torchpp import (
     BucketBatchSampler, TruncationStrategy, collate_batch_with_truncation,
     analyze_length_distribution, print_length_analysis,
     # base classes and configs
-    TemporalPointProcess, AutoregressiveTPP, IntensityBasedTPP, DensityBasedTPP,
+    TemporalPointProcess, AutoregressiveTPP, IntensityBasedTPP, DensityBasedTPP, GenerativeTPP,
     BaselineTPP, HawkesProcess, InhibitiveHawkesProcess, NeuralTPP,
     CIConfig, SamplingConfig, Sample,
     # Poisson processes

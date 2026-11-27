@@ -34,6 +34,7 @@ minutes on a CPU, and "high" means that realistic data needs a GPU.
 | Recurrent / attention | `nhp`, `attnhp` | yes, learned | yes | no (quadrature) | high | comparison with NHP / AttNHP |
 | Neural ODE (experimental) | `odetpp` | yes, learned | yes | no (quadrature) | high | a latent state with learned continuous dynamics between events |
 | Density-based | `intensity_free` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed |
+| Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp` | yes, as a conditioning window | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data |
 
 "Inhibition" means that an event can lower the intensity of another type. Hawkes models are
 interpretable (see [Reading a fitted model](#reading-a-fitted-model)). Neural models are more
@@ -280,6 +281,44 @@ and `attnhp` follow the original models. The origins of the code are listed in
 
 All three are defined in [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py).
 
+## Generative (non-autoregressive) models — experimental
+
+`add_thin` (Lüdke et al., NeurIPS 2023), `eventflow` (Kerrigan et al., AISTATS 2026) and `edit_tpp`
+(Lüdke et al., ICLR 2026) are published baselines that follow the authors' public code (see
+`THIRD_PARTY_NOTICES.md`). They generate a whole event window at once, by diffusion or flow
+matching, and train on a simulation loss. They derive from `GenerativeTPP`
+([`torchpp/tpp/base_tpp.py`](../torchpp/tpp/base_tpp.py)), a third family next to the intensity and
+density families. All three are registered with `experimental=True`.
+
+What they can do:
+
+- Train through `loss` with `fit` / `train.py` (`-c model/add_thin -c data/unmarked_taxi`). The
+  trainer reports the per-event validation loss, not a log-likelihood, and `train.py` writes
+  `best_val_loss`. The validation loss is a Monte Carlo estimate (random diffusion or flow times),
+  so best-model selection by it is noisy; early stopping is off by default.
+- Sample with `model.sample(history, rng=..., t_max=..., num_steps=...)`, which returns a
+  `Sample`. `num_steps` caps the number of returned events (it does not set the integration
+  steps; those are `arch.steps` / `arch.num_steps`). Unconditional models ignore `history` and
+  return a whole sequence on `[0, T]`. Forecasting models (`arch.forecast_window` for Add-Thin,
+  `arch.horizon` for EventFlow; EdiTPP whenever a history is given) generate the window after the
+  last event, or after `start=` / `history.T_obs`, up to the end of their window. A `t_max` beyond
+  that window raises `ValueError`; generated events outside the window are dropped.
+- Evaluate on samples with `torchpp.utils.forecast.forecast_samples` / `forecast_metrics` (the
+  forecast `horizon` must not exceed the model's window; a model without a forecast window cannot
+  be forecast and `forecast_samples` raises). Paper metrics (MMD, Wasserstein, MAPE
+  and others, in the protocol of each paper) are in `torchpp.utils.unmarked_metrics`, which needs
+  scipy (optional, like scikit-learn for the `editpp` split and `numba` for EdiTPP; none is a dependency of TorchPP).
+
+What they cannot do: `likelihood`, `intensity`, `cumulative_intensity`, `density_*`, `prob_*`,
+`survival_time`, `cdf_time` and `time_*` raise `NotImplementedError` naming the model, so
+`evaluate_tpp`, `evaluate.py`, `run_benchmark`, the goodness-of-fit tools and L-BFGS do not apply. They are
+unmarked (`D = 1`), not terminating, work in native time units (`time_scale` plays no role) and
+expect sequences observed on a shared window `[0, T]`; `arch.t_max` and `arch.n_max` /
+`arch.max_len` default to the largest observation window and the longest sequence of the training
+data. `edit_tpp` updates its EMA weights on every training `loss()` call, before the optimizer step. `edit_tpp` runs faster with the optional `numba` package; without it a pure-Python
+alignment runs and a warning says so. The training preset `training/generative.yaml` is a
+starting point, not the recipes of the papers.
+
 ## Hyper-parameters
 
 Each model type has its own architecture config
@@ -327,6 +366,9 @@ below.
 - H. Mei and J. Eisner. The Neural Hawkes Process. *NeurIPS*, 2017.
 - S. Zuo, H. Jiang, Z. Li, T. Zhao, H. Zha. Transformer Hawkes Process. *ICML*, 2020.
 - Q. Zhang, A. Lipani, O. Kirnap, E. Yilmaz. Self-Attentive Hawkes Process. *ICML*, 2020.
+- D. Lüdke, M. Lienen, M. Kollovieh, S. Günnemann. Edit-Based Flow Matching for Temporal Point Processes. *ICLR*, 2026.
+- D. Lüdke et al. Add and Thin: Diffusion for Temporal Point Processes. *NeurIPS*, 2023.
+- G. Kerrigan, K. Nelson, P. Smyth. EventFlow: Forecasting Temporal Point Processes with Flow Matching. *AISTATS*, 2026.
 - O. Shchur, M. Biloš, S. Günnemann. Intensity-Free Learning of Temporal Point Processes. *ICLR*, 2020.
 - C. Yang, H. Mei, J. Eisner. Transformer Embeddings of Irregularly Spaced Events and Their Applications. *ICLR*, 2022.
 - J. Jia and A. R. Benson. Neural Jump Stochastic Differential Equations. *NeurIPS*, 2019.

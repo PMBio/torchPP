@@ -51,6 +51,9 @@ from torchpp.tpp.neural import (
     AttNHPProcess,
     NeuralMLPProcess,
 )
+from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.edit_tpp import EditTPP
+from torchpp.tpp.eventflow import EventFlow
 from torchpp.modules.nn.transformer import TransformerConfig
 from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder, ODEEncoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
@@ -108,10 +111,18 @@ _CI_METHOD_FORCED_MODEL_TYPES = {
 # Model matrix
 # =============================================================================
 
-# Single source of truth: the full matrix is exactly VALID_MODEL_TYPES, so any
-# model added to the registry is automatically exercised (``_BUILDERS`` below must
-# grow a matching entry — importing this module fails on a missing type).
-MODEL_TYPES = list(VALID_MODEL_TYPES)
+# Generative family (``GenerativeTPP``): unmarked (D = 1), no likelihood, intensity or
+# per-event density; trained through ``loss`` and evaluated on samples. The generic fans
+# below (likelihood, density, CI and termination contracts, the registry smoke test) assume
+# an autoregressive model and an event-type count D = 3, so they run over MODEL_TYPES, which
+# leaves this family out. Its tests are tests/unit/tpp/test_{add_thin,eventflow,edit_tpp}.py
+# and tests/models/test_generative_models.py.
+GENERATIVE_MODEL_TYPES = {"add_thin", "eventflow", "edit_tpp"}
+
+# The full registry minus the generative family. Any other model added to the registry is
+# automatically exercised (``_BUILDERS`` below must grow a matching entry for every registered
+# type, generative ones included; importing this module fails on a missing type).
+MODEL_TYPES = [m for m in VALID_MODEL_TYPES if m not in GENERATIVE_MODEL_TYPES]
 
 # Contract archetypes: a representative model per distinct base-class branch.
 # Relation/shape contracts run over THIS set instead of the full model fan;
@@ -337,6 +348,18 @@ _BUILDERS = {
     "cov_poisson": lambda d, s, t: CovariatePoissonProcess(D=d, covariates=_cov_encoder(), seed=s, terminating=t),
     "cov_const_exp_hawkes": lambda d, s, t: CovConstBaselineExpKernelHawkesProcess(
         D=d, covariates=_cov_encoder(), seed=s, terminating=t
+    ),
+    # Generative family: unmarked, so ``d`` is ignored (D = 1); small networks.
+    "add_thin": lambda d, s, t: AddThin(
+        max_time=10.0, n_max=8, steps=4, hidden_dims=16, encoder_layer=1, mix_components=2, seed=s, terminating=t
+    ),
+    "eventflow": lambda d, s, t: EventFlow(
+        t_max=10.0, n_max=8, d_model=16, d_ff=32, n_heads=2, n_layers=2, dropout=0.0, num_steps=3,
+        seed=s, terminating=t,
+    ),
+    "edit_tpp": lambda d, s, t: EditTPP(
+        T=10.0, max_len=8, hidden_size=16, num_layers=1, num_heads=2, n_ins_bins=8, n_sub_bins=8,
+        num_steps=3, seed=s, terminating=t,
     ),
 }
 assert set(_BUILDERS) == set(VALID_MODEL_TYPES), sorted(set(VALID_MODEL_TYPES) ^ set(_BUILDERS))

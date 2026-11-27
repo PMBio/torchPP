@@ -33,7 +33,7 @@ nanoGPT.
 - Delphi: https://github.com/gerstung-lab/Delphi. Copyright (c) 2024 Gerstung Lab. MIT License
   (code only).
 
-MIT License text (applies to both):
+MIT License text (applies to every MIT-licensed project in this file):
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -54,3 +54,23 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Add-Thin, EventFlow and editpp
+
+The generative models `add_thin`, `eventflow` and `edit_tpp` follow the authors' public code and are
+adapted and modified for TorchPP. All three projects are under the MIT License (text above).
+
+| TorchPP file | Adapted from | Copyright |
+|---|---|---|
+| `torchpp/tpp/add_thin.py`, split protocol in `scripts/data_prep/prepare_unmarked_benchmarks.py`, metrics in `torchpp/utils/unmarked_metrics.py` | Add-Thin, https://github.com/davecasp/add-thin | Copyright (c) 2023 davecasp |
+| `torchpp/tpp/eventflow.py`, metrics in `torchpp/utils/unmarked_metrics.py` | EventFlow, https://github.com/GavinKerrigan/eventflow | Copyright (c) 2026 Gavin Kerrigan |
+| `torchpp/tpp/edit_tpp.py`, split protocol in `scripts/data_prep/prepare_unmarked_benchmarks.py`, metrics in `torchpp/utils/unmarked_metrics.py` | editpp, https://github.com/martenlienen/editpp | Copyright (c) 2026 David Lüdke & Marten Lienen & Technical University of Munich |
+| metrics in `torchpp/utils/unmarked_metrics.py` (via Add-Thin) | TriTPP, https://github.com/shchur/triangular-tpp | Copyright (c) 2020 Oleksandr Shchur, Nicholas Gao, Marin Bilos |
+
+## Unmarked benchmark datasets
+
+TorchPP does not distribute these datasets. `scripts/data_prep/prepare_unmarked_benchmarks.py` downloads them
+only when you run it, from https://github.com/shchur/triangular-tpp (the synthetic datasets of Omi et al., 2019
+and the real-world datasets of Shchur et al., 2020), and verifies pinned checksums. The terms of each dataset are
+those of its original publisher; see `docs/data.md`.
+

@@ -37,9 +37,11 @@ __all__ = [
     "load_sequences",
     "synthetic",
     "SyntheticDataset",
+    "UnmarkedDataset",
 ]
 
 from torchpp.data import synthetic  # noqa: E402
 from torchpp.data.event_table import EventTableDataset  # noqa: E402  (registers dataset_type "event_table")
 from torchpp.data.synthetic import SyntheticDataset  # noqa: E402  (registers dataset_type "synthetic")
 from torchpp.data.meds import MedsDataset, MedsVocabulary, read_meds  # noqa: E402  (registers dataset_type "meds")
+from torchpp.data.unmarked_data import UnmarkedDataset  # noqa: E402  (registers dataset_type "unmarked")

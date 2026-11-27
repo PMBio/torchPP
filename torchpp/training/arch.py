@@ -348,6 +348,96 @@ class CovariateIntensityFreeArchConfig(IntensityFreeArchConfig):
     covariates: CovariatesConfig = field(default_factory=CovariatesConfig)
 
 
+@dataclass
+class AddThinArchConfig(ArchConfig):
+    """Add-Thin (generative, unmarked). ``t_max`` and ``n_max`` default to the training data."""
+
+    t_max: Optional[float] = None
+    """Window end ``T`` (native units). ``None``: the largest observation window of the training data."""
+    n_max: Optional[int] = None
+    """Longest training sequence (divides the loss). ``None``: taken from the training data."""
+    forecast_window: Optional[float] = None
+    """Forecast window ``W`` (native units). ``None``: unconditional generation."""
+    steps: int = 100
+    """Diffusion steps."""
+    hidden_dims: int = 32
+    encoder_layers: int = 3
+    """Dilated CNN layers."""
+    classifier_layers: int = 1
+    mix_components: int = 8
+    """Gaussian components of the intensity of the added events."""
+    kernel_size: int = 5
+    min_history: int = 5
+    """Forecast training windows need more than this many history events."""
+    min_future: int = 1
+    """Forecast training windows need more than this many events in the window."""
+
+
+@dataclass
+class EventFlowArchConfig(ArchConfig):
+    """EventFlow (generative, unmarked). ``t_max`` and ``n_max`` default to the training data."""
+
+    t_max: Optional[float] = None
+    """Window end ``T`` (native units). ``None``: the largest observation window of the training data."""
+    n_max: Optional[int] = None
+    """Largest event count. ``None``: the longest training sequence."""
+    horizon: Optional[float] = None
+    """Forecast window ``W`` (native units), ``0 < 2 W < T``. ``None``: unconditional generation."""
+    d_model: int = 512
+    d_ff: int = 2048
+    n_heads: int = 8
+    n_layers: int = 6
+    dropout: float = 0.1
+    count_d_model: Optional[int] = None
+    count_d_ff: Optional[int] = None
+    count_n_heads: Optional[int] = None
+    count_n_layers: Optional[int] = None
+    count_dropout: Optional[float] = 0.2
+    alpha: float = 1000.0
+    """Weight of the optimal-transport smoothness penalty of the count head."""
+    sigma: Optional[float] = None
+    """Interpolant noise std. ``None``: 1e-5 forecasting, 1e-9 unconditional."""
+    num_steps: int = 25
+    """Euler steps of the sampler."""
+    count_decode: str = "argmax_plus_one"
+    count_pool: str = "padded_mean"
+    train_target: str = "both"
+    """``both``, ``flow`` or ``count``: which network ``loss`` trains."""
+
+
+@dataclass
+class EditTPPArchConfig(ArchConfig):
+    """EdiTPP (generative, unmarked). ``t_max`` and ``max_len`` default to the training data."""
+
+    t_max: Optional[float] = None
+    """Window end ``T`` (native units). ``None``: the largest observation window of the training data."""
+    max_len: Optional[int] = None
+    """Longest sequence (normalises the length token). ``None``: the longest training sequence."""
+    hidden_size: int = 64
+    num_layers: int = 2
+    num_heads: int = 4
+    num_head_layers: int = 1
+    n_ins_bins: int = 64
+    n_sub_bins: int = 64
+    delta: float = 0.01
+    """Maximum substitution distance and alignment cut-off, as a fraction of ``T``."""
+    max_log_lambda: float = 32.0
+    noise_rate: float = 1.0
+    """Rate of the Poisson noise per native time unit."""
+    kappa: str = "cosine"
+    low_discrepancy: bool = True
+    rate_penalty_weight: float = 1.0
+    num_steps: int = 100
+    """Euler steps of the sampler."""
+    sample_batch_size: int = 512
+    dropout: float = 0.0
+    ema_beta: float = 0.9999
+    ema_update_after_step: int = 100
+    ema_power: float = 0.6666666666666666
+    per_sequence_mean: bool = True
+    eval_seed: int = 0
+
+
 # ---------------------------------------------------------------------------
 # Building and validating
 # ---------------------------------------------------------------------------

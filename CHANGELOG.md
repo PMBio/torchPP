@@ -91,6 +91,27 @@
   `GRUEncoder` takes an optional `covariates`; with `has_origin` the origin column is the initial
   state. The projection starts at zero, so a fresh model equals `rmtpp` / `intensity_free`;
   encoders without covariates are unchanged.
+- MEDS datasets: `read_meds(root, split=, codes=, min_code_count=, top_k_codes=, vocabulary=,
+  time_unit=, static_codes=)` reads Medical Event Data Standard parquet shards with pyarrow into
+  one `MVEventData` per subject, and `dataset_type: meds` serves train / tuning / held-out as
+  train / val / test. The code vocabulary comes from the train subjects only; static rows become
+  covariates; `T_obs` is the subject's last raw timed event. See `docs/data.md` and
+  `configs/data/meds_example.yaml`.
+- `fit_hawkes_em` (also `torchpp.training.fit_hawkes_em`): branching-structure EM for
+  `const_exp_hawkes` in native time units, optionally fitting the decay rates, with the
+  log-likelihood per iteration. Its fixed point is a stationary point of the library's likelihood.
+- Experimental generative baselines for unmarked sequences on a window `[0, T]`: `add_thin`
+  (Add-Thin), `eventflow` (EventFlow) and `edit_tpp` (EdiTPP), following the authors' public code
+  (MIT; `THIRD_PARTY_NOTICES.md`). They form the `GenerativeTPP` family: they train through `loss`
+  and sample with `sample`, while `likelihood`, `intensity` and the density, probability and time
+  methods raise `NotImplementedError`. `evaluate_tpp`, L-BFGS and the benchmark runner refuse
+  them; `forecast_samples` accepts them when they condition on a history. `numba` (optional)
+  speeds up EdiTPP.
+- `UnmarkedDataset` (`dataset_type: unmarked`, `configs/data/unmarked_*.yaml`) for the 13 unmarked
+  benchmarks used by those papers, `scripts/data_prep/prepare_unmarked_benchmarks.py` (downloads
+  only when run; terms are the original publishers'), the papers' metrics in
+  `torchpp.utils.unmarked_metrics` (needs scipy), `configs/training/generative.yaml` and
+  `DatasetStats.max_events_per_sequence`.
 
 **Changed** (may need changes in your code)
 
@@ -143,6 +164,8 @@
   models=None, datasets=None, metrics=...)` takes the returned summary directly.
 - `evaluate_tpp` takes its arguments after `sequences` as keywords; positional use emits a
   `FutureWarning`. `num_event_types` is ignored and emits a `FutureWarning`.
+- The trainer reports the validation quantity of a generative model as a loss ("Val loss",
+  `val/loss`, `best_val_loss`); other models are unchanged.
 
 **Fixed**
 

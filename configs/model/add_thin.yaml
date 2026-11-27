@@ -1,0 +1,16 @@
+# Add-Thin (Luedke et al., NeurIPS 2023): unmarked diffusion model on [0, T]; generative, no likelihood
+# (docs/models.md). Defaults are those of the authors' configuration. t_max and n_max default to the
+# training data (largest observation window, longest sequence). forecast_window: null generates whole
+# sequences; set it (4, PUBG 5) to forecast the next window given the history.
+model_type: add_thin
+training_preset: generative   # training/generative.yaml
+arch:
+  t_max: null
+  n_max: null
+  forecast_window: null
+  steps: 100
+  hidden_dims: 32
+  encoder_layers: 3
+  classifier_layers: 1
+  mix_components: 8
+  kernel_size: 5

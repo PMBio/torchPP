@@ -40,10 +40,10 @@ configs/
 ├── default_fit.yaml   # base training stack (batching, eval on the first 1000 test sequences)
 ├── default_eval.yaml  # base evaluation stack
 ├── demo.yaml          # every field with its default and a one-line comment
-├── model/             # one YAML per model_type (33 files); each names its training family
-├── data/              # the seven benchmark datasets: taxi, stackoverflow, retweet, amazon,
-│                      #   taobao, earthquake, volcano
-├── training/          # classical | neural (picked by the model preset) | smoke (10 steps) | lbfgs
+├── model/             # one YAML per model_type (36 files); each names its training family
+├── data/              # the seven benchmark datasets (taxi, stackoverflow, retweet, amazon,
+│                      #   taobao, earthquake, volcano) and the 13 unmarked_* ones
+├── training/          # classical | neural | generative (picked by the model preset) | smoke (10 steps) | lbfgs
 ├── eval/              # fast (200 test sequences) | full (all)
 └── wandb/             # disabled (default) | offline | online
 ```
@@ -191,6 +191,7 @@ The following sections are present only in the models built from the correspondi
 | `arch.head` | `rmtpp` | `w_init` (0.1): initial time slope |
 | `arch.head` | `fullynn` | `n_hidden` (32): width of the monotone network per type |
 | `arch.head` | `odetpp` | `readout` (`linear` or `mlp`), `readout_hidden` (64) |
+| flat fields | `add_thin`, `eventflow`, `edit_tpp` | `t_max` and `n_max` / `max_len` (null: from the training data) plus the model's own fields (`forecast_window` or `horizon` for the window; see `torchpp/training/arch.py`) |
 
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the
 same structure as a dict (`arch={"kernel": {"num_knots": 8}}`) or as the model's config

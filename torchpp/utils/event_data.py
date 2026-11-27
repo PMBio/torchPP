@@ -97,6 +97,9 @@ class DatasetStats:
         inter_event_time_p95: 95th percentile of positive inter-event gaps within
             sequences.  Recommended anchor for spline-kernel time extent.
 
+        max_events_per_sequence: Largest number of scored events in one sequence (``0``
+            when unknown).
+
         is_terminating: Whether the data is from a terminating process.
 
         covariate_mean: ``{name: (dim,)}`` per-key mean of the static covariates over the
@@ -120,6 +123,7 @@ class DatasetStats:
     sequence_time_p100: float = 0.0
     # 95th percentile of positive inter-event gaps across all sequences
     inter_event_time_p95: float = 0.0
+    max_events_per_sequence: int = 0
     is_terminating: bool = True
     covariate_mean: Optional[Dict[str, Tensor]] = None
     covariate_std: Optional[Dict[str, Tensor]] = None
@@ -236,6 +240,7 @@ class DatasetStats:
         inter_event_sum = 0.0
         inter_event_count = 0
         total_event_count = 0
+        max_events = 0
         total_seq_time = 0.0
         all_gaps: List[float] = []  # positive inter-event gaps for percentile computation
 
@@ -263,6 +268,7 @@ class DatasetStats:
                 v_times = v_times[keep]
             L = v_types.shape[0]
 
+            max_events = max(max_events, L)
             if L > 0:
                 total_event_count += L
                 type_counts.scatter_add_(0, v_types, torch.ones(L, dtype=torch.float64, device=dev))
@@ -333,6 +339,7 @@ class DatasetStats:
             sequence_time_p95=seq_p95,
             sequence_time_p100=seq_p100,
             inter_event_time_p95=inter_event_time_p95,
+            max_events_per_sequence=max_events,
             is_terminating=terminating,
             covariate_mean=covariate_mean,
             covariate_std=covariate_std,

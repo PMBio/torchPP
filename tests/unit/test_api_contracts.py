@@ -44,6 +44,10 @@ def test_log_and_constructor_arguments_are_keyword_only(model_type):
         assert param.kind is inspect.Parameter.KEYWORD_ONLY, f"{cls.__name__}.{name}"
     params = list(inspect.signature(cls.__init__).parameters.values())[1:]
     positional = [p.name for p in params if p.kind is p.POSITIONAL_OR_KEYWORD]
+    if issubclass(cls, torchpp.tpp.base_tpp.GenerativeTPP):
+        # Unmarked (no D), no SamplingConfig modes, no CIConfig; the window extent comes first, by keyword.
+        assert positional == [], f"{cls.__name__}: {positional}"
+        return
     assert positional in (["D"], ["encoder"]), f"{cls.__name__}: {positional}"
     names = {p.name for p in params}
     assert "sampling_config" in names

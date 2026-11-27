@@ -1,0 +1,23 @@
+# EventFlow (Kerrigan, Nelson, Smyth; AISTATS 2026): unmarked, non-autoregressive flow matching with a
+# categorical count head p(n | H) when forecasting; generative, no likelihood (docs/models.md).
+# Defaults follow the authors' forecasting setup on the 24 h datasets (Reddit: d_model 128, d_ff 256,
+# n_heads 4). t_max and n_max default to the training data. horizon: null generates whole sequences;
+# set it (4, PUBG 5) to forecast the next window given the history.
+model_type: eventflow
+training_preset: generative   # training/generative.yaml
+arch:
+  t_max: null
+  n_max: null
+  horizon: null
+  d_model: 512
+  d_ff: 2048
+  n_heads: 8
+  n_layers: 6
+  dropout: 0.1
+  count_dropout: 0.2
+  alpha: 1000.0
+  sigma: null                 # null = 1e-5 forecasting, 1e-9 unconditional
+  num_steps: 25
+  count_decode: argmax_plus_one   # argmax_plus_one | argmax | sample
+  count_pool: padded_mean
+  train_target: both

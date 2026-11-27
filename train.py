@@ -35,6 +35,7 @@ from torch.profiler import profile, ProfilerActivity
 # Importing the data package triggers @register_dataset decorators for all
 # built-in dataset classes.
 import torchpp.data  # noqa: F401
+from torchpp.tpp.base_tpp import GenerativeTPP
 from torchpp.training.checkpoint import save_model
 from torchpp.training.config import FitConfig
 from torchpp.training.config_utils import load_config, print_config
@@ -56,6 +57,7 @@ from torchpp.training.training_helpers import (
     truncate_sequences_for_eval,
 )
 from torchpp.utils.batching import print_length_analysis
+from torchpp.utils.compile_utils import unwrap_compiled
 from torchpp.utils.evaluation import evaluate_tpp, format_metrics
 from torchpp.utils.event_data import MVEventData
 
@@ -170,10 +172,17 @@ def run() -> None:
     num_epochs = (config.training.num_steps * config.batching.batch_size) / max(len(dataset_train), 1)
     print(f"\nApprox. epochs: {num_epochs:.2f}")
     print("Starting training…")
-    print(
-        "('Val LL (per event)' is the validation-set log-likelihood per scored event: full sequences, "
-        "survival term included. The test reports the same quantity as ll_per_event.)\n"
-    )
+    generative = isinstance(unwrap_compiled(model), GenerativeTPP)
+    if generative:
+        print(
+            "(Generative model: no likelihood exists. 'Val loss (per event)' is the training objective on the "
+            "validation set per event; lower is better. No test log-likelihood is computed.)\n"
+        )
+    else:
+        print(
+            "('Val LL (per event)' is the validation-set log-likelihood per scored event: full sequences, "
+            "survival term included. The test reports the same quantity as ll_per_event.)\n"
+        )
 
     if config.profiling.enable:
         print(f"\nProfiling enabled: {config.profiling.steps} steps after 5 warmup steps")
@@ -240,16 +249,22 @@ def run() -> None:
     print(f"\nModel saved to {save_path} (config: {save_path.with_suffix('.yaml')})")
 
     print("\nTraining complete!")
+    lbl, sign = ("loss", -1.0) if generative else ("LL", 1.0)
     if train_lls:
-        print(f"  Final train LL: {train_lls[-1]:.4f}")
+        print(f"  Final train {lbl}: {sign * train_lls[-1]:.4f}")
     if val_lls:
-        print(f"  Final val LL  : {val_lls[-1]:.4f}")
-        print(f"  Best  val LL  : {best_val_ll:.4f}")
+        print(f"  Final val {lbl}  : {sign * val_lls[-1]:.4f}")
+        print(f"  Best  val {lbl}  : {sign * best_val_ll:.4f}")
 
     # ── Test evaluation ───────────────────────────────────────────────────────
     test_metrics = None
     test_report: dict = {}
-    if config.eval.run_test_eval:
+    if config.eval.run_test_eval and generative:
+        print(
+            "\nSkipping the test evaluation: it reports likelihood-based metrics, which a generative model "
+            "does not have. Evaluate samples instead (torchpp.utils.forecast.forecast_samples)."
+        )
+    elif config.eval.run_test_eval:
         print("\n" + "=" * 60)
         print("Running Test Evaluation")
         print("=" * 60)
@@ -295,7 +310,14 @@ def run() -> None:
 
     metrics_path = save_path.with_suffix(".metrics.json")
     metrics_path.write_text(json.dumps(
-        {"best_val_ll": best_val_ll, "steps": result.steps, "test": test_metrics, **test_report}, indent=2, default=float
+        {
+            **({"best_val_loss": None if best_val_ll is None else -best_val_ll} if generative else {"best_val_ll": best_val_ll}),
+            "steps": result.steps,
+            "test": test_metrics,
+            **test_report,
+        },
+        indent=2,
+        default=float,
     ))
     print(f"Metrics written to {metrics_path}")
 
@@ -304,20 +326,33 @@ def run() -> None:
         final_train_ll = float(train_lls[-1]) if train_lls else None
         final_val_ll = float(val_lls[-1]) if val_lls else None
 
-        wandb.summary["best_val_ll"] = best_val_ll
-        wandb.summary["final_val_ll"] = final_val_ll
-        wandb.summary["final_train_ll"] = final_train_ll
+        if generative:  # a loss, not a log-likelihood
+            wandb.summary["best_val_loss"] = None if best_val_ll is None else -best_val_ll
+            wandb.summary["final_val_loss"] = None if final_val_ll is None else -final_val_ll
+            wandb.summary["final_train_loss"] = None if final_train_ll is None else -final_train_ll
+        else:
+            wandb.summary["best_val_ll"] = best_val_ll
+            wandb.summary["final_val_ll"] = final_val_ll
+            wandb.summary["final_train_ll"] = final_train_ll
 
         if test_metrics is not None:
             for key, value in test_metrics.items():
                 wandb.summary[f"test_{key}"] = value
 
-        log_payload = {
-            "final/train_log_likelihood": final_train_ll,
-            "final/val_log_likelihood": final_val_ll,
-            "final/best_val_log_likelihood": best_val_ll,
-            "artifact/save_path": str(save_path),
-        }
+        if generative:
+            log_payload = {
+                "final/train_loss": None if final_train_ll is None else -final_train_ll,
+                "final/val_loss": None if final_val_ll is None else -final_val_ll,
+                "final/best_val_loss": None if best_val_ll is None else -best_val_ll,
+                "artifact/save_path": str(save_path),
+            }
+        else:
+            log_payload = {
+                "final/train_log_likelihood": final_train_ll,
+                "final/val_log_likelihood": final_val_ll,
+                "final/best_val_log_likelihood": best_val_ll,
+                "artifact/save_path": str(save_path),
+            }
         if test_metrics is not None:
             for key, value in test_metrics.items():
                 log_payload[f"test/{key}"] = value

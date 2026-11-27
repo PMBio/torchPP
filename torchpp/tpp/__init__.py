@@ -8,11 +8,15 @@ from torchpp.tpp.base_tpp import (
     AutoregressiveTPP,
     CIConfig,
     DensityBasedTPP,
+    GenerativeTPP,
     IntensityBasedTPP,
     Sample,
     SamplingConfig,
     TemporalPointProcess,
 )
+from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.edit_tpp import EditTPP
+from torchpp.tpp.eventflow import EventFlow
 from torchpp.tpp.baseline import (
     CovariatePoissonProcess,
     BaselineTPP,
@@ -61,6 +65,7 @@ __all__ = [
     "AutoregressiveTPP",
     "IntensityBasedTPP",
     "DensityBasedTPP",
+    "GenerativeTPP",
     "CIConfig",
     "SamplingConfig",
     "Sample",
@@ -101,6 +106,10 @@ __all__ = [
     "RMTPPProcess",
     "AttNHPProcess",
     "ODETPPProcess",
+    # Generative (non-autoregressive, unmarked; no likelihood)
+    "AddThin",
+    "EventFlow",
+    "EditTPP",
     # Covariate-aware
     "CovariatePoissonProcess",
     "CovConstBaselineExpKernelHawkesProcess",

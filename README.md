@@ -27,7 +27,7 @@ they can be compared directly.
 - **Terminating and censored sequences.** Each event type can be restricted to occur at most once
   (survival analysis, competing risks), and observation windows can end after the last event.
 - **Classical and neural models side by side**, including adapted THP, SAHP, NHP, AttNHP,
-  IntensityFree, RMTPP and an experimental neural-ODE TPP, and tools to read a fitted Hawkes process (baselines, kernels,
+  IntensityFree, RMTPP and an experimental neural-ODE TPP, three experimental generative baselines for unmarked data (Add-Thin, EventFlow, EdiTPP; no likelihood), and tools to read a fitted Hawkes process (baselines, kernels,
   branching matrix).
 - **Composable.** `HawkesProcess(baseline, kernel, D, link=...)` and `NeuralTPP(encoder, head)` combine
   any baseline with any kernel and any encoder with any intensity head; a new head is a small
@@ -238,7 +238,7 @@ The table below lists a selection of the models.
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
 | | `cov_intensity_free` | `IntensityFreeProcess` | IntensityFree on a covariate-initialised GRU (experimental) |
 
-All 33 types are defined in the model registry (`torchpp/training/registry.py`,
+All 36 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 
@@ -247,6 +247,7 @@ All 33 types are defined in the model registry (`torchpp/training/registry.py`,
 | Dataset | Access | Preparation |
 |---|---|---|
 | Taxi, StackOverflow, Retweet, Amazon, Taobao, Earthquake, Volcano | public (Hugging Face) | `scripts/data_prep/download_benchmark_datasets.py` |
+| 13 unmarked benchmarks (6 synthetic, 7 real-world) | public (GitHub, original publishers' terms) | `scripts/data_prep/prepare_unmarked_benchmarks.py` |
 
 The download sources and attribution are listed in
 [docs/data.md](docs/data.md#benchmark-datasets).

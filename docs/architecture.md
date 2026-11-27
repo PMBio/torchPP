@@ -14,6 +14,7 @@ processes.
 contract   TemporalPointProcess / AutoregressiveTPP          public methods, defined once
              └─ validate input → native to internal time → open a cache scope → hook → convert back
 families   IntensityBasedTPP          DensityBasedTPP         how the likelihood is built
+             GenerativeTPP (experimental: whole-window generation, no likelihood)
 composition  BaselineTPP · HawkesProcess(baseline, kernel, D, link=…) · NeuralTPP(encoder, head)
              AttNHPProcess · IntensityFreeProcess (special cases, see below)
 modules    baselines · kernels (modules/intensity.py)    encoders · heads (modules/nn/)
@@ -481,7 +482,7 @@ sequenceDiagram
 
 | Principle | Where it shows up | Why |
 |---|---|---|
-| Contract root + family realizations | `TemporalPointProcess` → `IntensityBasedTPP` / `DensityBasedTPP` | New models implement only their parametrization and roots. Likelihood, sampling and evaluation are inherited. |
+| Contract root + family realizations | `TemporalPointProcess` → `IntensityBasedTPP` / `DensityBasedTPP` (and the experimental `GenerativeTPP`, which has no likelihood) | New models implement only their parametrization and roots. Likelihood, sampling and evaluation are inherited. |
 | Analytical *or* numerical CI behind one call | `cumulative_intensity` + `CIConfig` | Closed-form and integration models share one likelihood path. |
 | Public methods defined once | contract layer + hooks | Unit conversion, checks and caching live in one place, and a model writes only hooks. |
 | Composition over inheritance | `HawkesProcess(baseline, kernel, D, *, link=None)`; `NeuralTPP(encoder, head)` | The model zoo is built combinatorially from a few orthogonal modules. |

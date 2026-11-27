@@ -189,6 +189,13 @@ def forecast_samples(
     if num_samples < 1:
         raise ValueError("num_samples must be at least 1.")
     min_context = max(int(min_context), 1)
+    from ..tpp.base_tpp import GenerativeTPP
+
+    if isinstance(model, GenerativeTPP) and model._history_mode() == "none":
+        raise ValueError(
+            f"{type(model).__name__} generates whole sequences and cannot condition on a history; build it "
+            "with a forecast window (add_thin: forecast_window, eventflow: horizon) to forecast."
+        )
     cfg = _sampling_config(model, sampling_config)
     kw = {} if cfg is None else {"sampling_config": cfg}
     device = model.time_scale.device

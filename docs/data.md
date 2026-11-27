@@ -134,6 +134,28 @@ All dataset classes implement `TPPDataset`
 `torch.utils.data.Dataset` whose `__getitem__` returns an `MVEventData`. The splits are stored
 under `$TORCHPPDATA` (default `~/data/torchpp/`).
 
+### Unmarked benchmark datasets
+
+[`UnmarkedDataset`](../torchpp/data/unmarked_data.py) (`dataset_type: unmarked`, presets
+`configs/data/unmarked_<name>.yaml`) holds the 13 unmarked benchmarks of the Add-Thin, EventFlow and
+EdiTPP papers: the synthetic `hawkes1`, `hawkes2`, `nonstationary_poisson`, `nonstationary_renewal`,
+`self_correcting` and `stationary_renewal` (Omi et al., 2019) and the real-world `pubg`,
+`reddit_askscience_comments`, `reddit_politics_submissions`, `taxi`, `twitter`, `yelp_airport` and
+`yelp_mississauga` (Shchur et al., 2020). Every sequence lives on a shared window `[0, t_max]`
+(`T_obs = t_max`, origin at 0, `D = 1`). `dataset.split_protocol` is `addthin` (random 60/20/20, used
+by Add-Thin and EventFlow) or `editpp` (length-stratified, used by EdiTPP).
+
+```bash
+python scripts/data_prep/prepare_unmarked_benchmarks.py --names taxi twitter   # default: all 13
+```
+
+TorchPP does not ship the data. The command above is the only place where anything is downloaded:
+it fetches the `.pkl` files from https://github.com/shchur/triangular-tpp, checks pinned MD5
+checksums and writes the splits to `$TORCHPPDATA/unmarked/<name>/<protocol>/`. The datasets are
+third-party data; their terms are those of the original publishers (Omi et al., 2019; Shchur et
+al., 2020, and the platforms behind the real-world data), not of TorchPP. Check them before
+redistributing or publishing results. The `editpp` split needs scikit-learn.
+
 ### Benchmark datasets
 
 [`BenchmarkDataset`](../torchpp/data/benchmark_data.py) (`dataset_type: benchmark`) reads the

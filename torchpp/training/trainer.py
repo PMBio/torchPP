@@ -29,7 +29,7 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from torchpp.tpp.base_tpp import TemporalPointProcess
+from torchpp.tpp.base_tpp import GenerativeTPP, TemporalPointProcess
 from torchpp.utils.validation import is_validating, set_validation
 from omegaconf import MISSING
 
@@ -56,7 +56,8 @@ class FitResult:
     """The trained model, with the best validation weights restored (if validation ran)."""
 
     best_val_ll: Optional[float]
-    """Best per-event validation log-likelihood (``None`` without validation)."""
+    """Best per-event validation log-likelihood (``None`` without validation). For a generative
+    model it is ``-loss`` per event, a loss and not a log-likelihood (logs and W&B show the loss)."""
 
     train_ll: list[float] = field(default_factory=list)
     """Per-step per-event training log-likelihood."""
@@ -69,6 +70,19 @@ class FitResult:
 
 
 _unwrap = unwrap_compiled
+
+
+def _quantity(model) -> tuple[str, str, float]:
+    """``(log label, W&B metric stem, sign)`` of the per-event quantity that is tracked.
+
+    Training maximises ``-loss`` per scored event. For intensity and density models that is the
+    log-likelihood. A generative model (:class:`~torchpp.tpp.base_tpp.GenerativeTPP`) has no
+    likelihood: the quantity is reported as a loss (``sign = -1`` turns ``-loss`` back into ``loss``).
+    Early stopping and best-model selection use ``-loss`` in both cases.
+    """
+    if isinstance(_unwrap(model), GenerativeTPP):
+        return "loss", "loss", -1.0
+    return "LL", "log_likelihood", 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +283,7 @@ def _train_loop(
     )
     scheduler = make_scheduler(optim, config.training)
 
+    lbl, stem, sign = _quantity(model)
     likelihoods: list[float] = []
     test_likelihoods: list[float] = []
     last_ll = 0.0
@@ -292,7 +307,7 @@ def _train_loop(
             likelihoods = ckpt.get("likelihoods", [])
             test_likelihoods = ckpt.get("test_likelihoods", [])
             log(f"\n  Resumed from {checkpoint_path} at step {global_step} "
-                  f"(best val LL = {best_val_ll:.6f}).")
+                  f"(best val {lbl} = {sign * best_val_ll:.6f}).")
         else:
             log(f"\n  save.resume=true but no checkpoint at {checkpoint_path}; starting fresh.")
 
@@ -371,7 +386,7 @@ def _train_loop(
         ll_ma = sum(ll_window) / len(ll_window)
 
         if wandb_run is not None and wandb is not None:
-            wandb.log({"train/log_likelihood": last_ll}, step=global_step)
+            wandb.log({f"train/{stem}": sign * last_ll}, step=global_step)
 
         if test_events is not None and (
             global_step % config.training.eval_freq == 0 or global_step == config.training.num_steps - 1
@@ -383,13 +398,13 @@ def _train_loop(
             if n_nonfinite_val > 0:
                 print(
                     f"  WARNING: {n_nonfinite_val} non-finite val contribution(s) at step "
-                    f"{global_step}; excluded from the val LL."
+                    f"{global_step}; excluded from the val {lbl}."
                 )
-            log(f" Step {global_step}, Val LL (per event): {current_val_ll}")
+            log(f" Step {global_step}, Val {lbl} (per event): {sign * current_val_ll}")
             test_likelihoods.append(current_val_ll)
 
             if wandb_run is not None and wandb is not None:
-                wandb.log({"val/log_likelihood": current_val_ll}, step=global_step)
+                wandb.log({f"val/{stem}": sign * current_val_ll}, step=global_step)
 
             best_val_ll, improved, early_stop_counter, triggered = _early_stopping_step(
                 current_val_ll,
@@ -400,9 +415,9 @@ def _train_loop(
             )
             if improved:
                 best_model_state = {k: v.cpu().clone() for k, v in _unwrap(model).state_dict().items()}
-                log(f"   → New best val LL: {best_val_ll:.6f}  (best weights kept in memory)")
+                log(f"   → New best val {lbl}: {sign * best_val_ll:.6f}  (best weights kept in memory)")
             elif not math.isfinite(current_val_ll):
-                log("   → Non-finite val LL; uninformative eval (best-val and patience unchanged).")
+                log(f"   → Non-finite val {lbl}; uninformative eval (best-val and patience unchanged).")
             elif config.training.early_stopping_patience > 0:
                 log(f"   → No improvement ({early_stop_counter}/{config.training.early_stopping_patience})")
             if triggered:
@@ -413,7 +428,7 @@ def _train_loop(
                 early_stopping_triggered = True
 
         global_step += 1
-        progress_bar.set_postfix(epoch=epoch, LL_ma50=f"{ll_ma:.4f}", refresh=True)
+        progress_bar.set_postfix(epoch=epoch, **{f"{lbl}_ma50": f"{sign * ll_ma:.4f}"}, refresh=True)
         progress_bar.update(1)
 
         if profiler is not None:
@@ -434,7 +449,7 @@ def _train_loop(
 
     if best_model_state is not None:
         _unwrap(model).load_state_dict(best_model_state)
-        log(f"\nRestored best model (val LL = {best_val_ll:.6f}).")
+        log(f"\nRestored best model (val {lbl} = {sign * best_val_ll:.6f}).")
 
     return FitResult(
         model=model,
@@ -469,6 +484,11 @@ def _lbfgs_train_loader(events_batch: DataLoader) -> DataLoader:
 
 def _check_lbfgs_model(model: TemporalPointProcess, config: FitConfig) -> None:
     """Refuse models L-BFGS cannot optimise reliably; warn about settings it ignores."""
+    if isinstance(model, GenerativeTPP):
+        raise ValueError(
+            f"optimizer='lbfgs' needs a deterministic objective; {type(model).__name__} trains on a sampled "
+            "simulation loss. Use optimizer='adamw'."
+        )
     ci = getattr(model, "ci_config", None)
     if ci is not None and ci.mode != "closed_form":
         raise ValueError(
@@ -536,6 +556,7 @@ def _lbfgs_loop(
     )
     loader = _lbfgs_train_loader(events_batch)
 
+    lbl, stem, sign = _quantity(model)
     likelihoods: list[float] = []
     test_likelihoods: list[float] = []
     global_step = 0
@@ -559,7 +580,7 @@ def _lbfgs_loop(
         early_stop_counter = ckpt["early_stop_counter"]
         likelihoods = ckpt.get("likelihoods", [])
         test_likelihoods = ckpt.get("test_likelihoods", [])
-        log(f"\n  Resumed from {checkpoint_path} at step {global_step} (best val LL = {best_val_ll:.6f}).")
+        log(f"\n  Resumed from {checkpoint_path} at step {global_step} (best val {lbl} = {sign * best_val_ll:.6f}).")
     elif resume and checkpoint_path is not None:
         log(f"\n  save.resume=true but no checkpoint at {checkpoint_path}; starting fresh.")
 
@@ -634,7 +655,7 @@ def _lbfgs_loop(
         last_ll = train_ll()
         likelihoods.append(last_ll)
         if wandb_run is not None and wandb is not None:
-            wandb.log({"train/log_likelihood": last_ll}, step=global_step)
+            wandb.log({f"train/{stem}": sign * last_ll}, step=global_step)
 
         if state["nonfinite"] > 0 and func_evals() - evals_before <= 1:
             raise RuntimeError("L-BFGS objective is non-finite at the current parameters.")
@@ -650,21 +671,21 @@ def _lbfgs_loop(
             if n_nonfinite_val > 0:
                 print(
                     f"  WARNING: {n_nonfinite_val} non-finite val contribution(s) at step "
-                    f"{global_step}; excluded from the val LL."
+                    f"{global_step}; excluded from the val {lbl}."
                 )
-            log(f" Step {global_step}, Val LL (per event): {current_val_ll}")
+            log(f" Step {global_step}, Val {lbl} (per event): {sign * current_val_ll}")
             test_likelihoods.append(current_val_ll)
             if wandb_run is not None and wandb is not None:
-                wandb.log({"val/log_likelihood": current_val_ll}, step=global_step)
+                wandb.log({f"val/{stem}": sign * current_val_ll}, step=global_step)
 
             best_val_ll, improved, early_stop_counter, triggered = _early_stopping_step(
                 current_val_ll, best_val_ll, early_stop_counter, t.early_stopping_min_delta, t.early_stopping_patience
             )
             if improved:
                 best_model_state = {k: v.cpu().clone() for k, v in _unwrap(model).state_dict().items()}
-                log(f"   → New best val LL: {best_val_ll:.6f}  (best weights kept in memory)")
+                log(f"   → New best val {lbl}: {sign * best_val_ll:.6f}  (best weights kept in memory)")
             elif not math.isfinite(current_val_ll):
-                log("   → Non-finite val LL; uninformative eval (best-val and patience unchanged).")
+                log(f"   → Non-finite val {lbl}; uninformative eval (best-val and patience unchanged).")
             elif t.early_stopping_patience > 0:
                 log(f"   → No improvement ({early_stop_counter}/{t.early_stopping_patience})")
             if triggered:
@@ -672,7 +693,7 @@ def _lbfgs_loop(
                 early_stopping_triggered = True
 
         global_step += 1
-        progress_bar.set_postfix(LL=f"{last_ll:.6f}", refresh=True)
+        progress_bar.set_postfix(**{lbl: f"{sign * last_ll:.6f}"}, refresh=True)
         progress_bar.update(1)
         if profiler is not None:
             profiler.step()
@@ -689,7 +710,7 @@ def _lbfgs_loop(
         checkpoint_path.unlink()
     if best_model_state is not None:
         _unwrap(model).load_state_dict(best_model_state)
-        log(f"\nRestored best model (val LL = {best_val_ll:.6f}).")
+        log(f"\nRestored best model (val {lbl} = {sign * best_val_ll:.6f}).")
 
     return FitResult(
         model=model,

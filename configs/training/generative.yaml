@@ -1,0 +1,17 @@
+# Training defaults for the generative models (add_thin, eventflow, edit_tpp).
+# A starting point, not the recipes of the papers: Add-Thin uses Adam with lr 1e-2 and batches of 512,
+# EdiTPP Adam with lr 5e-4, 20k steps, batches of 512 and EMA weights, EventFlow 30k steps with batches of 32.
+# The validation quantity is the training
+# loss per event on the validation split (lower is better), not a log-likelihood.
+# Model presets select this file via `training_preset: generative`.
+training:
+  num_steps: 20000
+  learning_rate: 5.0e-4
+  weight_decay: 0.0
+  eval_freq: 500
+  scheduler_type: none
+  scheduler_step_size: 1
+  scheduler_gamma: 1.0
+  grad_clip: 1.0
+  early_stopping_patience: 0
+  early_stopping_min_delta: 0.001

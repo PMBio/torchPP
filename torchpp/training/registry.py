@@ -17,6 +17,9 @@ from torchpp.modules.nn.attnhp import AttNHPEncoder
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
 from torchpp.modules.nn.transformer import TransformerConfig, TransformerEncoder
 from torchpp.modules.covariates import CovariateEncoder, CovariateField
+from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.edit_tpp import EditTPP
+from torchpp.tpp.eventflow import EventFlow
 from torchpp.tpp.baseline import (
     CovariatePoissonProcess,
     LogLinearPoissonProcess,
@@ -253,6 +256,68 @@ def _covariate_encoder(arch, c) -> CovariateEncoder:
     return encoder
 
 
+def _unmarked_extent(arch, c, name: str, *, count_field: str) -> tuple[float, int]:
+    """Window end ``T`` (native units) and longest sequence of an unmarked model.
+
+    ``arch.t_max`` and ``arch.<count_field>`` win; otherwise they come from the training
+    statistics (the largest observation window and the longest sequence).
+    """
+    stats = c.stats
+    t_max = arch.t_max
+    if t_max is None:
+        if stats is None or stats.sequence_time_p100 <= 0:
+            raise ValueError(f"{name} needs the window end: set arch.t_max or build the model with dataset_stats.")
+        t_max = float(f"{stats.sequence_time_p100 * float(c.kw.get('time_scale', 1.0)):.12g}")
+    n_max = getattr(arch, count_field)
+    if n_max is None:
+        if stats is None or stats.max_events_per_sequence <= 0:
+            raise ValueError(f"{name} needs the longest sequence: set arch.{count_field} or build with dataset_stats.")
+        n_max = int(stats.max_events_per_sequence)
+    return float(t_max), int(n_max)
+
+
+def _generative_kw(c) -> dict:
+    """Shared arguments of the generative models, which work in native time units."""
+    return {**c.kw, "time_scale": 1.0}
+
+
+def _add_thin(arch, c):
+    t_max, n_max = _unmarked_extent(arch, c, "add_thin", count_field="n_max")
+    return AddThin(
+        max_time=t_max, n_max=n_max, num_event_types=c.D, steps=arch.steps, hidden_dims=arch.hidden_dims,
+        encoder_layer=arch.encoder_layers, classifier_layer=arch.classifier_layers,
+        mix_components=arch.mix_components, kernel_size=arch.kernel_size,
+        forecast_window=arch.forecast_window, min_history=arch.min_history, min_future=arch.min_future,
+        **_generative_kw(c),
+    )
+
+
+def _eventflow(arch, c):
+    t_max, n_max = _unmarked_extent(arch, c, "eventflow", count_field="n_max")
+    return EventFlow(
+        t_max=t_max, horizon=arch.horizon, n_max=n_max, d_model=arch.d_model, d_ff=arch.d_ff, n_heads=arch.n_heads,
+        n_layers=arch.n_layers, dropout=arch.dropout, count_d_model=arch.count_d_model,
+        count_d_ff=arch.count_d_ff, count_n_heads=arch.count_n_heads, count_n_layers=arch.count_n_layers,
+        count_dropout=arch.count_dropout, alpha=arch.alpha, sigma=arch.sigma, num_steps=arch.num_steps,
+        count_decode=arch.count_decode, count_pool=arch.count_pool, train_target=arch.train_target,
+        num_event_types=c.D, **_generative_kw(c),
+    )
+
+
+def _edit_tpp(arch, c):
+    t_max, max_len = _unmarked_extent(arch, c, "edit_tpp", count_field="max_len")
+    return EditTPP(
+        T=t_max, max_len=max_len, num_event_types=c.D, hidden_size=arch.hidden_size, num_layers=arch.num_layers,
+        num_heads=arch.num_heads, num_head_layers=arch.num_head_layers, n_ins_bins=arch.n_ins_bins,
+        n_sub_bins=arch.n_sub_bins, delta=arch.delta, max_log_lambda=arch.max_log_lambda,
+        noise_rate=arch.noise_rate, kappa=arch.kappa, low_discrepancy=arch.low_discrepancy,
+        rate_penalty_weight=arch.rate_penalty_weight, num_steps=arch.num_steps,
+        sample_batch_size=arch.sample_batch_size, dropout=arch.dropout, ema_beta=arch.ema_beta,
+        ema_update_after_step=arch.ema_update_after_step, ema_power=arch.ema_power,
+        per_sequence_mean=arch.per_sequence_mean, eval_seed=arch.eval_seed, **_generative_kw(c),
+    )
+
+
 def _spec(cls, description, config_cls, build, run_name, experimental=False) -> ModelSpec:
     return ModelSpec(cls, description, config_cls, build, run_name, experimental)
 
@@ -478,6 +543,22 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "cov_intensity_free": _spec(
         IntensityFreeProcess, "IntensityFree on a GRU whose initial state is set by static covariates (experimental)",
         A.CovariateIntensityFreeArchConfig, _cov_intensity_free, lambda arch: "cov_intensity_free", experimental=True,
+    ),
+    # --- Generative (non-autoregressive) models; unmarked, no likelihood ---
+    "add_thin": _spec(
+        AddThin, "Add-Thin diffusion for unmarked TPPs (Lüdke et al., 2023; generative, experimental)",
+        A.AddThinArchConfig, _add_thin, lambda arch: f"add_thin_{arch.steps}s_{arch.hidden_dims}d",
+        experimental=True,
+    ),
+    "eventflow": _spec(
+        EventFlow, "EventFlow flow matching for unmarked TPPs (Kerrigan et al., 2026; generative, experimental)",
+        A.EventFlowArchConfig, _eventflow, lambda arch: f"eventflow_{arch.n_layers}l_{arch.d_model}d",
+        experimental=True,
+    ),
+    "edit_tpp": _spec(
+        EditTPP, "EdiTPP edit-based flow matching for unmarked TPPs (Lüdke et al., 2026; generative, experimental)",
+        A.EditTPPArchConfig, _edit_tpp, lambda arch: f"edit_tpp_{arch.num_layers}l_{arch.hidden_size}d",
+        experimental=True,
     ),
 }
 
