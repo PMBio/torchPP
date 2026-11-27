@@ -35,6 +35,47 @@ def right_limit(t: Tensor, event_dtype: torch.dtype) -> Tensor:
     return torch.maximum(t, nxt)
 
 
+def rk4_evolve(
+    f: Callable[[Tensor], Tensor], h: Tensor, tau: Tensor, *, max_step: float, max_steps: int
+) -> Tensor:
+    """Integrate the autonomous ODE ``dh/ds = f(h)`` from ``s = 0`` to ``s = tau`` with classical RK4.
+
+    Each element uses ``n = clamp(ceil(tau / max_step), 1, max_steps)`` equal steps of size
+    ``tau / n``; only elements with steps left are integrated at each iteration.
+    ``tau = 0`` returns ``h`` unchanged. Gaps longer than ``max_step * max_steps`` use steps larger
+    than ``max_step`` (coarser, not truncated).
+
+    Args:
+        f: Vector field mapping ``(..., H)`` to ``(..., H)``; independent of time.
+        h: Initial state, shape ``(..., H)``.
+        tau: Non-negative integration length in the time unit of ``f``, shape ``(...)``.
+            Non-finite values are mapped to finite ones (NaN to 0, +inf to ``1e6``).
+        max_step: Target step size, positive.
+        max_steps: Cap on the number of steps per element, at least 1.
+
+    Returns:
+        State at ``tau``, shape ``(..., H)``.
+    """
+    tau = torch.nan_to_num(tau, nan=0.0, posinf=1e6, neginf=0.0).clamp(min=0.0, max=1e6).to(h.dtype)
+    n = torch.ceil(tau / max_step).clamp(min=1.0, max=float(max_steps))
+    shape = h.shape
+    hf = h.reshape(-1, shape[-1])  # (N, H)
+    nf = n.reshape(-1)
+    live = tau.reshape(-1) > 0
+    dtf = (tau.reshape(-1) / nf).unsqueeze(-1)  # (N, 1)
+    n_loop = int(nf[live].max().item()) if bool(live.any()) else 0
+    for k in range(n_loop):
+        # Only rows with steps left are integrated: cost scales with sum_i n_i, not N * max_i n_i.
+        idx = ((k < nf) & live).nonzero(as_tuple=True)[0]
+        x, d = hf.index_select(0, idx), dtf.index_select(0, idx)
+        k1 = f(x)
+        k2 = f(x + 0.5 * d * k1)
+        k3 = f(x + 0.5 * d * k2)
+        k4 = f(x + d * k3)
+        hf = hf.index_copy(0, idx, x + d * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0)
+    return hf.reshape(shape)
+
+
 def inverse_softplus(x: Tensor):
     # Computes the inverse of softplus in a way that stays finite for large x.
     # For large positive x, softplus(x) ≈ x, so the inverse is well-approximated

@@ -56,9 +56,9 @@ from typing import Optional, Sequence
 import torch
 
 from ..utils.cache_scope import cache_scope, cached
-from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
+from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles, single_batch
 from .base_tpp import CIConfig, DensityBasedTPP, IntensityBasedTPP, SamplingConfig
-from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, GRUEncoder
+from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
 from ..modules.nn.attnhp import AttNHPEncoder
 from ..modules.nn.lognormal_mixture import (
     LogNormalMixtureDistribution,
@@ -72,6 +72,7 @@ from ..modules.nn.heads import (
     IntensityHead,
     LogLinearHead,
     MLPHead,
+    ODEHead,
     PiecewiseConstantHead,
     PoissonHead,
     RMTPPHead,
@@ -1027,7 +1028,7 @@ class IntensityFreeProcess(_NeuralEncoderMixin, DensityBasedTPP):
     def _draw_next(self, ts_current: MVEventData, rng):
         """Draw the next (time, mark) directly from the mixture + mark head."""
         device = ts_current.time_points.device
-        batched = BatchedMVEventData([ts_current.time_points], [ts_current.event_types])
+        batched = single_batch(ts_current, None)
         t_last = self._last_event_time(batched)  # (1,) — padding-aware last real event
         params = self._full_history_params(batched)  # (1, 3K+D)
         dist, mark_log_probs = self._unpack(params, dtype=t_last.dtype)  # dist batch (1,); marks (1, D)
@@ -1417,3 +1418,57 @@ class AttNHPProcess(_EncoderIntensityTPP):
         if L == 0:
             return torch.zeros(B, 0, self.D, device=ts.time_points.device)
         return self._lambda_at_queries(ts, ts.time_points)  # (B, L, D)
+
+
+# ===========================================================================
+# Neural-ODE TPP: latent state flowing between events, GRU jump at events
+# ===========================================================================
+
+
+class ODETPPProcess(NeuralTPP):
+    """Neural-ODE temporal point process: a latent state that flows between events and jumps at them.
+
+    An :class:`~torchpp.modules.nn.encoder.ODEEncoder` gives the right-limit state after each event;
+    :class:`~torchpp.modules.nn.heads.ODEHead` flows it (the encoder's RK4 flow) to the query time and
+    reads out ``softplus_beta(readout(h(t)))``. Integrated numerically per interval with the
+    trapezoidal rule. The intensity is continuous inside an interval and jumps at events.
+    """
+
+    # Interval i is governed by the state after the event at its left endpoint.
+    _interval_hook_includes_left_event = True
+
+    def __init__(
+        self,
+        encoder: ODEEncoder,
+        *,
+        readout: str = "linear",
+        readout_hidden: int = 64,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        head = ODEHead(
+            encoder.hidden_dim, encoder.num_event_types, readout=readout, readout_hidden=readout_hidden
+        ).bind(encoder)
+        super().__init__(
+            encoder, head,
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "encoder" and "head" in self._modules:
+            self.head.bind(value)  # the head flows with the current encoder
+
+    def _interval_intensities(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-interval intensity from the state after each interval's left event. ``(B,R,P) -> (B,R,P,D)``."""
+        B, R, P = query_times.shape
+        full = self._full_params_cached(ts)  # (B, L+1, H)
+        tp = ts.time_points
+        t_start = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)[:, :R]  # (B, R)
+        params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])
+        return self.head.intensity(params, query_times - t_start.unsqueeze(-1))  # (B, R, P, D)

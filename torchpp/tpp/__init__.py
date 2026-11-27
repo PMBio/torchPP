@@ -14,6 +14,7 @@ from torchpp.tpp.base_tpp import (
     TemporalPointProcess,
 )
 from torchpp.tpp.baseline import (
+    CovariatePoissonProcess,
     BaselineTPP,
     LogLinearPoissonProcess,
     PiecewisePoissonProcess,
@@ -21,6 +22,7 @@ from torchpp.tpp.baseline import (
     SplinePoissonProcess,
 )
 from torchpp.tpp.hawkes import (
+    CovConstBaselineExpKernelHawkesProcess,
     ConstBaselineExpKernelHawkesProcess,
     ConstBaselinePiecewiseKernelHawkesProcess,
     ConstBaselineSplineKernelHawkesProcess,
@@ -46,6 +48,7 @@ from torchpp.tpp.neural import (
     NeuralSplineProcess,
     NeuralTPP,
     NHPProcess,
+    ODETPPProcess,
     FullyNNProcess,
     RMTPPProcess,
     SAHPProcess,
@@ -97,4 +100,8 @@ __all__ = [
     "FullyNNProcess",
     "RMTPPProcess",
     "AttNHPProcess",
+    "ODETPPProcess",
+    # Covariate-aware
+    "CovariatePoissonProcess",
+    "CovConstBaselineExpKernelHawkesProcess",
 ]

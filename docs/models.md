@@ -32,6 +32,7 @@ minutes on a CPU, and "high" means that realistic data needs a GPU.
 | Neural, numerical head | `thp`, `sahp`, `neural_mlp` | yes, learned | yes | no (quadrature) | medium–high | comparison with published transformer TPPs |
 | Recurrent, closed-form head | `rmtpp`, `fullynn` | yes, learned | yes | yes | low–medium | a classic recurrent baseline with an exact likelihood |
 | Recurrent / attention | `nhp`, `attnhp` | yes, learned | yes | no (quadrature) | high | comparison with NHP / AttNHP |
+| Neural ODE (experimental) | `odetpp` | yes, learned | yes | no (quadrature) | high | a latent state with learned continuous dynamics between events |
 | Density-based | `intensity_free` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed |
 
 "Inhibition" means that an event can lower the intensity of another type. Hawkes models are
@@ -116,6 +117,48 @@ the positivity map and not rates, and the branching matrix is their signed integ
 without a closed-form integral (MLP) need `branching_matrix(t_max=...)`. The Poisson models only
 have `baseline_values`.
 
+## Covariates
+
+Sequences can carry static covariates (`MVEventData.covariates`, see [Data](./data.md)). Two
+models use them, both Cox-type: the covariates scale the baseline intensity by a constant factor,
+
+$$\mu_d(t \mid x) = \mu_d(t)\,\exp(x^\top \beta_d),$$
+
+so a closed-form cumulative intensity stays closed-form. `x` is the encoded covariate vector of
+the sequence: numeric covariates are standardised, categorical ones are coded against level 0.
+A sequence without covariates has `x = 0` (the reference subject), and `beta` starts at zero, so
+a freshly built model equals its base model. The kernel of the Hawkes variant is not affected.
+
+| `model_type` | Class | Λ | Intensity |
+|---|---|---|---|
+| `cov_poisson` | `CovariatePoissonProcess` | analytical | $\mu_d\,e^{x^\top\beta_d}$ |
+| `cov_const_exp_hawkes` | `CovConstBaselineExpKernelHawkesProcess` | analytical | $\mu_d\,e^{x^\top\beta_d}$ + exponential kernel |
+
+The covariates are configured in `arch.covariates`:
+
+```yaml
+model_type: cov_poisson
+arch:
+  covariates:
+    fields:
+      - {name: age, kind: numeric}
+      - {name: sex, kind: categorical, num_categories: 2}
+    standardize: true   # mean and std from the training data (DatasetStats)
+    missing: error      # or zero: NaN -> the mean (numeric) or the reference level (categorical)
+```
+
+In Python, build a `CovariateEncoder([CovariateField("age"), CovariateField("sex", "categorical",
+num_categories=2)])`, call `encoder.fit_standardization(train_sequences)` (or pass a `DatasetStats` of the training split; without it the covariates are used unstandardised), and pass it as `covariates=`. With standardisation the reference subject `x = 0` is a sequence at the training mean of every numeric covariate and at level 0 of every categorical one, so `mu` and `baseline_values` describe that subject. A covariate configured on the model but absent
+from a batch that does carry covariates raises a `KeyError`; a batch without covariates is treated
+as `x = 0`. A categorical covariate is stored as a `(1,)` tensor holding the integer level. The
+coefficients are `model.baseline.beta` `(out_dim, D)`; `model.baseline.coefficients(native=True)`
+divides them by the covariate standard deviations, and `model.baseline.covariates.column_names()`
+labels the rows. Sampling and forecasting condition on the covariates of the history they are given.
+
+Any baseline can be wrapped with `CovariateBaseline(base, encoder)` and used in a
+`HawkesProcess`. The neural models do not use covariates. Defined in
+[`torchpp/modules/covariates.py`](../torchpp/modules/covariates.py).
+
 ## Neural TPPs on the shared transformer encoder
 
 A neural TPP is `NeuralTPP(encoder, head)`. The encoder turns the history after each
@@ -167,6 +210,27 @@ therefore comparable within one regime but not across the two. See
 | `fullynn` | `FullyNNProcess` | closed form | FullyNN (Omi, Aoki & Shinomoto, 2019), marked variant: GRU encoder, per type a network $\Phi_d(h_i, \tau) = \sum_k \mathrm{softplus}(a_{dk}) \tanh(z_{dk}(h_i) + \mathrm{softplus}(b_{dk})\,\tau) + \mathrm{softplus}(c_d)\,\tau$ that is increasing in $\tau$. The cumulative intensity is $\Phi_d(h_i, \tau) - \Phi_d(h_i, 0)$ and the intensity its derivative; the linear term makes the next event certain. This implementation differs from the paper in four ways: the monotone network has one hidden layer, with the history only shifting its pre-activations; the network is per type, so marks are modelled (the paper models times only), $\Phi_d(h_i, 0)$ is subtracted so that $\Lambda_d(0) = 0$ holds by construction, and the linear term is added so that $\Lambda_d \to \infty$. `arch.head.n_hidden` sets $K$ |
 | `nhp` | `NHPProcess` | numerical | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | `attnhp` | `AttNHPProcess` | numerical | Attentive Neural Hawkes Process, continuous-time attention (Yang et al., 2022) |
+| `odetpp` | `ODETPPProcess` | numerical | Neural-ODE TPP (experimental), see below |
+
+`odetpp` carries a latent state $h$ that follows a learned autonomous ODE $\mathrm{d}h/\mathrm{d}s = f(h)$
+between events and is updated by a GRU cell with the event-type embedding at each event. The
+intensity after event $i$ is $\lambda_d(t) = \mathrm{softplus}_\beta(W\,h(t - t_i))_d$ (`arch.head.readout=mlp`
+replaces $W$ by a small MLP), so it is continuous inside an interval and jumps at events. The
+flow is fixed-step RK4 with $\lceil \tau / \texttt{max\_step} \rceil$ steps per interval, capped at
+`max_steps`, in the model's scaled time; intervals longer than `max_step * max_steps` use coarser
+steps. $f$ is $\tanh$ of an MLP whose last layer starts at zero, so at initialisation the state is
+constant between events. The same flow is used by the encoder and by the head, and the cumulative
+intensity is integrated numerically per interval (trapezoid). The idea of a state that flows
+between events and jumps at them follows the neural jump ODE/SDE of Jia & Benson (2019) and is related to the ODE-RNN of Rubanova et al. (2019) and to the
+neural spatio-temporal point processes of Chen et al. (2021); this implementation is
+independent of these, and has not been benchmarked.
+
+Cost: every quadrature point integrates the ODE from the interval's left event, so one interval
+costs about `n_points` x (RK4 steps) x 4 MLP passes, unlike the closed-form decay of NHP. Only
+rows that still have steps left are integrated, and the default is 20 points per interval. The
+encoder runs a Python loop over events with one host sync per interval. Intervals longer than
+`max_step * max_steps` scaled time units use steps larger than `max_step`, so there the intensity
+(and any forecast or quantile over such horizons) depends on `max_steps` and not only on the ODE.
 
 In terminating mode, a type can no longer fire in IntensityFree once it has occurred. Let
 $A = \sum_{d \text{ still active}} p(d \mid H)$ be the share of the type distribution on the
@@ -234,3 +298,6 @@ below.
 - Q. Zhang, A. Lipani, O. Kirnap, E. Yilmaz. Self-Attentive Hawkes Process. *ICML*, 2020.
 - O. Shchur, M. Biloš, S. Günnemann. Intensity-Free Learning of Temporal Point Processes. *ICLR*, 2020.
 - C. Yang, H. Mei, J. Eisner. Transformer Embeddings of Irregularly Spaced Events and Their Applications. *ICLR*, 2022.
+- J. Jia and A. R. Benson. Neural Jump Stochastic Differential Equations. *NeurIPS*, 2019.
+- Y. Rubanova, R. T. Q. Chen and D. Duvenaud. Latent Ordinary Differential Equations for Irregularly-Sampled Time Series. *NeurIPS*, 2019.
+- R. T. Q. Chen, B. Amos and M. Nickel. Neural Spatio-Temporal Point Processes. *ICLR*, 2021.

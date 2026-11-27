@@ -35,7 +35,11 @@ problem:
   event time with a warning. A `T_obs` after the last event means that the sequence was observed
   without events up to `T_obs`, and predictions take this into account
   ([Notation → Forecasting](./notation.md#forecasting-from-t_obs)).
-- Covariates are a `dict[str, 1-D Tensor]` of static per-sequence features.
+- Covariates are a `dict[str, 1-D Tensor]` of static per-sequence features. They are carried
+  through batching, truncation, rescaling, saving, sampling and forecasting, and are used by the
+  covariate-aware models `cov_poisson` and `cov_const_exp_hawkes` ([Models → Covariates](./models.md#covariates)).
+  Categorical covariates are stored as a `(1,)` tensor with the integer level, numeric ones as
+  floats; a batch needs the same keys on every sequence.
 
 Defined in [`torchpp/utils/event_data.py`](../torchpp/utils/event_data.py).
 
@@ -380,7 +384,7 @@ reproducible. Times are as simulated (no per-split shift). The window of an Omi 
 last event (`T_obs` = last event, so there is no tail term); `mv_hawkes` is observed on `[0, T]`.
 
 ```yaml
-# configs/data/synthetic_hawkes1.yaml  (also synthetic_self_correcting, synthetic_mv_hawkes)
+# a synthetic dataset config, as in configs/data/synthetic_hawkes1.yaml (has_origin shown at its default)
 dataset_type: synthetic
 dataset:
   process: hawkes1            # an Omi name (D = 1) or mv_hawkes (D = 3)
@@ -424,5 +428,7 @@ model owns the time normalization ([Notation → Time units](./notation.md#time-
 `create_model(...)` to seed data-driven defaults. These are
 `arch.baseline.T_factor × sequence_time_p95` for the spline anchors, a kernel decay calibrated
 from inter-event time percentiles, and an $\alpha$ initialized from pair-occurrence counts.
+For sequences with covariates it also holds the per-key mean and standard deviation
+(`covariate_mean`, `covariate_std`, NaN ignored), which standardise numeric covariates.
 `DatasetStats` is defined at the top of
 [`torchpp/utils/event_data.py`](../torchpp/utils/event_data.py).

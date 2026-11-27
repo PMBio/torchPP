@@ -98,6 +98,10 @@ class DatasetStats:
             sequences.  Recommended anchor for spline-kernel time extent.
 
         is_terminating: Whether the data is from a terminating process.
+
+        covariate_mean: ``{name: (dim,)}`` per-key mean of the static covariates over the
+            sequences that carry them (NaN entries ignored); ``None`` without covariates.
+        covariate_std: Matching population standard deviations, same keys and shapes.
     """
 
     D: int
@@ -117,6 +121,8 @@ class DatasetStats:
     # 95th percentile of positive inter-event gaps across all sequences
     inter_event_time_p95: float = 0.0
     is_terminating: bool = True
+    covariate_mean: Optional[Dict[str, Tensor]] = None
+    covariate_std: Optional[Dict[str, Tensor]] = None
 
     def rescale_time(self, factor: float) -> "DatasetStats":
         """Return a copy with time-dimensioned fields multiplied by ``factor``.
@@ -310,6 +316,8 @@ class DatasetStats:
 
         mean_rate = 1.0 / mean_first_occ_time
 
+        covariate_mean, covariate_std = _covariate_moments((sequences[i] for i in range(N)), dev)
+
         return cls(
             D=D,
             mean_first_occ_time=mean_first_occ_time,
@@ -326,7 +334,25 @@ class DatasetStats:
             sequence_time_p100=seq_p100,
             inter_event_time_p95=inter_event_time_p95,
             is_terminating=terminating,
+            covariate_mean=covariate_mean,
+            covariate_std=covariate_std,
         )
+
+
+def _covariate_moments(sequences, device):
+    """Per-key ``(dim,)`` mean and population std of the sequences' covariates (NaN ignored), or ``(None, None)``."""
+    carrying = [s.covariates for s in sequences if getattr(s, "covariates", None)]
+    if not carrying:
+        return None, None
+    mean, std = {}, {}
+    for key in carrying[0]:
+        rows = [c[key].detach().to(device=device, dtype=torch.float64) for c in carrying if key in c]
+        x = torch.stack(rows, dim=0)  # (n, dim)
+        count = (~torch.isnan(x)).sum(dim=0).clamp(min=1)
+        m = torch.nansum(x, dim=0) / count
+        var = torch.nansum((x - m) ** 2, dim=0) / count
+        mean[key], std[key] = m.float(), var.sqrt().float()
+    return mean, std
 
 
 def _as_times(x, name: str = "time_points") -> Tensor:
@@ -390,6 +416,25 @@ def extend_T_obs(T_obs: Optional[float], time_points: Tensor) -> Optional[float]
     if T_obs is None or len(time_points) == 0:
         return None if T_obs is None else float(T_obs)
     return max(float(T_obs), float(time_points[-1]))
+
+
+_FROM_SEQUENCE = object()
+
+
+def single_batch(ts: "MVEventData", T_obs=_FROM_SEQUENCE) -> "BatchedMVEventData":
+    """Batch-of-1 view of one sequence that carries its covariates.
+
+    ``T_obs`` defaults to the sequence's own; pass a float or ``None`` to override.
+    """
+    if T_obs is _FROM_SEQUENCE:
+        T_obs = getattr(ts, "T_obs", None)
+    cov = getattr(ts, "covariates", None)
+    return BatchedMVEventData(
+        [ts.time_points],
+        [ts.event_types],
+        covariates=None if cov is None else {k: [v] for k, v in cov.items()},
+        T_obs=[T_obs],
+    )
 
 
 def _clamped_T_obs(T_obs: Optional[float], last_time: Optional[float]) -> Optional[float]:
@@ -592,7 +637,7 @@ class MVEventData(EventSequence):
         time_points: Event times, shape ``(L,)``, non-decreasing, in native units.
         event_types: Event types, shape ``(L,)``, integers in ``0 … D−1``.
         covariates: Optional static covariates, ``{name: tensor}``. Carried with the sequence;
-            the built-in models do not use them.
+            the covariate-aware models (``cov_poisson``, ``cov_const_exp_hawkes``) use them.
         sort: Sort the events by time instead of raising on decreasing times.
         T_obs: End of the observation window; ``None`` means the last event time. A later value
             means no event was observed after the last one; an earlier value is raised to the last

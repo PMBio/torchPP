@@ -17,6 +17,7 @@ import torch.nn.functional as F
 from . import _inspection
 from .base_tpp import CIConfig, IntensityBasedTPP, SamplingConfig
 from ..utils.event_data import BatchedMVEventData, DatasetStats, TokenRoles
+from ..modules.covariates import CovariateBaseline, CovariateEncoder
 from ..modules.intensity import (
     BaselineIntensityModule,
     KernelIntensityModule,
@@ -1078,3 +1079,52 @@ class InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(InhibitiveHawkesProce
         """Softplus(baseline + neural-spline kernel) is smooth within an interval, jumps only at
         events → event-knotted per-interval numerical compensator (not the family global default)."""
         return CIConfig("numerical", "interval", "mc_trapezoidal", n_points=100)
+
+
+class CovConstBaselineExpKernelHawkesProcess(HawkesProcess):
+    """Hawkes process with a covariate-scaled constant baseline and an exponential kernel.
+
+    .. math::
+        \\lambda_d(t \\mid x) = \\mu_d\\,e^{x^\\top \\beta_d} + \\sum_{i:\\, t_i < t}
+        \\alpha_{d,m_i}\\,\\beta^{\\mathrm{k}}_{d,m_i}\\,e^{-\\beta^{\\mathrm{k}}_{d,m_i}(t - t_i)}
+
+    ``x`` is the encoded covariate vector of the sequence; without covariates it is 0 and the
+    process equals :class:`ConstBaselineExpKernelHawkesProcess`. The covariates act on the
+    baseline only, so the cumulative intensity stays closed-form.
+
+    Args:
+        D: Number of event types.
+        covariates: Encoder of the covariates (also holds the standardisation buffers).
+        baseline_params, kernel_params, seed, terminating, dataset_stats: As in
+            :class:`ConstBaselineExpKernelHawkesProcess`.
+    """
+
+    def __init__(
+        self,
+        D: int,
+        *,
+        covariates: CovariateEncoder,
+        baseline_params: Optional[ConstantBaselineParams] = None,
+        kernel_params: Optional[ExpKernelParams] = None,
+        seed: Optional[int] = None,
+        terminating: bool = False,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+        dataset_stats: Optional[DatasetStats] = None,
+    ):
+        kernel_seed = seed + 1 if seed is not None else None
+        base = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
+        kernel = ExpKernelModule(D, kernel_params, kernel_seed, dataset_stats=dataset_stats)
+        super().__init__(
+            CovariateBaseline(base, covariates),
+            kernel,
+            D,
+            seed=seed,
+            terminating=terminating,
+            time_scale=time_scale,
+            token_roles=token_roles,
+            ci_config=ci_config,
+            sampling_config=sampling_config,
+        )

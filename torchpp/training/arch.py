@@ -289,6 +289,55 @@ class AttNHPArchConfig(IntensityArchConfig):
     encoder: AttNHPEncoderConfig = field(default_factory=AttNHPEncoderConfig)
 
 
+@dataclass
+class ODEEncoderConfig:
+    """Neural-ODE encoder of ``odetpp``."""
+
+    hidden_dim: int = 32
+    """State width."""
+    func_hidden: int = 64
+    """Hidden width of the dynamics MLP."""
+    func_layers: int = 2
+    """Hidden layers of the dynamics MLP."""
+    max_step: float = 0.25
+    """Target RK4 step in scaled time."""
+    max_steps: int = 32
+    """Cap on RK4 steps per interval; longer gaps use coarser steps."""
+
+
+@dataclass
+class ODEHeadConfig:
+    """Readout of ``odetpp``."""
+
+    readout: str = "linear"
+    """``linear`` or ``mlp`` (one hidden layer)."""
+    readout_hidden: int = 64
+    """Hidden width of the ``mlp`` readout."""
+
+
+@dataclass
+class ODETPPArchConfig(IntensityArchConfig):
+    encoder: ODEEncoderConfig = field(default_factory=ODEEncoderConfig)
+    head: ODEHeadConfig = field(default_factory=ODEHeadConfig)
+
+
+@dataclass
+class CovariatesConfig:
+    """Static covariates of a covariate-aware model (see :class:`~torchpp.modules.covariates.CovariateEncoder`)."""
+
+    fields: list[dict] = field(default_factory=list)
+    """One mapping per covariate: ``{name, kind: numeric|categorical, dim, num_categories}``."""
+    standardize: bool = True
+    """Standardise numeric covariates with the training-data mean and std."""
+    missing: str = "error"
+    """``error`` raises on NaN covariates; ``zero`` treats them as the mean / reference level."""
+
+
+@dataclass
+class CovariateArchConfig(IntensityArchConfig):
+    covariates: CovariatesConfig = field(default_factory=CovariatesConfig)
+
+
 # ---------------------------------------------------------------------------
 # Building and validating
 # ---------------------------------------------------------------------------

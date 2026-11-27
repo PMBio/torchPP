@@ -90,7 +90,7 @@ def test_attention_encoders_ignore_later_events(model_type):
         )
 
 
-@pytest.mark.parametrize("model_type", ["const_exp_hawkes", "thp", "nhp"])
+@pytest.mark.parametrize("model_type", ["const_exp_hawkes", "thp", "nhp", "odetpp"])
 def test_padded_batch_ignores_later_events(model_type):
     """Two sequences of different length in one padded batch: the first sequence's intensities at
     queries up to its last shared event do not depend on the second sequence or on later events."""

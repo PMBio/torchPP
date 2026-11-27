@@ -455,3 +455,52 @@ class CTLSTMHead(IntensityHead):
 
     def default_ci_config(self):
         return _interval_trapezoid()
+
+
+class ODEHead(IntensityHead):
+    """Neural-ODE head: flow the post-event state to the query time, then read out the rates.
+
+    The parameters are the right-limit state ``h`` after each event (width ``hidden_dim``);
+    ``lambda(tau) = softplus_beta(readout(evolve(h, tau)))``. The flow is the encoder's
+    :meth:`~torchpp.modules.nn.encoder.ODEEncoder.evolve`, so the head must be bound to its
+    encoder with :meth:`bind` before use. The reference is not a submodule: the encoder's weights
+    appear once in a state dict.
+
+    Args:
+        hidden_dim: State width.
+        num_event_types: Number of event types.
+        readout: ``"linear"`` or ``"mlp"`` (one hidden layer with GELU).
+        readout_hidden: Hidden width of the ``"mlp"`` readout.
+    """
+
+    def __init__(self, hidden_dim: int, num_event_types: int, readout: str = "linear", readout_hidden: int = 64):
+        super().__init__(hidden_dim, num_event_types)
+        if readout == "linear":
+            self.readout = nn.Linear(hidden_dim, num_event_types)
+        elif readout == "mlp":
+            self.readout = nn.Sequential(
+                nn.Linear(hidden_dim, readout_hidden), nn.GELU(), nn.Linear(readout_hidden, num_event_types)
+            )
+        else:
+            raise ValueError(f"readout must be 'linear' or 'mlp', got '{readout}'.")
+        self.softplus = ScaledSoftplus(num_event_types)
+
+    def bind(self, encoder) -> "ODEHead":
+        """Attach the encoder whose ``evolve`` defines the flow; returns ``self``."""
+        self.__dict__["_encoder"] = encoder
+        return self
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        return h
+
+    def intensity(self, params: torch.Tensor, tau: torch.Tensor) -> torch.Tensor:
+        encoder = self.__dict__.get("_encoder")
+        if encoder is None:
+            raise RuntimeError("ODEHead is not bound to an encoder; call bind(encoder) first.")
+        h = encoder.evolve(params, tau)
+        w = next(self.readout.parameters())
+        return self.softplus(self.readout(h.to(w.dtype))).clamp(max=_CTLSTM_INTENSITY_MAX)
+
+    def default_ci_config(self):
+        # Every quadrature point integrates the ODE, so the default is coarser than for other heads.
+        return _interval_trapezoid(n_points=20)

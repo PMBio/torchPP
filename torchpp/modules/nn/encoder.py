@@ -29,6 +29,7 @@ import torch.nn as nn
 
 from torchpp.utils.event_data import BatchedMVEventData
 from torchpp.utils.init_record import records_init
+from torchpp.utils.math import rk4_evolve
 
 # Finite bound for CT-LSTM right-limit states: far above healthy values (O(tens)) yet small
 # enough that ``c - c_bar`` in the decay ``c_bar + (c - c_bar)·exp(-δ·Δt)`` stays finite
@@ -250,4 +251,107 @@ class ContTimeLSTMEncoder(SequenceEncoder):
         if self.has_origin:
             z = torch.zeros(B, 1, 4 * H, device=dev, dtype=dtype)
             out = torch.cat([z, out], dim=1)  # (B, L+1, 4H)
+        return out
+
+
+class ODEDynamics(nn.Module):
+    """Autonomous vector field ``f(h) = tanh(MLP(h))`` on the hidden state.
+
+    The last linear layer is zero-initialised, so ``f`` vanishes at initialisation and the
+    state is constant between events. The tanh output bounds ``|dh/ds|`` by 1 per component.
+
+    Args:
+        hidden_dim: State width ``H``.
+        func_hidden: Width of the hidden layers of the MLP.
+        func_layers: Number of hidden layers (at least 1).
+    """
+
+    def __init__(self, hidden_dim: int, func_hidden: int = 64, func_layers: int = 2) -> None:
+        super().__init__()
+        if func_layers < 1:
+            raise ValueError(f"func_layers must be at least 1, got {func_layers}.")
+        layers: list[nn.Module] = []
+        width = hidden_dim
+        for _ in range(func_layers):
+            layers += [nn.Linear(width, func_hidden), nn.Tanh()]
+            width = func_hidden
+        last = nn.Linear(width, hidden_dim)
+        nn.init.zeros_(last.weight)
+        nn.init.zeros_(last.bias)
+        layers.append(last)
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        """``(..., H) -> (..., H)``."""
+        return torch.tanh(self.net(h))
+
+
+class ODEEncoder(SequenceEncoder):
+    """Neural-ODE history encoder: a latent state that flows between events and jumps at events.
+
+    Between events the state follows ``dh/ds = f(h)`` (RK4, see :func:`~torchpp.utils.math.rk4_evolve`);
+    at an event a GRU cell updates it with the event-type embedding. Position ``l`` of the output
+    is the **right-limit** state after event ``l`` (width ``hidden_dim``), the state that governs
+    the interval after that event. The dynamics ignore absolute time. Step sizes are in the
+    model's scaled time; intervals longer than ``max_step * max_steps`` use coarser steps.
+
+    Args:
+        num_event_types: Number of event types.
+        hidden_dim: State width.
+        func_hidden: Hidden width of the dynamics MLP.
+        func_layers: Hidden layers of the dynamics MLP.
+        max_step: Target RK4 step in scaled time.
+        max_steps: Cap on RK4 steps per interval.
+        has_origin: Emit the zero initial state as position 0.
+    """
+
+    causal = True
+
+    def __init__(
+        self,
+        num_event_types: int,
+        hidden_dim: int = 32,
+        func_hidden: int = 64,
+        func_layers: int = 2,
+        max_step: float = 0.25,
+        max_steps: int = 32,
+        has_origin: bool = False,
+    ) -> None:
+        super().__init__(n_embd=hidden_dim, num_event_types=num_event_types)
+        if max_step <= 0 or max_steps < 1:
+            raise ValueError(f"Need max_step > 0 and max_steps >= 1, got {max_step}, {max_steps}.")
+        self.hidden_dim = hidden_dim
+        self.max_step = float(max_step)
+        self.max_steps = int(max_steps)
+        self.has_origin = bool(has_origin)
+        self.prepends_origin = self.has_origin
+        self.type_emb = nn.Embedding(num_event_types + 1, hidden_dim)
+        self.dynamics = ODEDynamics(hidden_dim, func_hidden, func_layers)
+        self.jump = nn.GRUCell(hidden_dim, hidden_dim)
+
+    def evolve(self, h: torch.Tensor, tau: torch.Tensor) -> torch.Tensor:
+        """Flow the state ``h`` of shape ``(..., H)`` forward by ``tau`` of shape ``(...)`` (scaled time).
+
+        The single flow used by the encoder between events and by the intensity head within an interval.
+        """
+        return rk4_evolve(self.dynamics, h, tau, max_step=self.max_step, max_steps=self.max_steps)
+
+    def forward(self, ts: BatchedMVEventData) -> torch.Tensor:
+        B, L = ts.time_points.shape
+        H = self.hidden_dim
+        w = self.type_emb.weight
+        if L == 0:
+            n0 = 1 if self.has_origin else 0
+            return torch.zeros(B, n0, H, device=w.device, dtype=w.dtype)
+        dt = _inter_event_deltas(ts).to(w.dtype)  # (B, L)
+        emb = self.type_emb(ts.event_types_idx_safe)  # (B, L, H)
+        h = torch.zeros(B, H, device=w.device, dtype=w.dtype)
+        states = []
+        for i in range(L):
+            h_minus = self.evolve(h, dt[:, i])
+            h = self.jump(emb[:, i, :], h_minus)
+            states.append(h)
+        out = torch.nan_to_num(torch.stack(states, dim=1), nan=0.0, posinf=_CT_LSTM_STATE_BOUND, neginf=-_CT_LSTM_STATE_BOUND)
+        if self.has_origin:
+            out = torch.cat([torch.zeros(B, 1, H, device=w.device, dtype=w.dtype), out], dim=1)
         return out

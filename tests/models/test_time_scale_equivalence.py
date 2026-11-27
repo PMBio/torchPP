@@ -48,6 +48,9 @@ _MODELS = [
     "neural_spline",
     "neural_piecewise_constant",
     "inhibitive_spline_mlpspline_hawkes",
+    "odetpp",
+    "cov_poisson",
+    "cov_const_exp_hawkes",  # covariates are not time-scaled: the baseline factor is constant in time
 ]
 
 # Distinct event types per sequence (no repeat → valid terminating history) AND at
@@ -67,7 +70,11 @@ _BASE_TYPES = [
 def _batch(scale: float) -> BatchedMVEventData:
     times = [torch.tensor([x * scale for x in seq], dtype=torch.float64) for seq in _BASE_TIMES]
     types = [torch.tensor(seq, dtype=torch.long) for seq in _BASE_TYPES]
-    return BatchedMVEventData(times, types).to("cpu")
+    covariates = {  # read only by the covariate-aware models; never rescaled with time
+        "x": [torch.tensor([0.8], dtype=torch.float64), torch.tensor([-1.1], dtype=torch.float64)],
+        "g": [torch.tensor([2.0], dtype=torch.float64), torch.tensor([1.0], dtype=torch.float64)],
+    }
+    return BatchedMVEventData(times, types, covariates=covariates).to("cpu")
 
 
 def _set_scale(model, s: float) -> None:
@@ -80,6 +87,9 @@ def _set_scale(model, s: float) -> None:
 def test_forward_identity_roundtrip(model_type, terminating):
     """A fixed model at (s=1, τ) and (s=k, k·τ) must agree per the unit table."""
     model = create_model(model_type, terminating=terminating).to("cpu")
+    if model_type.startswith("cov_"):  # nonzero coefficients, so the covariates act
+        with torch.no_grad():
+            model.baseline.beta.copy_(torch.linspace(-0.6, 0.6, model.baseline.beta.numel()).view_as(model.baseline.beta))
     model.eval()
 
     tsA, tsB = _batch(1.0), _batch(K)

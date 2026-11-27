@@ -205,7 +205,12 @@ def forecast_samples(
         if t_cut is None:
             continue
         n_hist = int((times <= t_cut).sum())
-        history = MVEventData(seq.time_points[:n_hist].to(device), seq.event_types[:n_hist].to(device), T_obs=t_cut)
+        history = MVEventData(
+            seq.time_points[:n_hist].to(device),
+            seq.event_types[:n_hist].to(device),
+            covariates=None if seq.covariates is None else {k: v.to(device) for k, v in seq.covariates.items()},
+            T_obs=t_cut,
+        )
         t_end_window = t_cut + horizon
         in_window = (times > t_cut) & (times <= t_end_window)
         s_times, s_types, capped = [], [], []

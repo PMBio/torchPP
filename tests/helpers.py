@@ -13,13 +13,16 @@ import torch
 
 from torchpp.training.config import VALID_MODEL_TYPES
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData
+from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.baseline import (
+    CovariatePoissonProcess,
     PoissonProcess,
     LogLinearPoissonProcess,
     SplinePoissonProcess,
     PiecewisePoissonProcess,
 )
 from torchpp.tpp.hawkes import (
+    CovConstBaselineExpKernelHawkesProcess,
     ConstBaselineExpKernelHawkesProcess,
     LogLinearBaselineExpKernelHawkesProcess,
     SplineBaselineExpKernelHawkesProcess,
@@ -42,13 +45,14 @@ from torchpp.tpp.neural import (
     SAHPProcess,
     IntensityFreeProcess,
     NHPProcess,
+    ODETPPProcess,
     FullyNNProcess,
     RMTPPProcess,
     AttNHPProcess,
     NeuralMLPProcess,
 )
 from torchpp.modules.nn.transformer import TransformerConfig
-from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder
+from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder, ODEEncoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 
 
@@ -218,6 +222,11 @@ def _tiny_transformer(d):
 
 
 # Small test configurations per model_type: (d, seed, terminating) -> model.
+def _cov_encoder() -> CovariateEncoder:
+    """Encoder of the covariate-aware test models (one numeric and one 3-level categorical covariate)."""
+    return CovariateEncoder([CovariateField("x", "numeric"), CovariateField("g", "categorical", num_categories=3)])
+
+
 _BUILDERS = {
     "poisson": lambda d, s, t: PoissonProcess(D=d, seed=s, terminating=t),
     "loglinear_poisson": lambda d, s, t: LogLinearPoissonProcess(D=d, seed=s, terminating=t),
@@ -311,6 +320,13 @@ _BUILDERS = {
     ),
     "attnhp": lambda d, s, t: AttNHPProcess(
         AttNHPEncoder(num_event_types=d, d_model=16, d_time=8, n_layers=1, n_head=2), terminating=t, seed=s
+    ),
+    "odetpp": lambda d, s, t: ODETPPProcess(
+        ODEEncoder(num_event_types=d, hidden_dim=8, func_hidden=16, max_steps=8), terminating=t, seed=s
+    ),
+    "cov_poisson": lambda d, s, t: CovariatePoissonProcess(D=d, covariates=_cov_encoder(), seed=s, terminating=t),
+    "cov_const_exp_hawkes": lambda d, s, t: CovConstBaselineExpKernelHawkesProcess(
+        D=d, covariates=_cov_encoder(), seed=s, terminating=t
     ),
 }
 assert set(_BUILDERS) == set(VALID_MODEL_TYPES), sorted(set(VALID_MODEL_TYPES) ^ set(_BUILDERS))

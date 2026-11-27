@@ -62,9 +62,10 @@
   censoring) and `card_markdown(cards)` renders them as a table;
   `scripts/data_prep/dataset_cards.py` prints the cards of the benchmark splits. See `docs/data.md`.
 - Linear-time exponential kernel for long sequences: `ExpKernelModule` evaluates event and query
-  intensities with a chunked scan in O(N·D) instead of the pairwise O(N²·D²) form. Results agree
-  with the pairwise path to float rounding. Sequences below 2048 events (the longest benchmark
-  sequence has 244) use the pairwise path unchanged.
+  intensities with a chunked scan in O(N·D²) instead of the pairwise O(N²) form. Results agree
+  with the pairwise path to float rounding. The scan is used for sequences of at least 2048 events
+  with D² below the sequence length; shorter sequences (the longest benchmark sequence has 244)
+  use the pairwise path unchanged.
 - `training.optimizer: lbfgs` (preset `training/lbfgs`): full-batch L-BFGS with a strong-Wolfe
   line search for models with a closed-form cumulative intensity; `training.lbfgs_max_iter` and
   `training.lbfgs_history_size` set the inner iterations and the memory.
@@ -73,6 +74,18 @@
 - Long-horizon forecasting: `forecast_samples` draws continuations of each sequence from a cut
   time and `forecast_metrics` scores them against the observed window (fair CRPS of the counts
   and of the first-occurrence times, AUROC of the occurrence of each type). See `docs/metrics.md`.
+- Covariate-aware models `cov_poisson` (`CovariatePoissonProcess`) and `cov_const_exp_hawkes`
+  (`CovConstBaselineExpKernelHawkesProcess`): a Cox-type baseline `mu_d(t | x) = mu_d(t) exp(x .
+  beta_d)` for static covariates, configured through `arch.covariates`.
+  `torchpp.modules.covariates` holds `CovariateField`, `CovariateEncoder` (standardisation,
+  reference or one-hot coding of categorical covariates, `missing="error" | "zero"`) and
+  `CovariateBaseline`, which wraps any baseline module. `DatasetStats` gains `covariate_mean` and
+  `covariate_std`; dataset-stats caches are recomputed once.
+- ODE-TPP (`odetpp`, experimental): a latent state flows under a learned autonomous ODE between
+  events (fixed-step RK4, `arch.encoder.max_step` and `max_steps`) and is updated by a GRU cell at
+  events; the intensity is a softplus readout of the state. `ODEEncoder`, `ODEHead`,
+  `ODETPPProcess` and `torchpp.utils.math.rk4_evolve`.
+- `torchpp.utils.event_data.single_batch(ts)`: the batch of one sequence, with its covariates.
 
 **Changed** (may need changes in your code)
 
@@ -128,6 +141,8 @@
 
 **Fixed**
 
+- `sample()` and `forecast_samples()` keep the covariates of the conditioning sequence; outputs
+  for sequences without covariates are unchanged.
 - `evaluate_tpp` accepts `torch.compile`d models; `train.py` with `compile.enable=true` evaluates
   density models.
 - The benchmark download script lists only the datasets it downloads.

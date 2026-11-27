@@ -32,6 +32,7 @@ import torch.nn as nn
 from ..utils.event_data import (
     TokenRoles,
     extend_T_obs,
+    single_batch,
     MVEventData,
     BatchedMVEventData,
     termination_times as _termination_times,
@@ -2439,7 +2440,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
 
         device = ts.time_points.device
         T_obs = getattr(ts, "T_obs", None)
-        batched = BatchedMVEventData([ts.time_points], [ts.event_types], T_obs=[T_obs])
+        batched = single_batch(ts, T_obs)
 
         time_samples = []
         dist_samples = []
@@ -2487,8 +2488,13 @@ class IntensityBasedTPP(AutoregressiveTPP):
 
             new_time_points = torch.cat([ts.time_points, t_star], dim=0)
             new_event_types = torch.cat([ts.event_types, type_idx], dim=0)
-            ts = MVEventData(new_time_points, new_event_types, T_obs=extend_T_obs(T_obs, new_time_points))
-            batched = BatchedMVEventData([ts.time_points], [ts.event_types], T_obs=[getattr(ts, "T_obs", None)])
+            ts = MVEventData(
+                new_time_points,
+                new_event_types,
+                covariates=ts.covariates,
+                T_obs=extend_T_obs(T_obs, new_time_points),
+            )
+            batched = single_batch(ts)
 
         return ts, time_samples, dist_samples
 
@@ -2521,7 +2527,7 @@ class IntensityBasedTPP(AutoregressiveTPP):
             rng = torch.Generator(device=device).manual_seed(rng)
 
         T_obs = getattr(ts, "T_obs", None)
-        batched = BatchedMVEventData([ts.time_points], [ts.event_types], T_obs=[T_obs])
+        batched = single_batch(ts, T_obs)
         time_samples: List[torch.Tensor] = []
         dist_samples: List[torch.Tensor] = []
 
@@ -2546,9 +2552,10 @@ class IntensityBasedTPP(AutoregressiveTPP):
             ts = MVEventData(
                 new_time_points,
                 torch.cat([ts.event_types, type_idx], dim=0),
+                covariates=ts.covariates,
                 T_obs=extend_T_obs(T_obs, new_time_points),
             )
-            batched = BatchedMVEventData([ts.time_points], [ts.event_types], T_obs=[getattr(ts, "T_obs", None)])
+            batched = single_batch(ts)
 
         return ts, time_samples, dist_samples
 
@@ -3082,10 +3089,10 @@ class DensityBasedTPP(AutoregressiveTPP):
         for _ in range(num_steps):
             drop_since(mark)
             if self.terminating:
-                batched = BatchedMVEventData([ts.time_points], [ts.event_types])
+                batched = single_batch(ts, None)
                 if self._get_termination_mask(batched)[0].sum().item() == 0:
                     break  # all types have occurred
-            batched = BatchedMVEventData([ts.time_points], [ts.event_types], T_obs=[getattr(ts, "T_obs", None)])
+            batched = single_batch(ts)
             if bool((self._forecast_origin(batched) > self._last_event_time(batched)).any()):
                 drawn = self._draw_after_origin(batched, rng)  # observed beyond the last event
             else:
@@ -3101,6 +3108,7 @@ class DensityBasedTPP(AutoregressiveTPP):
             ts = MVEventData(
                 new_time_points,
                 torch.cat([ts.event_types, type_idx.reshape(1)], dim=0),
+                covariates=ts.covariates,
                 T_obs=extend_T_obs(T_obs, new_time_points),
             )
         return ts, time_samples, dist_samples

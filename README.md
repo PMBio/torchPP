@@ -27,7 +27,7 @@ they can be compared directly.
 - **Terminating and censored sequences.** Each event type can be restricted to occur at most once
   (survival analysis, competing risks), and observation windows can end after the last event.
 - **Classical and neural models side by side**, including adapted THP, SAHP, NHP, AttNHP,
-  IntensityFree and RMTPP, and tools to read a fitted Hawkes process (baselines, kernels,
+  IntensityFree, RMTPP and an experimental neural-ODE TPP, and tools to read a fitted Hawkes process (baselines, kernels,
   branching matrix).
 - **Composable.** `HawkesProcess(baseline, kernel, D, link=...)` and `NeuralTPP(encoder, head)` combine
   any baseline with any kernel and any encoder with any intensity head; a new head is a small
@@ -90,8 +90,10 @@ other entry points are:
   [comparing models](examples/06_compare_models.ipynb), intensities and sampling, and adding a
   model. There is also a [survival-analysis series](examples/survival/README.md).
 
-In TorchPP, event types are categorical. Sequences can carry static covariates, but the built-in
-models do not use them. The survival notebooks show how to write models that do. Continuous or
+In TorchPP, event types are categorical. Sequences can carry static covariates. `cov_poisson` and
+`cov_const_exp_hawkes` use them (Cox-type scaling of the baseline, see
+[docs/models.md](docs/models.md#covariates)); the other models carry them without using them, and the
+survival notebooks show how to write further models that do. Continuous or
 spatial marks are not (yet) supported. We are internally working on including diffusion and flow
 models in the future.
 
@@ -230,9 +232,10 @@ The table below lists a selection of the models.
 | | `fullynn` | `FullyNNProcess` | FullyNN, monotone neural cumulative intensity (Omi et al., 2019) |
 | | `nhp` | `NHPProcess` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | | `attnhp` | `AttNHPProcess` | Attentive Neural Hawkes Process (Yang et al., 2022) |
+| | `odetpp` | `ODETPPProcess` | Neural-ODE TPP: latent state flowing between events, GRU jump at events (experimental) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
 
-All 28 types are defined in the model registry (`torchpp/training/registry.py`,
+All 31 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 

@@ -34,7 +34,7 @@ def _lbfgs_config(**kw):
 # AdamW stays as it was
 # ---------------------------------------------------------------------------
 
-# State after a fixed-seed AdamW fit, recorded before the optimizer option existed.
+# State after a fixed-seed AdamW fit; the AdamW path must reproduce it exactly.
 _ADAM_REFERENCE = {
     "baseline.mu": [4.252925395965576, 6.954172611236572],
     "kernel.log_alpha": [-4.679171562194824, -1.4884551763534546, -2.268098831176758, -1.5504671335220337],

@@ -9,19 +9,23 @@ derived from :data:`MODEL_REGISTRY`.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from torchpp.modules.nn.attnhp import AttNHPEncoder
-from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder
+from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
 from torchpp.modules.nn.transformer import TransformerConfig, TransformerEncoder
+from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.baseline import (
+    CovariatePoissonProcess,
     LogLinearPoissonProcess,
     PiecewisePoissonProcess,
     PoissonProcess,
     SplinePoissonProcess,
 )
 from torchpp.tpp.hawkes import (
+    CovConstBaselineExpKernelHawkesProcess,
     ConstBaselineExpKernelHawkesProcess,
     ConstBaselinePiecewiseKernelHawkesProcess,
     ConstBaselineSplineKernelHawkesProcess,
@@ -44,6 +48,7 @@ from torchpp.tpp.neural import (
     NeuralPoissonProcess,
     NeuralSplineProcess,
     NHPProcess,
+    ODETPPProcess,
     FullyNNProcess,
     RMTPPProcess,
     SAHPProcess,
@@ -141,6 +146,20 @@ def _nhp(arch, c):
     return NHPProcess(encoder, **c.kw)
 
 
+def _odetpp(arch, c):
+    enc = arch.encoder
+    encoder = ODEEncoder(
+        num_event_types=c.D,
+        hidden_dim=enc.hidden_dim,
+        func_hidden=enc.func_hidden,
+        func_layers=enc.func_layers,
+        max_step=enc.max_step,
+        max_steps=enc.max_steps,
+        has_origin=c.has_origin,
+    )
+    return ODETPPProcess(encoder, readout=arch.head.readout, readout_hidden=arch.head.readout_hidden, **c.kw)
+
+
 def _fullynn(arch, c):
     enc = arch.encoder
     encoder = GRUEncoder(
@@ -198,6 +217,22 @@ def _kernel_model(cls):
 
 def _bins(arch, c) -> dict:
     return dict(num_bins=arch.head.num_bins, knot_gaps=c.knot_gaps(arch.head, arch.head.num_bins), dataset_stats=c.stats)
+
+
+def _covariate_encoder(arch, c) -> CovariateEncoder:
+    cfg = arch.covariates
+    encoder = CovariateEncoder([CovariateField(**f) for f in cfg.fields], standardize=cfg.standardize, missing=cfg.missing)
+    if c.stats is not None and c.stats.covariate_mean is not None:
+        encoder.fit_standardization(c.stats)
+    elif cfg.fields:
+        warnings.warn(
+            "Covariate model built without covariate statistics (stats disabled or the training "
+            "sequences carry no covariates): numeric covariates are not standardised"
+            + ("" if c.stats is None else ", and the training data has no covariates to use")
+            + ".",
+            stacklevel=2,
+        )
+    return encoder
 
 
 def _spec(cls, description, config_cls, build, run_name, experimental=False) -> ModelSpec:
@@ -394,6 +429,28 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "attnhp": _spec(
         AttNHPProcess, "Attentive Neural Hawkes Process (Yang et al., 2022)", A.AttNHPArchConfig,
         _attnhp, lambda arch: "attnhp",
+    ),
+    "odetpp": _spec(
+        ODETPPProcess, "Neural-ODE TPP, latent state flowing between events with GRU jumps (experimental)",
+        A.ODETPPArchConfig, _odetpp, lambda arch: f"odetpp_{arch.encoder.hidden_dim}d", experimental=True,
+    ),
+    # --- covariate-aware models (static covariates scale the baseline) ---
+    "cov_poisson": _spec(
+        CovariatePoissonProcess, "Cox-type Poisson process, constant rate scaled by exp(x . beta)",
+        A.CovariateArchConfig,
+        lambda arch, c: CovariatePoissonProcess(
+            D=c.D, covariates=_covariate_encoder(arch, c), dataset_stats=c.stats, **c.kw
+        ),
+        lambda arch: "cov_poisson",
+    ),
+    "cov_const_exp_hawkes": _spec(
+        CovConstBaselineExpKernelHawkesProcess,
+        "Hawkes process, covariate-scaled constant baseline + exponential kernel",
+        A.CovariateArchConfig,
+        lambda arch, c: CovConstBaselineExpKernelHawkesProcess(
+            D=c.D, covariates=_covariate_encoder(arch, c), dataset_stats=c.stats, **c.kw
+        ),
+        lambda arch: "cov_const_exp_hawkes",
     ),
 }
 

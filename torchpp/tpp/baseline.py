@@ -13,10 +13,11 @@ from typing import Optional, Sequence, Tuple
 import torch
 
 from ..utils.cache_scope import drop_since, step_mark
-from ..utils.event_data import MVEventData, BatchedMVEventData, DatasetStats, TokenRoles, extend_T_obs
+from ..utils.event_data import MVEventData, BatchedMVEventData, DatasetStats, TokenRoles, extend_T_obs, single_batch
 from ..utils.math import LinearSpline, PiecewiseConstant
 from . import _inspection
 from .base_tpp import CIConfig, IntensityBasedTPP, SamplingConfig
+from ..modules.covariates import CovariateBaseline, CovariateEncoder
 from ..modules.intensity import (
     BaselineIntensityModule,
     ConstantBaselineModule,
@@ -304,7 +305,7 @@ class PoissonProcess(BaselineTPP):
         for step in range(0, num_steps):
             drop_since(mark)
             if self.terminating:
-                batched = BatchedMVEventData([ts.time_points], [ts.event_types])
+                batched = single_batch(ts, None)
                 mask = self._get_termination_mask(batched)[0]  # (D,)
                 remaining_types = mask.sum().item()
                 if remaining_types == 0:
@@ -345,7 +346,12 @@ class PoissonProcess(BaselineTPP):
             new_time_points = torch.cat([ts.time_points, T_tensor], dim=0)
             new_event_types = torch.cat([ts.event_types, type_idx], dim=0)
 
-            ts = MVEventData(new_time_points, new_event_types, T_obs=extend_T_obs(T_obs, new_time_points))
+            ts = MVEventData(
+                new_time_points,
+                new_event_types,
+                covariates=ts.covariates,
+                T_obs=extend_T_obs(T_obs, new_time_points),
+            )
 
         return ts, time_samples, dist_samples
 
@@ -667,3 +673,59 @@ class PiecewisePoissonProcess(BaselineTPP):
             u.unsqueeze(1),  # (B, 1)
         )  # (B, 1)
         return t_next.squeeze(1)  # (B,)
+
+
+class CovariatePoissonProcess(BaselineTPP):
+    """Cox-type Poisson process: a constant rate per type scaled by the sequence's covariates.
+
+    .. math:: \\lambda_d(t \\mid x) = \\mu_d\\,\\exp(x^\\top \\beta_d), \\qquad
+        \\Lambda_d(a, b \\mid x) = \\mu_d\\,e^{x^\\top \\beta_d}\\,(b - a)
+
+    ``x`` is the encoded covariate vector of the sequence; a sequence without covariates is the
+    reference subject ``x = 0`` and follows the homogeneous Poisson process with rates
+    :math:`\\mu`. The cumulative intensity is closed-form; sampling uses the general
+    inversion and thinning samplers on the conditioning sequence's covariates.
+
+    Args:
+        D: Number of event types.
+        covariates: Encoder of the covariates (also holds the standardisation buffers).
+        params: Initial baseline rates; random (or data-driven) if ``None``.
+        seed: Seed for the parameter initialisation.
+        terminating: Each event type occurs at most once per sequence.
+        dataset_stats: Statistics of the training data; initialises :math:`\\mu` from the observed rates.
+    """
+
+    def __init__(
+        self,
+        D: Optional[int] = None,
+        *,
+        covariates: CovariateEncoder,
+        params: Optional[PoissonProcessParams] = None,
+        seed: Optional[int] = None,
+        terminating: bool = False,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+        dataset_stats: Optional[DatasetStats] = None,
+    ):
+        if params is None and D is None:
+            raise ValueError("Either params or D (number of dimensions) must be provided.")
+        if D is None:
+            D = params.mu.shape[0]  # type: ignore[union-attr]
+        super().__init__(
+            D,
+            seed=seed,
+            terminating=terminating,
+            time_scale=time_scale,
+            token_roles=token_roles,
+            ci_config=ci_config,
+            sampling_config=sampling_config,
+        )
+        base = ConstantBaselineModule(
+            D=D,
+            params=ConstantBaselineParams(mu=params.mu) if params is not None else None,
+            seed=seed,
+            dataset_stats=dataset_stats,
+        )
+        self.baseline = CovariateBaseline(base, covariates)

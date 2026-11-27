@@ -1,12 +1,13 @@
 """Sequence encoders and intensity heads for encoder-parametrized TPPs."""
 
 from torchpp.modules.nn.attnhp import AttNHPEncoder
-from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, SequenceEncoder
+from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder, SequenceEncoder
 from torchpp.modules.nn.heads import (
     CTLSTMHead,
     IntensityHead,
     LogLinearHead,
     MLPHead,
+    ODEHead,
     PiecewiseConstantHead,
     PoissonHead,
     FullyNNHead,
@@ -40,4 +41,6 @@ __all__ = [
     "SAHPHead",
     "CTLSTMHead",
     "ScaledSoftplus",
+    "ODEEncoder",
+    "ODEHead",
 ]

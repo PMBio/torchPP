@@ -206,7 +206,7 @@ def _dataset_stats_cache_path(
 ) -> Path:
     """Return the cache path for the current dataset-stats configuration."""
     fingerprint = {
-        "version": 3,  # bump whenever the cached statistics change meaning
+        "version": 4,  # bump whenever the cached statistics change meaning
         "dataset_type": dataset_type,
         "dataset_class": dataset.__class__.__name__,
         "dataset_cfg": _json_safe(dict(dataset_cfg)),
