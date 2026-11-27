@@ -57,6 +57,7 @@ from torchpp.tpp.neural import (
     NHPProcess,
     ODETPPProcess,
     S2P2Process,
+    ANHNProcess,
     FullyNNProcess,
     RMTPPProcess,
     SAHPProcess,
@@ -112,6 +113,7 @@ __all__ = [
     "AttNHPProcess",
     "ODETPPProcess",
     "S2P2Process",
+    "ANHNProcess",
     # Generative (non-autoregressive, unmarked; no likelihood)
     "AddThin",
     "EventFlow",

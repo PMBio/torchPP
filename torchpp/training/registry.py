@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
 from torchpp.modules.nn.s2p2 import S2P2Encoder
+from torchpp.modules.nn.anhn import ANHNEncoder
 from torchpp.modules.nn.transformer import TransformerConfig, TransformerEncoder
 from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.add_thin import AddThin
@@ -57,6 +58,7 @@ from torchpp.tpp.neural import (
     NHPProcess,
     ODETPPProcess,
     S2P2Process,
+    ANHNProcess,
     FullyNNProcess,
     RMTPPProcess,
     SAHPProcess,
@@ -183,6 +185,11 @@ def _s2p2(arch, c):
         has_origin=c.has_origin,
     )
     return S2P2Process(encoder, bias=arch.head.bias, **c.kw)
+
+
+def _anhn(arch, c):
+    encoder = ANHNEncoder(num_event_types=c.D, hidden_dim=arch.encoder.hidden_dim)
+    return ANHNProcess(encoder, n_heads=arch.head.n_heads, dropout=arch.head.dropout, **c.kw)
 
 
 def _fullynn(arch, c):
@@ -572,6 +579,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         S2P2Process, "State-space point process, deep latent linear Hawkes layers (Chang et al., 2025) (experimental)",
         A.S2P2ArchConfig, _s2p2, lambda arch: f"s2p2_{arch.encoder.n_layers}l_{arch.encoder.state_dim}p",
         experimental=True,
+    ),
+    "anhn": _spec(
+        ANHNProcess, "Attentive Neural Hawkes Network, attention-weighted Hawkes sums (Xue et al., 2021) (experimental)",
+        A.ANHNArchConfig, _anhn, lambda arch: f"anhn_{arch.encoder.hidden_dim}d", experimental=True,
     ),
     # --- covariate-aware models (static covariates scale the baseline) ---
     "cov_poisson": _spec(

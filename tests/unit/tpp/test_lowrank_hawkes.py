@@ -199,3 +199,25 @@ def test_large_vocabulary_scales_without_dense_matrix():
     assert elapsed < 20
     for p in model.kernel.parameters():
         assert p.numel() <= 2 * Dl * 8 + 1
+
+
+def test_float32_interval_ci_matches_float64_on_long_sequence():
+    """The per-interval integral is differenced in float64, so float32 rounding of a growing Λ does not enter."""
+    Dl, N = 3, 20000
+    g = torch.Generator().manual_seed(0)
+    tm = torch.cumsum(torch.rand(N, generator=g, dtype=F64) * 0.2 + 0.01, 0)
+    seq = MVEventData(tm, torch.randint(0, Dl, (N,), generator=g))
+    m64 = LowRankExpKernelModule(Dl, rank=2, seed=0).double()
+    m32 = LowRankExpKernelModule(Dl, rank=2, seed=0)
+    m32.load_state_dict({k: v.float() for k, v in m64.state_dict().items()})
+    b64 = BatchedMVEventData.from_sequences([seq])
+    b32 = BatchedMVEventData.from_sequences([MVEventData(seq.time_points.float(), seq.event_types)])
+    zero = torch.zeros(1, 1, dtype=F64)
+    hi64 = torch.cat([b64.time_points, b64.time_points[:, -1:] + 0.1], dim=1)
+    lo64 = torch.cat([zero, hi64[:, :-1]], dim=1)
+    b64 = BatchedMVEventData.from_sequences([MVEventData(b32.time_points[0].double(), seq.event_types)])
+    hi64, lo64 = hi64.float().double(), lo64.float().double()  # both models see the same float32 times
+    with torch.no_grad():
+        ref = m64.interval_cumulative_intensity(lo64, hi64, b64)
+        out = m32.interval_cumulative_intensity(lo64.float(), hi64.float(), b32).double()
+    assert (out - ref).abs().max() / ref.abs().median() < 1e-6

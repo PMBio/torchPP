@@ -145,7 +145,7 @@ def model_card(model_type: str) -> dict[str, Any]:
         "origin": bool(origin_model.has_origin),
         "covariates": any(isinstance(m, CovariateEncoder) for m in model.modules()),
         "experimental": spec.experimental,
-        "num_parameters": sum(p.numel() for p in model.parameters()),
+        "num_parameters": sum(p.numel() for p in model.parameters() if p.requires_grad),
         "num_parameters_D": D,
         "config": f"configs/model/{name}.yaml" if config.is_file() else None,
         "description": spec.description,

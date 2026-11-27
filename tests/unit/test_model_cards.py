@@ -76,6 +76,15 @@ def test_parameter_count_of_const_exp_hawkes(cards):
     assert cards["const_exp_hawkes"]["num_parameters"] == 3 + 9 + 9
 
 
+def test_parameter_count_excludes_frozen_parameters():
+    from torchpp.training.model_cards import _build
+
+    model = _build("edit_tpp", 1)
+    frozen = sum(p.numel() for p in model.parameters() if not p.requires_grad)
+    assert frozen > 0
+    assert model_card("edit_tpp")["num_parameters"] == sum(p.numel() for p in model.parameters()) - frozen
+
+
 def test_docs_page_is_current():
     spec = importlib.util.spec_from_file_location("model_cards_script", ROOT / "scripts" / "model_cards.py")
     mod = importlib.util.module_from_spec(spec)

@@ -1,5 +1,6 @@
 """Sequence encoders and intensity heads for encoder-parametrized TPPs."""
 
+from torchpp.modules.nn.anhn import ANHNEncoder, ANHNHead
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder, SequenceEncoder
 from torchpp.modules.nn.heads import (
@@ -46,4 +47,6 @@ __all__ = [
     "ODEHead",
     "S2P2Encoder",
     "S2P2Head",
+    "ANHNEncoder",
+    "ANHNHead",
 ]

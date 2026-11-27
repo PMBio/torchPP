@@ -2928,6 +2928,18 @@ class LowRankExpKernelModule(KernelIntensityModule):
             return torch.zeros_like(T)
         return self._ci_at(T.unsqueeze(1), ts).squeeze(1)
 
+    def interval_cumulative_intensity(
+        self, t_lo: torch.Tensor, t_hi: torch.Tensor, ts: BatchedMVEventData
+    ) -> torch.Tensor:
+        """``Λ(t_hi) - Λ(t_lo)`` per interval, differenced in float64 before the cast.  ``(B, I)`` -> ``(B, I, D)``."""
+        if t_lo.dim() != 2 or ts.time_points.shape[1] == 0:
+            return super().interval_cumulative_intensity(t_lo, t_hi, ts)
+        U = self.transform_params()[0].double()
+        S_hi, C_hi = self._states(t_hi, ts)
+        S_lo, C_lo = self._states(t_lo, ts)
+        out = torch.einsum("bqr,dr->bqd", (C_hi - C_lo) - (S_hi - S_lo), U)
+        return out.to(torch.promote_types(self.log_U.dtype, t_hi.dtype))
+
     def cumulative_intensity_at(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """``Λ_d(T)`` at Q end times, ``(B, Q)`` or ``(B, Q, D)`` -> ``(B, Q, D)``."""
         B, Q = T.shape[:2]

@@ -164,6 +164,50 @@ def test_midpoint_sampler_is_exact_for_the_point_mass_velocity(steps):
     assert torch.allclose(x, torch.full_like(x, c), atol=1e-5)
 
 
+def test_midpoint_sampler_matches_rk2_on_a_linear_field():
+    m = _model(steps=4)
+    m.denoiser = _Const(lambda x, y, t: x, lambda x, y, t: torch.zeros(*x.shape, 3))
+    x, _ = m._integrate(torch.zeros(50, 16), torch.ones(50), 3, torch.Generator().manual_seed(0))
+    x0 = torch.empty(50, 3).exponential_(generator=torch.Generator().manual_seed(0))
+    h = 0.25
+    assert torch.allclose(x, x0 * (1 + h + h * h / 2) ** 4, rtol=1e-5)  # Euler would give (1 + h)^4
+
+
+def test_noise_is_exponential_with_mean_one_over_lambda():
+    m = _model(steps=1)
+    m.denoiser = _Const(lambda x, y, t: torch.zeros_like(x), lambda x, y, t: torch.zeros(*x.shape, 3))
+    x, _ = m._integrate(torch.zeros(2000, 16), torch.full((2000,), 4.0), 30, torch.Generator().manual_seed(0))
+    assert abs(float(x.mean()) - 0.25) < 0.01
+
+
+def test_total_loss_weights_the_mark_part_by_alpha():
+    m = _model(n_forecast=4, alpha=2.0)
+    m._flow_losses = lambda *a, **k: (torch.ones(3), torch.full((3,), 5.0))
+    loss = m._generative_loss(BatchedMVEventData(mv_events=_seqs(3, length=12)))
+    assert torch.allclose(loss, torch.full((3,), (1.0 + 2.0 * 5.0) / 4))
+
+
+def test_gaps_of_large_absolute_times_are_differenced_in_double_precision():
+    m = _model().eval()
+    t = torch.tensor([1e7, 1e7 + 0.3, 1e7 + 0.7], dtype=torch.float64)
+    ctx = MVEventData(t, torch.zeros(3, dtype=torch.long))
+    gaps, _, _, _ = m._context([ctx])
+    assert torch.allclose(gaps[0, 1:], torch.tensor([0.3, 0.4]), atol=1e-6)
+    seq = BatchedMVEventData(mv_events=[MVEventData(1e7 + torch.arange(12, dtype=torch.float64) * 0.5, torch.zeros(12, dtype=torch.long))])
+    captured = {}
+    m._flow_losses = lambda h, x1, *a, **k: (captured.setdefault("x1", x1), torch.zeros(1), torch.zeros(1))[1:]
+    m.loss(seq)
+    assert torch.allclose(captured["x1"], torch.full_like(captured["x1"], 0.5), atol=1e-6)
+
+
+def test_forecast_after_a_silent_interval_has_every_event_after_start():
+    m = _model(n_forecast=4).eval()
+    hist = MVEventData(torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64), torch.zeros(3, dtype=torch.long), T_obs=7.0)
+    for seed in range(10):
+        out = m.sample(hist, start=7.0, rng=seed)
+        assert len(out.times) == 4 and all(float(t) > 7.0 for t in out.times)
+
+
 def test_one_step_mark_sampler_is_one_shot_classification():
     p = torch.tensor([0.7, 0.2, 0.1])
     m = _model(steps=1)

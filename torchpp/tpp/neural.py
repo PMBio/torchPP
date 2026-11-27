@@ -61,6 +61,7 @@ from .base_tpp import CIConfig, DensityBasedTPP, IntensityBasedTPP, SamplingConf
 from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
 from ..modules.nn.attnhp import AttNHPEncoder
 from ..modules.nn.s2p2 import S2P2Encoder, S2P2Head
+from ..modules.nn.anhn import ANHNEncoder, ANHNHead
 from ..modules.nn.lognormal_mixture import (
     LogNormalMixtureDistribution,
     clamp_preserve_gradients,
@@ -1529,3 +1530,85 @@ class S2P2Process(NeuralTPP):
         t_start = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)[:, :R]  # (B, R)
         params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])
         return self.head.intensity(params, query_times - t_start.unsqueeze(-1))  # (B, R, P, D)
+
+
+# ===========================================================================
+# Attentive Neural Hawkes Network
+# ===========================================================================
+
+
+class ANHNProcess(NeuralTPP):
+    """Attentive Neural Hawkes Network (ANHN; Xue et al., IJCNN 2021): attention-weighted Hawkes sums.
+
+    An :class:`~torchpp.modules.nn.anhn.ANHNEncoder` (LSTM over event types) gives ``r_j`` per
+    event. In the interval after event ``i`` the intensity is ``softplus_beta(W s(t) + b)`` with
+    ``s(t) = mu_i + sum_{j<=i} a_ij r_j exp(-delta_ij (t - t_j))``; the weights ``a_ij`` are attention
+    weights of ``r_i`` over the past and ``delta_ij`` pairwise decay rates (see
+    :class:`~torchpp.modules.nn.anhn.ANHNHead`). Integrated numerically per interval with the
+    trapezoidal rule. Time and memory grow quadratically with the sequence length.
+
+    Args:
+        encoder: An :class:`~torchpp.modules.nn.anhn.ANHNEncoder`.
+        n_heads: Attention heads of the head (divides the encoder width).
+        dropout: Dropout on the attention weights.
+    """
+
+    # Interval i is governed by the events up to the one at its left endpoint.
+    _interval_hook_includes_left_event = True
+
+    def __init__(
+        self,
+        encoder: ANHNEncoder,
+        *,
+        n_heads: int = 2,
+        dropout: float = 0.0,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        head = ANHNHead(encoder.n_embd, encoder.num_event_types, n_heads=n_heads, dropout=dropout)
+        super().__init__(
+            encoder, head,
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+    def _pair_terms(self, ts: BatchedMVEventData):
+        """``mu`` ``(B, L+1, H)``, ``alpha`` and ``delta`` ``(B, L+1, L, H)``; column ``i`` is the interval after ``i`` events.
+
+        Column 0 (no event yet) is all zeros.
+        """
+
+        def build():
+            r = self._full_params_cached(ts)[:, 1:]  # (B, L, H)
+            mu, alpha, delta = self.head.pair_terms(r)
+            pad = lambda x: torch.cat([x.new_zeros((x.shape[0], 1) + x.shape[2:]), x], dim=1)
+            return pad(mu), pad(alpha), pad(delta)
+
+        return cached(self, "anhn_pairs", ts, build)
+
+    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        mu, alpha, delta = self._pair_terms(ts)
+        B, Q = query_times.shape
+        col = self._count_events_before_queries(query_times, ts)  # (B, Q)
+        pick = lambda x: x.gather(1, col.view(B, Q, *([1] * (x.dim() - 2))).expand(B, Q, *x.shape[2:]))
+        elapsed = query_times.unsqueeze(-1) - ts.time_points.unsqueeze(1)  # (B, Q, L)
+        return self.head.intensity_from_terms(pick(mu), pick(alpha), pick(delta), elapsed)
+
+    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
+        B, L = ts.time_points.shape
+        if L == 0:
+            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
+        return self._intensities_at_queries(ts.time_points, ts)
+
+    def _interval_intensities(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-interval intensity from the events up to each interval's left event. ``(B,R,P) -> (B,R,P,D)``."""
+        B, R, P = query_times.shape
+        mu, alpha, delta = self._pair_terms(ts)
+        elapsed = query_times.unsqueeze(-1) - ts.time_points[:, None, None, :]  # (B, R, P, L)
+        return self.head.intensity_from_terms(
+            mu[:, :R, None], alpha[:, :R, None], delta[:, :R, None], elapsed
+        )  # (B, R, P, D)

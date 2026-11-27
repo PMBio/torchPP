@@ -50,6 +50,7 @@ def _build(model_type, arch, mean_gap):
     ("fullynn", {"encoder": {"n_embd": 16}, "head": {"n_hidden": 8}}),
     ("odetpp", {"encoder": {"hidden_dim": 8, "func_hidden": 16, "max_steps": 8}}),
     ("s2p2", {"encoder": {"hidden_dim": 8, "state_dim": 8}}),
+    ("anhn", {"encoder": {"hidden_dim": 8}}),
 ])
 def test_sampled_events_are_uniform_under_the_models_own_cdf(model_type, arch, time_scale):
     model = _build(model_type, arch, mean_gap=time_scale)

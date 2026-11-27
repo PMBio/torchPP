@@ -371,6 +371,30 @@ class S2P2ArchConfig(IntensityArchConfig):
 
 
 @dataclass
+class ANHNEncoderConfig:
+    """LSTM encoder of ``anhn``."""
+
+    hidden_dim: int = 32
+    """Event-type embedding and LSTM width."""
+
+
+@dataclass
+class ANHNHeadConfig:
+    """Attentive Hawkes readout of ``anhn``."""
+
+    n_heads: int = 2
+    """Attention heads (divide ``hidden_dim``); their weights are summed."""
+    dropout: float = 0.0
+    """Dropout on the attention weights."""
+
+
+@dataclass
+class ANHNArchConfig(IntensityArchConfig):
+    encoder: ANHNEncoderConfig = field(default_factory=ANHNEncoderConfig)
+    head: ANHNHeadConfig = field(default_factory=ANHNHeadConfig)
+
+
+@dataclass
 class CovariatesConfig:
     """Static covariates of a covariate-aware model (see :class:`~torchpp.modules.covariates.CovariateEncoder`)."""
 

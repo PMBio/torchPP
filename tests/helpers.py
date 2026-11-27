@@ -48,6 +48,7 @@ from torchpp.tpp.neural import (
     NHPProcess,
     ODETPPProcess,
     S2P2Process,
+    ANHNProcess,
     FullyNNProcess,
     RMTPPProcess,
     AttNHPProcess,
@@ -61,6 +62,7 @@ from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.modules.nn.transformer import TransformerConfig
 from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder, ODEEncoder
 from torchpp.modules.nn.s2p2 import S2P2Encoder
+from torchpp.modules.nn.anhn import ANHNEncoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 
 
@@ -345,6 +347,7 @@ _BUILDERS = {
     "s2p2": lambda d, s, t: S2P2Process(
         S2P2Encoder(num_event_types=d, hidden_dim=8, state_dim=8, n_layers=2), terminating=t, seed=s
     ),
+    "anhn": lambda d, s, t: ANHNProcess(ANHNEncoder(num_event_types=d, hidden_dim=8), terminating=t, seed=s),
     "cov_rmtpp": lambda d, s, t: RMTPPProcess(
         GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0, covariates=_cov_encoder()),
         terminating=t, seed=s,

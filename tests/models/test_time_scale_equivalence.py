@@ -50,6 +50,7 @@ _MODELS = [
     "inhibitive_spline_mlpspline_hawkes",
     "odetpp",
     "s2p2",
+    "anhn",
     "cov_poisson",
     "cov_rmtpp",  # covariates set the initial GRU state; they are not time-scaled
     "cov_intensity_free",

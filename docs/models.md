@@ -34,8 +34,9 @@ minutes on a CPU, and "high" means that realistic data needs a GPU.
 | Recurrent / attention | `nhp`, `attnhp` | yes, learned | yes | no (quadrature) | high | comparison with NHP / AttNHP |
 | Neural ODE (experimental) | `odetpp` | yes, learned | yes | no (quadrature) | high | a latent state with learned continuous dynamics between events |
 | State-space (experimental) | `s2p2` | yes, learned | yes | no (quadrature) | medium–high | long histories with a latent state that decays in closed form between events |
+| Attentive Hawkes (experimental) | `anhn` | yes, learned | yes | no (quadrature) | medium (quadratic in the sequence length) | comparison with the attentive neural Hawkes network of Xue et al. |
 | Density-based | `intensity_free` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed |
-| Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion` | yes, as a conditioning window | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data |
+| Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion`, `ufm_tpp` (marked, fixed-count) | yes, as a conditioning window | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data |
 
 "Inhibition" means that an event can lower the intensity of another type. Hawkes models are
 interpretable (see [Reading a fitted model](#reading-a-fitted-model)). Neural models are more
@@ -264,6 +265,7 @@ therefore comparable within one regime but not across the two. See
 | `attnhp` | `AttNHPProcess` | numerical | Attentive Neural Hawkes Process, continuous-time attention (Yang et al., 2022) |
 | `odetpp` | `ODETPPProcess` | numerical | Neural-ODE TPP (experimental), see below |
 | `s2p2` | `S2P2Process` | numerical | State-space point process (experimental), see below |
+| `anhn` | `ANHNProcess` | numerical | Attentive Neural Hawkes Network (experimental), see below |
 
 `odetpp` carries a latent state $h$ that follows a learned autonomous ODE $\mathrm{d}h/\mathrm{d}s = f(h)$
 between events and is updated by a GRU cell with the event-type embedding at each event. The
@@ -298,7 +300,30 @@ implementation is adapted from the authors' code in EasyTPP (`THIRD_PARTY_NOTICE
 numerically on copied weights (`tests/models/test_s2p2.py`). It covers EasyTPP's default LLH layer with complex
 values and `simple_mark`; its integral-forward and integral-backward variants, real-valued states and the
 `half_glu` activation are not implemented. The first interval evolves the learned initial state from time 0, and
-`has_origin` exposes that state as the no-event column. It has not been benchmarked here.
+`has_origin` exposes that state as the no-event column. Unlike EasyTPP, which sets the first time step to 0 and never scores the first event, the initial state sits at time 0 and decays to the first event. It has not been benchmarked here.
+
+`anhn` is the attentive neural Hawkes network of Xue et al. (2021), the variant without the graph
+regularizer. An LSTM over the event-type embeddings gives $r_j$ per event. In the interval after event $i$,
+$$s_i(t) = \mu_i + \sum_{j \le i} a_{ij}\, r_j\, e^{-\delta_{ij}(t - t_j)},\qquad \lambda_d(t) = \mathrm{softplus}_\beta(W s_i(t) + b)_d,$$
+with $\mu_i = \sigma(W_\mu r_i)$, $a_{ij}$ the multi-head attention weights of $r_i$ over $r_1,\dots,r_i$
+(summed over the heads, `arch.head.n_heads`) and $\delta_{ij} = \mathrm{softplus}(W_\delta [r_j ; r_i])$. The
+event times enter only through the decay. The intensity is continuous inside an interval and jumps at
+events; the cumulative intensity is integrated numerically per interval. Every interval depends on each past
+event through its own amplitude and rate, so the head holds $O(L^2 H)$ terms per sequence of $L$ events and
+a long sequence is expensive. Before the first event the state is zero, so the intensity is the readout
+bias.
+
+The implementation is adapted from EasyTPP's `ANHN` (`THIRD_PARTY_NOTICES.md`) and matches its intensities
+numerically on copied weights (`tests/models/test_anhn.py`), with three differences. (1) EasyTPP's
+`compute_cumsum_dtime` flips the cumulative sum only once, so the elapsed time $t - t_j$ it feeds the decay
+is built from later inter-event gaps and its intensity is not causal; the test substitutes the elapsed times
+its docstring describes, and TorchPP uses $t - t_j$. (2) EasyTPP's intensity-sampling path skips the output
+projection and returns hidden-width vectors; only its likelihood path, which TorchPP follows, is
+consistent. (3) EasyTPP allocates `lambda_w` and `lambda_b` (initialised with `xavier_normal_`, which works on
+their 2-D shapes) as plain tensors that are neither parameters nor used, and projects the attention values
+and a time embedding that never reach the output; none of these exists here. The output nonlinearity is a
+per-type softplus with a learnable scale that starts at 1, as in the other numerical heads. It has not been
+benchmarked here.
 
 In terminating mode, a type can no longer fire in IntensityFree once it has occurred. Let
 $A = \sum_{d \text{ still active}} p(d \mid H)$ be the share of the type distribution on the
@@ -348,7 +373,7 @@ What they can do:
 What they cannot do: `likelihood`, `intensity`, `cumulative_intensity`, `density_*`, `prob_*`,
 `survival_time`, `cdf_time` and `time_*` raise `NotImplementedError` naming the model, so
 `evaluate_tpp`, `evaluate.py`, `run_benchmark`, the goodness-of-fit tools and L-BFGS do not apply. They are
-unmarked (`D = 1`), not terminating, work in native time units (`time_scale` plays no role) and
+unmarked (`D = 1`) (except `ufm_tpp`, below), not terminating, work in native time units (`time_scale` plays no role) and
 expect sequences observed on a shared window `[0, T]`; `arch.t_max` and `arch.n_max` /
 `arch.max_len` default to the largest observation window and the longest sequence of the training
 data. `edit_tpp` updates its EMA weights on every training `loss()` call, before the optimizer step. `edit_tpp` runs faster with the optional `numba` package; without it a pure-Python
@@ -370,7 +395,7 @@ The paper evaluates spatial and spatio-temporal data only, so no temporal benchm
 
 ### UFM-TPP (`ufm_tpp`): marked, fixed-count forecasting
 
-`ufm_tpp` implements S. Shou, "Unified Flow Matching for Long Horizon Event Forecasting",
+`ufm_tpp` implements X. Shou, "Unified Flow Matching for Long Horizon Event Forecasting",
 arXiv:2508.04843 (2025). It is implemented from the paper alone, without reference code, and has
 not been checked against the published numbers. Unlike the models above it is marked
 (`D` event types) and forecasts a fixed number of events, not a time window: a GRU encodes the
@@ -382,8 +407,8 @@ sampler step count and the units open; the choices made are listed in the module
 `arch.position_embedding` adds the index of the forecast event and is a deviation from the paper.
 
 - `model.sample(history)` returns the history plus `n_forecast` events with real types (one-hot
-  `mark_probs`). The first forecast gap is measured from the last history event. Events that fall
-  before `start` are dropped, and `t_max` truncates without raising (the model has no window end).
+  `mark_probs`). The first forecast gap is measured from the last history event. The draw is conditioned on no event
+  between the last history event and `start`, and `t_max` truncates without raising (the model has no window end).
 - `model.forecast_n(histories, n, num_samples, seed)` is the fixed-count protocol of the paper:
   absolute times and types `(B, S, n)`.
 - `torchpp.tpp.ufm_tpp.ufm_forecast_samples` adapts the model to `forecast_samples` (a time
@@ -392,7 +417,7 @@ sampler step count and the units open; the choices made are listed in the module
   comparable with the paper's. Count-based metrics on capped windows are biased low.
 - The paper's metrics (RMSE_x, sMAPE, RMSE_y in the CDiff reading) are in
   `torchpp.utils.fixed_count_forecast_metrics`, for reproduction only and not part of the headline
-  forecast metrics; OTD is not implemented. Their definitions come from Zeng et al., ICML 2024.
+  forecast metrics; OTD is not implemented. RMSE_x and sMAPE follow Zeng et al., ICML 2024 (Eqs. 25, 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm.
 
 ## Forecast baselines
 
@@ -466,6 +491,7 @@ below.
 - O. Shchur, M. Biloš, S. Günnemann. Intensity-Free Learning of Temporal Point Processes. *ICLR*, 2020.
 - C. Yang, H. Mei, J. Eisner. Transformer Embeddings of Irregularly Spaced Events and Their Applications. *ICLR*, 2022.
 - Y. Chang, A. Boyd, C. Xiao, T. Kass-Hout, P. Bhatia, A. Warrington, P. Smyth. Deep Continuous-Time State-Space Models for Marked Event Sequences. *NeurIPS*, 2025 (arXiv:2412.19634).
+- S. Xue, X. Shi, H. Hao, L. Ma, S. Wang, S. Wang, J. Zhang. A Graph Regularized Point Process Model For Event Propagation Sequence. *IJCNN*, 2021 (arXiv:2211.11758).
 - J. Jia and A. R. Benson. Neural Jump Stochastic Differential Equations. *NeurIPS*, 2019.
 - Y. Rubanova, R. T. Q. Chen and D. Duvenaud. Latent Ordinary Differential Equations for Irregularly-Sampled Time Series. *NeurIPS*, 2019.
 - R. T. Q. Chen, B. Amos and M. Nickel. Neural Spatio-Temporal Point Processes. *ICLR*, 2021.

@@ -176,6 +176,8 @@ class PointSetDiffusion(GenerativeTPP):
         count_head: ``"poisson"`` or ``"categorical"`` (see the module docstring).
         alphas: optional per-step keep probabilities ``alpha_1..alpha_T`` replacing the cosine
             schedule (``abar`` is their cumulative product).
+            The sampler starts from pure noise, so ``prod(alphas)`` should be 0 (the paper requires
+            ``abar_T = 0``); otherwise the prior does not match the forward process.
         time_scale: accepted for API compatibility; the model works in native units.
 
     Randomness comes from the global torch RNG.

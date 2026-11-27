@@ -1,6 +1,6 @@
 """UFM-TPP: unified flow matching for marked, fixed-count event forecasting (Shou, 2025).
 
-Implements the method of S. Shou, "Unified Flow Matching for Long Horizon Event Forecasting",
+Implements the method of X. Shou, "Unified Flow Matching for Long Horizon Event Forecasting",
 arXiv:2508.04843 (2025), from the paper alone: no reference code was used, and the model has not been
 checked against the published numbers. A sequence is split into a context ``S_c`` (the first ``c`` events)
 and a target of the next ``N`` events. A GRU encodes the context into ``h_c``. The ``N`` future
@@ -17,33 +17,34 @@ the times and the discrete update of Eq. 8 for the marks. The model is marked (`
 belongs to the generative family (:class:`~torchpp.tpp.base_tpp.GenerativeTPP`). Its sampler returns exactly
 ``n_forecast`` events per draw, so it forecasts a fixed number of events, not a time window.
 
-Choices not fixed by the paper (the numbers refer to the ambiguities A-U1 ... A-U10 of the implementation
-spec):
+Choices not fixed by the paper:
 
-* A-U1 Denoiser: a shared MLP trunk (``denoiser_layers`` layers of width ``denoiser_width``, SiLU) on
+* Denoiser: a shared MLP trunk (``denoiser_layers`` layers of width ``denoiser_width``, SiLU) on
   ``[h_c || TimeEmbed(x(t)) || MarkEmbed(y(t)) || SinEmb(t)]`` with two heads (scalar velocity, ``D`` logits).
   Context encoder: one GRU on ``[MarkEmbed(y_i) || TimeEmbed(x_i)]``; ``TimeEmbed(x) = Linear(log1p x)`` plus
   sinusoidal features of ``log1p x``. Roughly 50-150 K parameters at the defaults.
-* A-U2 Cross-event interaction: none. The denoiser sees one future event at a time, so all ``N`` events
+* Cross-event interaction: none. The denoiser sees one future event at a time, so all ``N`` events
   have the same marginal given ``h_c`` and the horizon dependence comes only from summing inter-event
   times. ``position_embedding=True`` adds the embedded index ``i - c`` of the event; this is a deviation
   from the paper and off by default.
-* A-U3 Base rate: ``lambda = 1 / mean(context inter-event times)`` per sequence, clamped to
+* Base rate: ``lambda = 1 / mean(context inter-event times)`` per sequence, clamped to
   ``[1e-3, 1e3]`` in standardised units (``base_rate="context"``), or a float used for every sequence.
-* A-U4 Mark base distribution: uniform over the ``D`` types.
-* A-U5 Sampler: the logits of Eq. 8 come from the first (non-midpoint) evaluation, and the mark is not
+* Mark base distribution: uniform over the ``D`` types.
+* Sampler: the logits of Eq. 8 come from the first (non-midpoint) evaluation, and the mark is not
   updated at the midpoint, as in Algorithm 1. ``eps_time = 1e-6`` (standardised units) clamps the times and
   ``eps_prob = 1e-8`` the mark probabilities; ``steps = 10`` by default. ``steps < 1`` raises.
-* A-U6 Training windows: per sequence and step a cut ``c`` is drawn uniformly from
+* Training windows: per sequence and step a cut ``c`` is drawn uniformly from
   ``[min_context, n - N]``; sequences with fewer than ``min_context + N`` events contribute 0 to the loss.
   Forecasts (:meth:`UFMTPP.forecast_n`) condition on all events given.
-* A-U7 Point forecasts: :func:`UFMTPP.forecast_n` returns the samples; the reproduction metrics module
+* Point forecasts: :func:`UFMTPP.forecast_n` returns the samples; the reproduction metrics module
   ``torchpp.utils.fixed_count_forecast_metrics`` averages samples for times and takes a majority vote for marks.
-* A-U9 Inter-event times are measured from ``t_0 = 0``: the first context gap is ``t_1`` itself. The first
+* Inter-event times are measured from ``t_0 = 0``: the first context gap is ``t_1`` itself. The first
   forecast gap is measured from the last context event ``t_c``, and absolute times are ``t_c + cumsum(x)``.
-* A-U10 Units: inter-event times are divided by ``iet_scale`` (the training mean inter-event time) inside
+* Units: inter-event times are divided by ``iet_scale`` (the training mean inter-event time) inside
   the networks, so ``lambda`` is on the order of 1 for every dataset. The public interface is in native
   units. The paper is silent on this.
+* Forecast from a cut after the last event: the first gap is conditioned to end after ``start`` (the
+  draw is repeated until it does, exact under Eq. 1), so all ``N`` events lie after ``start``.
 * Not in the paper: one flow time ``t ~ U[0, 1]`` is shared by the ``N`` events of a sequence (the
   expectation of Eqs. 4 and 5 is over ``t``, the sum over events), the per-sequence loss is divided by
   ``N``, and ``window_end`` of the base-class sampler is ``+inf``: ``sample(..., t_max=...)`` truncates
@@ -163,6 +164,9 @@ class UFMTPP(GenerativeTPP):
         time_scale: Accepted for API compatibility; unused (the model works in native units).
     """
 
+    _MAX_REDRAWS = 16
+    """Rounds of 64 candidate draws when conditioning a forecast on a silent interval since the last event."""
+
     def __init__(
         self,
         *,
@@ -216,9 +220,9 @@ class UFMTPP(GenerativeTPP):
 
     # ------------------------------------------------------------------ data plumbing
     def _gaps(self, times: Tensor) -> Tensor:
-        """Standardised inter-event times ``(B, L)`` of padded sorted times, measured from ``t_0 = 0``."""
+        """Standardised inter-event times ``(B, L)`` (float32) of padded sorted times, differenced in float64, from ``t_0 = 0``."""
         prev = torch.cat([torch.zeros_like(times[:, :1]), times[:, :-1]], dim=1)
-        return ((times - prev) / self.iet_scale).clamp_min(0.0)
+        return ((times - prev) / self.iet_scale).clamp_min(0.0).to(torch.float32)
 
     def _encode(self, gaps: Tensor, types: Tensor, c: Tensor) -> Tensor:
         """Context code ``h_c`` ``(B, d)``: the GRU state after the first ``c[b]`` events of row ``b``."""
@@ -263,7 +267,7 @@ class UFMTPP(GenerativeTPP):
         """
         N = self.n_forecast
         dev = self.time_scale.device
-        times = ts.time_points.to(dev, torch.float32)
+        times = ts.time_points.to(dev, torch.float64)
         types = ts.event_types.to(dev).clamp_min(0)
         n = ts.real_counts.to(dev)
         B, L = times.shape
@@ -321,7 +325,7 @@ class UFMTPP(GenerativeTPP):
             types[i, : lens[i]] = h.event_types.detach().cpu()
         c = torch.tensor(lens, device=dev)
         t_last = times[torch.arange(len(lens)), c.cpu() - 1]
-        return self._gaps(times.to(dev, torch.float32)), types.to(dev), c, t_last
+        return self._gaps(times.to(dev)), types.to(dev), c, t_last
 
     @torch.no_grad()
     def forecast_n(
@@ -369,6 +373,16 @@ class UFMTPP(GenerativeTPP):
         ctx = MVEventData(history.time_points[keep], history.event_types[keep])
         gen = self._generator(rng, self.time_scale.device)
         times, types = self._forecast([ctx], self.n_forecast, 1, gen)
+        if float(times[0, 0, 0]) <= start:
+            # Condition on "no event in (t_c, start]". The gaps are i.i.d. given h_c (Eq. 1), so only the first
+            # one is constrained and redrawing whole samples until the first event lies after ``start`` is
+            # exact; all ``n_forecast`` events then lie after ``start``. The redraw is bounded: if no draw
+            # qualifies, the last one is returned and the base class drops its events before ``start``.
+            for _ in range(self._MAX_REDRAWS):
+                cand_t, cand_y = self._forecast([ctx], self.n_forecast, 64, gen)
+                ok = (cand_t[0, :, 0] > start).nonzero()
+                if len(ok):
+                    return cand_t[0, ok[0, 0]], cand_y[0, ok[0, 0]], float("inf")
         return times[0, 0], types[0, 0], float("inf")
 
 
@@ -379,8 +393,9 @@ def ufm_forecast_samples(model: UFMTPP, sequences: Sequence[MVEventData], *, hor
     fixed number ``N = model.n_forecast`` of events from the last context event (paper protocol, see
     ``forecast_n``). This adapter cuts the ``N`` generated events at the horizon and sets ``max_events = N``, so
     ``ForecastRecord.capped[s]`` is True exactly when all ``N`` events of sample ``s`` lie inside the horizon:
-    the model cannot produce more, and a count-based metric on such windows is biased low. Events generated
-    before ``t_cut`` (the first gap is measured from the last event at or before the cut) are dropped.
+    the model cannot produce more, and a count-based metric on such windows is biased low. The first gap
+    is measured from the last event at or before the cut and is conditioned to end after ``t_cut``, so all ``N``
+    events lie after the cut.
     Scores are not comparable with the paper's OTD / RMSE / sMAPE protocol.
 
     Args and returns as :func:`~torchpp.utils.forecast.forecast_samples`; ``max_events`` is fixed.

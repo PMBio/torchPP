@@ -1,7 +1,7 @@
 """Fixed-count forecast metrics of the CDiff / UFM-TPP protocol (reproduction only).
 
 These metrics belong to the protocol of Zeng, Regol and Coates ("Interacting Diffusion Processes for Event
-Sequence Forecasting", ICML 2024) as used by S. Shou ("Unified Flow Matching for Long Horizon Event
+Sequence Forecasting", ICML 2024) as used by X. Shou ("Unified Flow Matching for Long Horizon Event
 Forecasting", arXiv:2508.04843, 2025): forecast the next ``N`` events after a context and compare the
 predicted and true inter-event times and marks at aligned positions. They are NOT part of TorchPP's
 headline forecast metrics (:mod:`torchpp.utils.forecast`, which score a time window), and they have not been
