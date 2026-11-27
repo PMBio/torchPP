@@ -72,6 +72,77 @@ predicted from the events strictly before that time, for every model (also the
 density-based IntensityFree). So the sum of the next-event log-densities plus the censored
 tails equals the log-likelihood on data with ties too.
 
+## Goodness of fit and calibration
+
+`gof_time_rescaling` and `mark_calibration` (in `torchpp.utils.goodness_of_fit`, also exported
+from `torchpp`) check whether the predicted distributions are calibrated. They score the same
+targets as the next-event metrics above and take native time units; every number they return is
+unit-free.
+
+**Time.** For each target $t_i$ with history $\mathcal{H}_i$ we compute the probability integral
+transform of the next-event time
+
+$$u_i = F(t_i \mid \mathcal{H}_i) = 1 - e^{-\Lambda_i}, \qquad
+\Lambda_i = \sum_{d \text{ predictable}} \int_{t_{i-1}}^{t_i} \lambda_d(s \mid \mathcal{H}_i)\, ds ,$$
+
+which is the time-rescaling residual of the ground process (the predictable types) and is uniform on $[0, 1]$ for a
+calibrated model. `ks_D` is the Kolmogorov-Smirnov distance of $u$ to the uniform,
+$D = \max_i \max\big(\tfrac{i}{n} - u_{(i)},\ u_{(i)} - \tfrac{i-1}{n}\big)$. `ks_pvalue` is the
+asymptotic p-value (approximate, because the $u_i$ come from a fitted model), $p = 2\sum_{k \ge 1} (-1)^{k-1} e^{-2k^2\lambda^2}$ with
+$\lambda = (\sqrt{n} + 0.12 + 0.11/\sqrt{n})\,D$; treat it as secondary. `pce` is the probability calibration error,
+$\frac1M \sum_{j=1}^{M} \big|\tfrac{j}{M} - \tfrac1n\sum_i \mathbb{1}\{u_i \le \tfrac{j}{M}\}\big|$
+with $M = 50$. `qq` holds the 200 empirical quantiles of $u$ at $(j - 0.5)/200$, and
+`mean_lambda`, `var_lambda` the moments of $\Lambda_i$ (1 and 1 for a calibrated model).
+
+With `per_type=True` and an intensity model we also compute the Meyer residuals. For type $k$ with
+event times $s_1 < s_2 < \dots$ they are
+$r_{k,j} = \Lambda_k(s_{j-1}, s_j)$, the compensator of type $k$ along the observed path,
+summed over the intervals of events of all types in between, and $1 - e^{-r_{k,j}}$ is uniform. We
+report the KS distance per type (`per_type["ks_D"]`, with counts `n`) and for the pooled residuals.
+Density-based models have no per-type cumulative intensity; `per_type` is `None` and
+`per_type_reason` says why.
+
+**Marks.** `mark_calibration` uses $p(m \mid t_i, \mathcal{H}_i)$ (`prob_mark_given_time`), with
+ignored and context types set to zero and the rest renormalised. `top_label_ece` bins the
+confidence $\max_m p$ into 15 equal-width bins and averages $|\text{acc}_b - \text{conf}_b|$ with
+weights $n_b/N$; `classwise_ece` pools all pairs $(p_m, \mathbb{1}\{m = m_i\})$ over events and
+types into the same bins. It also returns `top1_accuracy`, `mrr` (mean reciprocal rank of the true
+type, tied probabilities share their average rank) and `macro_f1` over the types present among the
+targets (`n_types_excluded_macro_f1` counts the others). The same metrics for the time-integrated
+$p(m \mid \mathcal{H}_i)$ carry the prefix `marginal_`; this needs a grid and is the slow part.
+
+**What is excluded.** The first event of a sequence and events tied with it are history only
+(unless the model has an origin), the censored tail after the last event has no target, and a
+target whose time does not exceed the previous event's time (a zero gap) has $u = 0$ by
+construction. Zero gaps are left out of `ks_D`, `pce` and the moments and are counted in `n_ties`
+and `tie_fraction`; `ks_D_with_ties` keeps them. Targets of ignored types are not scored. With ignored or
+context types, $\Lambda_i$ is the compensator of the retained types (predictable and not ignored)
+summed along the observed path since the previous scored event, so context and ignored events do
+not restart the clock; a density-based model with ignored types has no such compensator and
+`ground_reason` says so. `max_events` with `seed` scores a random
+subset of the targets, and the per-type residuals are skipped for a subset because they need
+complete sequences.
+
+**Cost.** Every target is predicted from its own history, so a sequence of $L$ events costs
+$O(L^2)$ history events. On a constant-exponential Hawkes process one sequence takes 0.17 s at
+$L = 200$, 0.43 s at 400 and 1.74 s at 800. For long sequences use `max_events`; `mark_calibration`
+with `marginal=True` adds a grid computation per target.
+
+**No CRPS.** The continuous ranked probability score integrates the next-event CDF out to
+infinity, so it depends on the tail of the model's next-event distribution. That tail can be
+defective (the event may never occur) and the integral is then not finite or not comparable
+across models. The PIT statistics above only use the CDF at the observed time.
+
+```python
+import torchpp as tpp
+
+gof = tpp.gof_time_rescaling(model, test_sequences, max_events=10_000)
+print(gof["ks_D"], gof["pce"], gof["n_ties"])       # time calibration
+print(gof["per_type"]["pooled_ks_D"] if gof["per_type"] else gof["per_type_reason"])
+marks = tpp.mark_calibration(model, test_sequences, max_events=10_000)
+print(marks["top_label_ece"], marks["classwise_ece"], marks["macro_f1"])
+```
+
 ## Validation log-likelihood during training
 
 `train.py` prints `Val LL (per event)`. This is the full-sequence log-likelihood (positive term

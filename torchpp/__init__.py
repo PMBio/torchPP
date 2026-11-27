@@ -43,6 +43,7 @@ from torchpp.data.base_dataset import TPPDataset
 from torchpp.data.benchmark_data import BenchmarkDataset
 from torchpp.training.dataset_registry import register_dataset
 from torchpp.utils.evaluation import evaluate_tpp, format_metrics
+from torchpp.utils.goodness_of_fit import gof_time_rescaling, mark_calibration
 from torchpp.utils.validation import is_validating, set_validation, validation
 
 __all__ = [
@@ -68,6 +69,8 @@ __all__ = [
     "format_metrics",
     "default_fit_config",
     "register_dataset",
+    "gof_time_rescaling",
+    "mark_calibration",
     "save_model",
     "load_model",
     "MODEL_REGISTRY",
