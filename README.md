@@ -26,8 +26,15 @@ they can be compared directly.
   spline-based Poisson processes, Hawkes kernels or neural network heads.
 - **Terminating and censored sequences.** Each event type can be restricted to occur at most once
   (survival analysis, competing risks), and observation windows can end after the last event.
-- **Classical and neural models side by side**, including adapted THP, SAHP, NHP, AttNHP and
-  IntensityFree, and tools to read a fitted Hawkes process (baselines, kernels, branching matrix).
+- **Classical and neural models side by side**, including adapted THP, SAHP, NHP, AttNHP,
+  IntensityFree and RMTPP, and tools to read a fitted Hawkes process (baselines, kernels,
+  branching matrix).
+- **Composable.** `HawkesProcess(baseline, kernel, D, link=...)` and `NeuralTPP(encoder, head)` combine
+  any baseline with any kernel and any encoder with any intensity head; a new head is a small
+  module, not a new model class.
+- **Fast, uniform evaluation and benchmarks.** Next-event metrics come from one pass over each
+  sequence; `run_benchmark` fits and evaluates models × datasets × seeds under one protocol and
+  writes a table of mean ± sd. Your own data comes in from a table of (sequence, time, type) rows.
 
 ```python
 import torch
@@ -66,6 +73,7 @@ other entry points are:
 - [Getting started](docs/getting_started.md) covers installation, a first training run and
   using your own data.
 - [Models](docs/models.md) explains which model to use when.
+- [Benchmarks](docs/benchmark.md) explains how to compare models and datasets under one protocol.
 - The [notebooks](examples/README.md) cover [TPP basics](examples/00_tpp_introduction.ipynb),
   [comparing models](examples/06_compare_models.ipynb), intensities and sampling, and adding a
   model. There is also a [survival-analysis series](examples/survival/README.md).
@@ -200,17 +208,18 @@ The table below lists a selection of the models.
 | | `spline_exp_hawkes` | `SplineBaselineExpKernelHawkesProcess` | spline baseline + exponential kernel |
 | | `const_spline_hawkes` | `ConstBaselineSplineKernelHawkesProcess` | constant baseline + spline kernel |
 | | `spline_spline_hawkes` | `SplineBaselineSplineKernelHawkesProcess` | spline baseline + spline kernel |
-| Inhibitive Hawkes | `inhibitive_const_exp_hawkes` | `InhibitiveConstBaselineExpKernelHawkesProcess` | constant + exponential, clamped to stay positive |
-| | `inhibitive_spline_spline_hawkes` | `InhibitiveSplineBaselineSplineKernelHawkesProcess` | spline + spline, clamped to stay positive |
+| Inhibitive Hawkes | `inhibitive_const_exp_hawkes` | `InhibitiveConstBaselineExpKernelHawkesProcess` | softplus(constant + exponential): kernels may inhibit |
+| | `inhibitive_spline_spline_hawkes` | `InhibitiveSplineBaselineSplineKernelHawkesProcess` | softplus(spline + spline): kernels may inhibit |
 | Neural (transformer encoder) | `neural_poisson` | `NeuralPoissonProcess` | constant rate per inter-event interval |
 | | `neural_spline` | `NeuralSplineProcess` | linear spline in the time since the last event |
 | | `thp` | `THPProcess` | Transformer Hawkes Process (Zuo et al., 2020) |
 | | `sahp` | `SAHPProcess` | Self-Attentive Hawkes Process (Zhang et al., 2020) |
-| Neural (recurrent / attention) | `nhp` | `NHPProcess` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
+| Neural (recurrent / attention) | `rmtpp` | `RMTPPProcess` | Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016) |
+| | `nhp` | `NHPProcess` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | | `attnhp` | `AttNHPProcess` | Attentive Neural Hawkes Process (Yang et al., 2022) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
 
-All 26 types are defined in the model registry (`torchpp/training/registry.py`,
+All 27 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 

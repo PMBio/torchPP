@@ -57,31 +57,24 @@ The metrics are written next to the checkpoint (`models/ssk_taxi.eval.json`) and
 
 ## Your own data
 
-Most event data starts as a table with one row per event. You turn each sequence into an
-`MVEventData`, split the sequences, and fit a model. The example below reads a CSV file with
-pandas (`pip install pandas`).
+Most event data starts as a table with one row per event: a sequence id, a time and an event
+type. `sequences_from_dataframe` turns it into sequences, and `split_sequences` splits them. The
+example below reads a CSV file with pandas (`pip install pandas`). `sequences_from_records` does
+the same from plain Python rows.
 
 ```python
-import random
 import pandas as pd
-import torch
 import torchpp as tpp
+from torchpp.data import sequences_from_dataframe, split_sequences
 from torchpp.training import default_fit_config
 
-df = pd.read_csv("events.csv")                 # columns: seq_id, time, type (0 .. D-1)
-D = int(df["type"].max()) + 1
-seqs = [
-    tpp.MVEventData(
-        torch.tensor(g["time"].to_numpy(), dtype=torch.float64),
-        torch.tensor(g["type"].to_numpy()),
-        T_obs=float(g["time"].max()),          # end of observation; see below
-    )
-    for _, g in df.sort_values(["seq_id", "time"]).groupby("seq_id")
-]
-
-random.Random(0).shuffle(seqs)
-n = len(seqs)
-train, val, test = seqs[: int(0.7 * n)], seqs[int(0.7 * n) : int(0.85 * n)], seqs[int(0.85 * n) :]
+df = pd.read_csv("events.csv")                 # columns: seq_id, time, type (any labels)
+seqs, types = sequences_from_dataframe(
+    df, sequence="seq_id", time="time", type="type",
+    time_offset="sequence_start",              # each sequence starts at 0; see below
+)                                              # types[k] is the label of event type k
+train, val, test = split_sequences(seqs, (0.7, 0.15, 0.15), seed=0)
+D = len(types)
 
 stats = tpp.DatasetStats.from_sequences(train, D=D)   # time unit and initial values
 model = tpp.create_model("spline_spline_hawkes", D, dataset_stats=stats, seed=0)
@@ -90,8 +83,11 @@ print(tpp.evaluate_tpp(result.model, test))
 tpp.save_model("my_model.pth", result.model)
 ```
 
-Without pandas, you can build the same lists from any `(seq_id, time, type)` rows. Group the
-rows per sequence, sort them by time, and pass the times and types as tensors.
+To keep all sequences of one subject in the same split, pass `group_by={seq_id: subject}` to
+`split_sequences`. `t_obs="<column>"` (a column name, or a dict `{seq_id: T_obs}`) sets the end of observation
+per sequence. `save_sequences` and `load_sequences` store the splits as plain tensors. To train
+on the same table with `train.py`, use the built-in `event_table` dataset, described in
+[Data](./data.md#event-tables).
 
 Three choices describe your data. You pass them to `create_model`, with `has_origin` given inside
 `token_roles=TokenRoles(...)` and `terminating` also passed to `DatasetStats.from_sequences`.
@@ -110,11 +106,28 @@ Use the same values for every model you compare.
   type this is survival analysis, which is covered in
   [`examples/survival/`](../examples/survival/).
 
-Times can be in any unit, and results are reported in that unit. Keep timestamps small by
-shifting each sequence to start near 0, so that float32 data does not lose resolution. We
+Times can be in any unit, and results are reported in that unit. Times are float64 by default.
+With `dtype=torch.float32`, large absolute times such as Unix timestamps lose resolution. Passing
+`time_offset="sequence_start"` avoids this, and a warning tells you when it is needed. We
 recommend learning rates of about 0.05–0.1 for Poisson and Hawkes models and 0.001–0.01 for
-neural models. To use your dataset with `train.py`, register it as described in
+neural models. For other file formats with `train.py`, register your dataset as described in
 [Data](./data.md#your-own-dataset).
+
+## Compare several models
+
+To fit and evaluate several models on several datasets and seeds under one protocol, and to get
+one table of mean ± sd, we use the benchmark runner:
+
+```python
+from torchpp.benchmark import run_benchmark
+
+result = run_benchmark(["poisson", "const_exp_hawkes", "neural_spline"], ["taxi"], seeds=[0, 1],
+                       training={"num_steps": 300}, out_dir="bench/taxi")
+print(result.markdown)
+```
+
+The same run from a YAML file is `python -m torchpp.benchmark -c examples/benchmarks/taxi_demo.yaml`.
+Finished runs are skipped when you run it again. See [Benchmarks](./benchmark.md).
 
 ## Tests
 

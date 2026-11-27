@@ -30,6 +30,7 @@ minutes on a CPU, and "high" means that realistic data needs a GPU.
 | Inhibitive Hawkes | `inhibitive_spline_spline_hawkes` | yes, pairwise | yes | no (quadrature) | medium | some event types make others less likely |
 | Neural, closed-form head | `neural_spline`, `neural_log_linear` | yes, learned | yes | yes | medium | interactions beyond pairwise, with an exact likelihood |
 | Neural, numerical head | `thp`, `sahp`, `neural_mlp` | yes, learned | yes | no (quadrature) | medium–high | comparison with published transformer TPPs |
+| Recurrent, closed-form head | `rmtpp` | yes, learned | yes | yes | low–medium | a classic recurrent baseline with an exact likelihood |
 | Recurrent / attention | `nhp`, `attnhp` | yes, learned | yes | no (quadrature) | high | comparison with NHP / AttNHP |
 | Density-based | `intensity_free` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed |
 
@@ -61,10 +62,11 @@ triggers, and $1/\beta_{d,j}$ is how long the effect lasts. Spline and piecewise
 replace this shape with a flexible one over `arch.kernel.num_knots` knots. All `(D, D)` arrays
 are indexed `[target d, source j]`.
 
-Each composite model combines one
+Every Hawkes model is `HawkesProcess(baseline, kernel, D, *, link=None)` with one
 [`BaselineIntensityModule`](../torchpp/modules/intensity.py) and one
 [`KernelIntensityModule`](../torchpp/modules/intensity.py). Λ is analytical when both modules
-support it.
+support it. The named classes below fix a pair. Any other pair works directly with
+`HawkesProcess` ([Extending](./extending.md#1-decide-what-to-subclass)).
 
 | `model_type` | Class | Λ | Baseline + kernel |
 |---|---|---|---|
@@ -76,10 +78,10 @@ support it.
 | `const_piecewise_hawkes` | `ConstBaselinePiecewiseKernelHawkesProcess` | analytical | constant baseline + piecewise-constant kernel (`arch.kernel.num_knots` bins) |
 | `spline_spline_hawkes` | `SplineBaselineSplineKernelHawkesProcess` | analytical | spline baseline + spline kernel |
 
-Inhibitive variants allow negative kernel values and apply a positivity map to
-$\mu(t) + \sum \phi$. The map is selected by `arch.clamping_fn` (`softplus`, `relu` or `exp`,
-see [`hawkes.py::VALID_CLAMPING_FNS`](../torchpp/tpp/hawkes.py)). With the map, the integral is
-no longer decomposable, so Λ is numerical.
+Inhibitive variants allow negative kernel values and apply a positivity map, the *link*, to
+$\mu(t) + \sum \phi$. It is set with `link=` in Python and `arch.link` in configs (`softplus`,
+`relu` or `exp`, see [`hawkes.py::VALID_LINKS`](../torchpp/tpp/hawkes.py)). `clamping_fn` is a
+deprecated alias. With the link, the integral is no longer decomposable, so Λ is numerical.
 
 | `model_type` | Class | Λ | Baseline + kernel |
 |---|---|---|---|
@@ -116,11 +118,13 @@ have `baseline_values`.
 
 ## Neural TPPs on the shared transformer encoder
 
-These models share a causal transformer encoder
-([`torchpp/modules/nn/`](../torchpp/modules/nn/)) and differ in the intensity head.
-The encoder runs once per batch, and its output parametrizes $\lambda_d$ between observed
-events. $\tau$ denotes the time since the last event. You can construct these models with a
-`TransformerConfig`, or with `D=` to use the default encoder sizes.
+A neural TPP is `NeuralTPP(encoder, head)`. The encoder turns the history after each
+event into a state, and an [`IntensityHead`](../torchpp/modules/nn/heads.py) turns the state into
+$\lambda_d$ on the following interval, as a function of $\tau$, the time since that event. Any
+encoder works with any head ([Extending](./extending.md#1-decide-what-to-subclass)). The models
+below use the transformer encoder ([`torchpp/modules/nn/`](../torchpp/modules/nn/)) with a fixed
+head. You can construct them with a `TransformerConfig`, or with `D=` to use the default encoder
+sizes.
 
 | `model_type` | Class | Λ | Head |
 |---|---|---|---|
@@ -159,6 +163,7 @@ therefore comparable within one regime but not across the two. See
 | `model_type` | Class | Λ | Model |
 |---|---|---|---|
 | `intensity_free` | `IntensityFreeProcess` | density | log-normal mixture over the inter-event time + categorical mark head (Shchur et al., 2020) |
+| `rmtpp` | `RMTPPProcess` | closed form | Recurrent Marked TPP (Du et al., 2016): GRU encoder on event types and log inter-event times, ground intensity $\exp(v^\top h_i + b + w\,(t - t_i))$ times a type softmax $p(d \mid h_i)$; $w$ is one learnable scalar. The paper uses a plain RNN. `SharedSlopeHead` is a variant with per-type rates $\exp(v_d^\top h_i + b_d + w\,\tau)$ and one shared slope, for use with `NeuralTPP` |
 | `nhp` | `NHPProcess` | numerical | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | `attnhp` | `AttNHPProcess` | numerical | Attentive Neural Hawkes Process, continuous-time attention (Yang et al., 2022) |
 
@@ -213,13 +218,16 @@ below.
   nodes that the survival term never sees, which inflates the training likelihood. Setting
   `arch.ci.rule=mc_trapezoidal` switches to random nodes. Predictions and evaluation always use
   fixed nodes, so they are deterministic.
-- `arch.clamping_fn` sets the positivity map of the inhibitive models.
+- `arch.link` sets the positivity map of the inhibitive models.
 - `arch.encoder.*` sets the encoder geometry (`n_layers`, `n_heads`, `n_embd` and `dropout` for
-  the transformer, `hidden_dim` for NHP).
+  the transformer, `hidden_dim` for NHP, and `n_embd`, `n_layers` and `dropout` for the GRU of
+  RMTPP).
+- `arch.head.w_init` sets the initial time slope of RMTPP.
 
 ## References
 
 - A. G. Hawkes. Spectra of some self-exciting and mutually exciting point processes. *Biometrika*, 1971.
+- N. Du, H. Dai, R. Trivedi, U. Upadhyay, M. Gomez-Rodriguez, L. Song. Recurrent Marked Temporal Point Processes: Embedding Event History to Vector. *KDD*, 2016.
 - H. Mei and J. Eisner. The Neural Hawkes Process. *NeurIPS*, 2017.
 - S. Zuo, H. Jiang, Z. Li, T. Zhao, H. Zha. Transformer Hawkes Process. *ICML*, 2020.
 - Q. Zhang, A. Lipani, O. Kirnap, E. Yilmaz. Self-Attentive Hawkes Process. *ICML*, 2020.

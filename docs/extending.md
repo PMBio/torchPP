@@ -12,17 +12,77 @@ Pick the smallest base class that already does what you need.
   `PoissonProcess` in [`torchpp/tpp/baseline.py`](../torchpp/tpp/baseline.py).
   `TemporalPointProcess` itself is the contract root shared by all families. Subclass it only for
   an entirely new family.
-- For a Hawkes-style composite, subclass [`HawkesProcess`](../torchpp/tpp/hawkes.py) and choose a
-  `BaselineIntensityModule` and a `KernelIntensityModule`. Most of the work is already done, and
-  the new class is usually 20-40 lines long.
-- For an inhibitive Hawkes composite, subclass `InhibitiveHawkesProcess`. The CI is numerical, so
-  you mainly select the modules and the clamp.
-- For a transformer-conditioned TPP, subclass
-  [`TransformerParametrizedTPP`](../torchpp/tpp/neural.py) and define the intensity head.
+- For a Hawkes-style model, you do not need a new class. Compose
+  `HawkesProcess(baseline, kernel, D, *, link=None)` from any `BaselineIntensityModule` and
+  `KernelIntensityModule`. With `link="softplus"` (or `"relu"`, `"exp"`, or a callable), kernels
+  may be negative, so they can inhibit, and the cumulative intensity is computed numerically.
+  Write a new module only for a new baseline or kernel shape. A named class such as
+  `ConstBaselineExpKernelHawkesProcess` is a convenience that fixes the pair.
+- For a neural TPP with a new intensity shape, write an
+  [`IntensityHead`](../torchpp/modules/nn/heads.py) and combine it with any encoder as
+  `NeuralTPP(encoder, head)`. The head implements `forward(h)`, which returns its parameters, and
+  `intensity(params, tau)`. If the integral has a closed form, it also implements
+  `integral(params, t_lo, t_hi)` and sets `closed_form = True`. Otherwise it defines
+  `default_ci_config()` for numerical integration. No model class is needed. The example below
+  shows this.
+- For a neural TPP whose intensity is not a function of a per-event state and the elapsed time,
+  for example attention that is re-run at the query time as in `AttNHPProcess`, subclass
+  `IntensityBasedTPP` and implement the intensity hooks directly. `AttNHPProcess` in
+  [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py) is the worked example.
 - For an inter-event-density TPP without an intensity, subclass
   [`DensityBasedTPP`](../torchpp/tpp/base_tpp.py) and root the family with the density hooks
   (`_log_density_time_given_mark` / `_log_survival_time_given_mark` / `_log_prob_mark` /
-  `_event_log_density_sum` / `_draw_next` / `time_mean`), as `IntensityFreeProcess` does.
+  `_event_log_density_sum` / `_draw_next` / `_time_mean_scaled`), as `IntensityFreeProcess` does.
+
+```python
+import torch
+from torchpp import NeuralTPP
+from torchpp.modules.nn import GRUEncoder, IntensityHead
+
+class ExpDecayHead(IntensityHead):
+    """lambda_d(tau) = a_d exp(-b_d tau), with a, b > 0 from the encoder state."""
+    closed_form = True
+
+    def __init__(self, n_in, num_event_types):
+        super().__init__(n_in, num_event_types)
+        self.linear = torch.nn.Linear(n_in, 2 * num_event_types)
+
+    def forward(self, h):
+        return torch.nn.functional.softplus(self.linear(h)).unflatten(-1, (2, self.num_event_types))
+
+    def intensity(self, params, tau):
+        a, b = params[..., 0, :], params[..., 1, :]
+        return a * torch.exp(-b * tau.unsqueeze(-1))
+
+    def integral(self, params, t_lo, t_hi):
+        a, b = params[..., 0, :], params[..., 1, :].clamp_min(1e-6)  # finite on the zeros column
+        return a / b * (1 - torch.exp(-b * (t_hi - t_lo)))
+
+model = NeuralTPP(GRUEncoder(num_event_types=3, n_embd=16), ExpDecayHead(16, 3))
+```
+
+`intensity` and `integral` must stay finite at `params = 0`. The column for "no event yet" is all
+zeros. It is never scored without an origin, but it is still evaluated.
+
+A Hawkes model with an existing or a new module is a direct composition.
+
+```python
+from torchpp import HawkesProcess
+from torchpp.modules.intensity import SplineBaselineModule, ExpKernelModule
+
+model = HawkesProcess(
+    SplineBaselineModule(3, num_knots=10, delta_t=0.5),
+    ExpKernelModule(3, constrained=False),   # alpha may be negative
+    D=3,
+    link="softplus",                          # lambda = softplus(baseline + kernel)
+)
+```
+
+A new kernel subclasses `KernelIntensityModule` and implements the intensity at query times and,
+for additive models, its closed-form integral. A new baseline subclasses `BaselineIntensityModule`
+in the same way. The base classes provide looped defaults for the batched forms
+(`intensities_at_queries`, `cumulative_intensity_at`). Override them with vectorised versions for
+speed.
 
 If your model needs new shared infrastructure, such as a new spline variant or a new kernel
 module, put it in [`torchpp/modules/intensity.py`](../torchpp/modules/intensity.py) or
@@ -80,6 +140,36 @@ only option when the intensity has no closed-form integral.
 For neural and transformer-based heads, also consider overriding
 `_event_intensities(ts) -> (B, L)`. It lets you compute the intensities of the observed types
 directly from the cached encoder output, without materializing the full `(B, L, D)` tensor.
+
+### Public methods and their hooks
+
+The public methods (`likelihood`, `intensity`, `density_joint`, `time_mean`, `sample`, …)
+are defined once on the family bases. Each one checks its input, converts native times to
+the model's internal units (the same conversion as the event times), shares one cache scope for the whole call, calls
+a hook, and converts the result back. A model implements only hooks, which receive and return
+**internal (scaled) units**. Defining a public method on a model raises a `TypeError` that
+names the hook to implement instead.
+
+| Public method | Intensity family hook | Density family hook |
+|---|---|---|
+| `intensity(t, ts)` | `_intensities_at_queries(query_times, ts)` (required) | `_hazard_scaled(t, ts)` (optional, diagnostic) |
+| `cumulative_intensity(T, ts, T_low)` | `_closed_form_ci` / `_interval_ci`, or a numerical `_default_ci_config()` | — |
+| `likelihood`, `loss` | built from the intensity and Λ hooks | `_event_log_density_sum`, `_log_survival_time_given_mark`, `_log_prob_mark` |
+| `density_*`, `prob_mark*`, `survival_time`, `cdf_time` | built from the intensity and Λ hooks | `_log_density_time_given_mark`, `_log_survival_time_given_mark`, `_log_prob_mark` |
+| `time_mean` | grid over the predictive density | `_time_mean_scaled(ts)` (required) |
+| `time_quantile` | grid or closed-form inverse (`_inverse_marginal_cumulative_intensity`) | bisection on the CDF |
+| `sample` | `_sample_inversion` / `_sample_thinning` (override for a closed-form sampler) | `_draw_next(ts, rng)` (required) |
+| `regularization` | `_regularization(ts)` (optional, default 0) | `_regularization(ts)` |
+
+A new model *family* — a different way to define the likelihood — is a new base class that
+sets `_defines_contract = "all"` and defines the public methods itself.
+
+Input value checks (`t >= T_obs`, event types below `D`, `0 <= T_low <= T`) need a host sync
+on GPU. Switch them off for the current thread with `torchpp.set_validation(False)` or for a
+block with `with torchpp.validation(False):`. `fit()` checks the training and validation data
+once before training and then trains without them (`fit(..., validate_every_step=True)` keeps
+them on every step). With checks off, an event type `>= D` is an `IndexError` on CPU and a
+device-side assert on CUDA.
 
 ## 3. Respect the terminating contract
 

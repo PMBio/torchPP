@@ -3,90 +3,84 @@
 *This page is for contributors. Users should start with the [introduction](./introduction.md)
 and the [notation](./notation.md).*
 
-This page explains how `torchpp` represents temporal point processes internally. It covers the
-abstract base class, the predictive, likelihood and sampling contract that every model exposes,
-the modular composition of Hawkes processes, and the handling of terminating processes.
+This page explains how `torchpp` is built. It covers the four layers from the public contract down
+to the building blocks, the hooks that a model implements, how Hawkes and neural models are
+composed, how evaluation, caching and validation fit in, and the handling of terminating
+processes.
+
+## Layers
+
+```
+contract   TemporalPointProcess / AutoregressiveTPP          public methods, defined once
+             └─ validate input → native to internal time → open a cache scope → hook → convert back
+families   IntensityBasedTPP          DensityBasedTPP         how the likelihood is built
+composition  BaselineTPP · HawkesProcess(baseline, kernel, D, link=…) · NeuralTPP(encoder, head)
+             AttNHPProcess · IntensityFreeProcess (special cases, see below)
+modules    baselines · kernels (modules/intensity.py)    encoders · heads (modules/nn/)
+utils      event data · splines · quadrature · grids · single pass · cache scope · validation
+```
+
+A model implements the hooks of its family. It never defines a public method, and doing so raises
+a `TypeError` that names the hook. The hook table is in
+[Extending](./extending.md#public-methods-and-their-hooks).
 
 ## Class hierarchy
 
 ```
-TemporalPointProcess                (torchpp/tpp/base_tpp.py — abstract root: the contract)
-└── AutoregressiveTPP               (torchpp/tpp/base_tpp.py — shared next-event likelihood factorization)
-    ├── IntensityBasedTPP           (torchpp/tpp/base_tpp.py — the intensity harness)
-    │   ├── BaselineTPP             (torchpp/tpp/baseline.py)
-    │   │   ├── PoissonProcess
-    │   │   ├── LogLinearPoissonProcess
-    │   │   ├── SplinePoissonProcess
-    │   │   └── PiecewisePoissonProcess
-    │   ├── HawkesProcess           (torchpp/tpp/hawkes.py, ABC: baseline + kernel)
-    │   │   ├── ConstBaselineExpKernelHawkesProcess
-    │   │   ├── LogLinearBaselineExpKernelHawkesProcess
-    │   │   ├── SplineBaselineExpKernelHawkesProcess
-    │   │   ├── ConstBaselineSplineKernelHawkesProcess
-    │   │   ├── SplineBaselineSplineKernelHawkesProcess
-    │   │   └── …                   (full list in models.md)
-    │   ├── InhibitiveHawkesProcess (sum-then-clamp; numerical CI)
-    │   │   ├── InhibitiveConstBaselineExpKernelHawkesProcess
-    │   │   ├── InhibitiveSplineBaselineExpKernelHawkesProcess
-    │   │   ├── InhibitiveSplineBaselineSplineKernelHawkesProcess
-    │   │   ├── InhibitiveSplineBaselineMLPKernelHawkesProcess
-    │   │   └── InhibitiveSplineBaselineMLPSplineKernelHawkesProcess
-    │   └── NeuralParametrizedTPP   (torchpp/tpp/neural.py)
-    │       ├── TransformerParametrizedTPP
-    │       │   ├── NeuralPoissonProcess
-    │       │   ├── NeuralLogLinearProcess
-    │       │   ├── NeuralSplineProcess
-    │       │   ├── NeuralPiecewiseConstantProcess
-    │       │   ├── NeuralMLPProcess
-    │       │   ├── THPProcess
-    │       │   └── SAHPProcess
-    │       ├── NHPProcess
-    │       └── AttNHPProcess
-    └── DensityBasedTPP             (torchpp/tpp/base_tpp.py — inter-event-density family)
-        └── IntensityFreeProcess    (torchpp/tpp/neural.py — log-normal mixture)
+TemporalPointProcess                (tpp/base_tpp.py — the contract)
+└── AutoregressiveTPP               (tpp/base_tpp.py — next-event factorisation of the likelihood)
+    ├── IntensityBasedTPP           (tpp/base_tpp.py — intensity family)
+    │   ├── BaselineTPP             (tpp/baseline.py — no history)
+    │   │   ├── PoissonProcess · LogLinearPoissonProcess
+    │   │   └── SplinePoissonProcess · PiecewisePoissonProcess
+    │   ├── HawkesProcess           (tpp/hawkes.py — link(baseline + kernel); link=None is additive)
+    │   │   ├── ConstBaselineExpKernelHawkesProcess · SplineBaselineSplineKernelHawkesProcess · …
+    │   │   └── InhibitiveHawkesProcess (a HawkesProcess with a link)
+    │   │       └── InhibitiveConstBaselineExpKernelHawkesProcess · …
+    │   ├── NeuralTPP               (tpp/neural.py — encoder + IntensityHead)
+    │   │   ├── NeuralPoissonProcess · NeuralLogLinearProcess · NeuralSplineProcess
+    │   │   ├── NeuralPiecewiseConstantProcess · NeuralMLPProcess · THPProcess · SAHPProcess
+    │   │   ├── NHPProcess          (continuous-time LSTM encoder + CTLSTMHead)
+    │   │   └── RMTPPProcess        (GRU encoder + RMTPPHead)
+    │   └── AttNHPProcess           (tpp/neural.py — attention re-run at the query time)
+    └── DensityBasedTPP             (tpp/base_tpp.py — inter-event density family)
+        └── IntensityFreeProcess    (tpp/neural.py — log-normal mixture)
 ```
 
 The diagram below shows the same tree as a [Mermaid](https://mermaid.js.org/) class diagram,
-which renders in the GitHub and VS Code previews.
+which renders in the GitHub and VS Code previews. The full list of named models is in
+[Models](./models.md). The named Hawkes and neural classes are fixed compositions. They only
+choose a baseline and a kernel, or an encoder and a head, and pass their settings on.
 
 ```mermaid
 classDiagram
     class TemporalPointProcess {
         <<abstract nn.Module>>
-        +D, seed, terminating, has_origin
-        +time_scale (buffer)
-        +predictable_mask (buffer)
-        +likelihood(ts, log)*
-        +sample(ts, ...)*
-        +density_joint() / density_time()
-        +cdf_time() / survival_time()
-        +prob_mark() / prob_mark_given_time()
-        +time_mean() / time_quantile()
+        +likelihood() loss() sample()
+        +density_joint() density_time()
+        +cdf_time() survival_time()
+        +prob_mark() prob_mark_given_time()
+        +time_mean() time_quantile()
+        +conditioned_on(ts)
     }
     class AutoregressiveTPP {
         <<abstract>>
-        next-event factorization
-        +likelihood() +loss()
+        next-event factorisation
     }
     class IntensityBasedTPP {
         <<abstract>>
-        +intensity(t, ts)
-        +cumulative_intensity(T, ts)
-        +ci_config / use_ci
-        +sampling_config / use_sampling
+        +intensity() cumulative_intensity()
+        +ci_config · sampling_config
     }
     class DensityBasedTPP {
         <<abstract>>
-        f(tau) + mark head
+        p(tau) and p(type)
     }
     class HawkesProcess {
-        <<abstract>> baseline + kernel
+        baseline · kernel · link
     }
-    class InhibitiveHawkesProcess {
-        <<abstract>> sum-then-clamp
-    }
-    class NeuralParametrizedTPP {
-        <<abstract>> encoder + head
+    class NeuralTPP {
+        encoder · head
     }
 
     TemporalPointProcess <|-- AutoregressiveTPP
@@ -94,36 +88,17 @@ classDiagram
     AutoregressiveTPP <|-- DensityBasedTPP
     IntensityBasedTPP <|-- BaselineTPP
     IntensityBasedTPP <|-- HawkesProcess
-    IntensityBasedTPP <|-- InhibitiveHawkesProcess
-    IntensityBasedTPP <|-- NeuralParametrizedTPP
+    IntensityBasedTPP <|-- NeuralTPP
+    IntensityBasedTPP <|-- AttNHPProcess
     DensityBasedTPP <|-- IntensityFreeProcess
-
+    HawkesProcess <|-- InhibitiveHawkesProcess
     BaselineTPP <|-- PoissonProcess
-    BaselineTPP <|-- LogLinearPoissonProcess
-    BaselineTPP <|-- SplinePoissonProcess
-    BaselineTPP <|-- PiecewisePoissonProcess
-
     HawkesProcess <|-- ConstBaselineExpKernelHawkesProcess
-    HawkesProcess <|-- SplineBaselineExpKernelHawkesProcess
-    HawkesProcess <|-- SplineBaselineSplineKernelHawkesProcess
-    HawkesProcess <|-- ConstBaselineSplineKernelHawkesProcess
-
     InhibitiveHawkesProcess <|-- InhibitiveConstBaselineExpKernelHawkesProcess
-    InhibitiveHawkesProcess <|-- InhibitiveSplineBaselineExpKernelHawkesProcess
-    InhibitiveHawkesProcess <|-- InhibitiveSplineBaselineSplineKernelHawkesProcess
-    InhibitiveHawkesProcess <|-- InhibitiveSplineBaselineMLPKernelHawkesProcess
-    InhibitiveHawkesProcess <|-- InhibitiveSplineBaselineMLPSplineKernelHawkesProcess
-
-    NeuralParametrizedTPP <|-- TransformerParametrizedTPP
-    NeuralParametrizedTPP <|-- NHPProcess
-    NeuralParametrizedTPP <|-- AttNHPProcess
-    TransformerParametrizedTPP <|-- NeuralPoissonProcess
-    TransformerParametrizedTPP <|-- NeuralLogLinearProcess
-    TransformerParametrizedTPP <|-- NeuralSplineProcess
-    TransformerParametrizedTPP <|-- NeuralPiecewiseConstantProcess
-    TransformerParametrizedTPP <|-- NeuralMLPProcess
-    TransformerParametrizedTPP <|-- THPProcess
-    TransformerParametrizedTPP <|-- SAHPProcess
+    NeuralTPP <|-- NeuralSplineProcess
+    NeuralTPP <|-- THPProcess
+    NeuralTPP <|-- NHPProcess
+    NeuralTPP <|-- RMTPPProcess
 ```
 
 `TemporalPointProcess` is the abstract `nn.Module` root. It holds only the part of the contract
@@ -136,14 +111,14 @@ optimization loop.
 ## What every model exposes
 
 The uniform API is the **predictive, likelihood and sampling contract**, not the intensity. Every
-model, whether intensity-based or density-based, implements the same methods. Their signatures
-are listed in the [API reference](./api_reference.md#base-classes) and their definitions in
+model, whether intensity-based or density-based, answers the same calls. Their signatures are
+listed in the [API reference](./api_reference.md#base-classes) and their definitions in
 [Notation](./notation.md). Only `likelihood` and `sample` are abstract. The other methods have
 generic fallbacks that follow from the decomposition identities, and each family base class
 overrides the parts it can compute directly. The intensity family realizes them from
 $\lambda_d(t \mid \mathcal{H}_t)$ as follows:
 
-| Method | Intensity-family realization |
+| Method | Intensity-family realisation |
 |---|---|
 | `likelihood` | $\sum_{i \in \mathcal{I}} \log \lambda_{m_i}(t_i) - \sum_d \Lambda_d(t_s, T)$ |
 | `density_joint` | $\lambda_d(t)\,S(t)$ |
@@ -163,21 +138,24 @@ use the post-jump intensity $\lambda(t^+)$.
 
 Every model **owns its time normalization**. The public methods (`likelihood`, `density_*`,
 `intensity`, `cumulative_intensity`, `time_mean`, `time_quantile`, `sample`) accept and return
-times in the **native units** of the dataset, for example days. The entire computational core,
-however, runs in **scaled units** `t / s`, where `s = model.time_scale`.
+times in the **native units** of the dataset, for example days. The hooks, however, run in
+**internal units** $t / s$, where $s$ = `model.time_scale`.
 
-- `time_scale` is a scalar float **buffer** on `TemporalPointProcess`. It is therefore saved in
-  the `state_dict` and moves with `.to(device)`. It defaults to `1.0`, which leaves all times
+- `time_scale` is a scalar float **buffer** on `TemporalPointProcess`. It is saved in the
+  `state_dict` and moves with `.to(device)`. It defaults to `1.0`, which leaves all times
   unchanged.
-- After construction, `create_model(...)` sets `s` to the **mean inter-event time of the training
-  set**. It also rescales every data-driven initialization statistic into scaled units, so that
-  spline knots and baselines are placed where the scaled core evaluates them. A checkpoint that
-  carries its own `time_scale` overrides this value on load. A checkpoint without the buffer
-  keeps the value set by `create_model`.
-- The public shell normalizes the inputs on entry (`t / s`) and converts back on exit. Densities
-  per unit time pick up a `− log s` Jacobian per scored event, while dimensionless quantities
-  (survival, CDF, mark probabilities) are unchanged. `time_mean` and `time_quantile` return
-  times in native units.
+- After construction, `create_model(..., dataset_stats=...)` sets $s$ to the **mean inter-event
+  time of the training set**. It also expresses every data-driven initial value in internal
+  units, so that spline knots and baselines are placed where the hooks evaluate them. A
+  checkpoint that carries its own `time_scale` overrides this value on load. A checkpoint without
+  the buffer keeps the value set by `create_model`.
+- One conversion, `TemporalPointProcess._to_internal_time`, maps every native time (queries, `T`,
+  `T_low`, `T_obs`) with exactly the same operation and dtype as the event times. Equal native
+  times therefore stay equal, and a query at an event time never lands just before or after that
+  event.
+- Densities per unit time pick up a $-\log s$ term per scored event on the way out, while
+  dimensionless quantities (survival, CDF, mark probabilities) are unchanged. `time_mean` and
+  `time_quantile` return times in native units.
 
 Because the model reports its quantities in native units directly, the evaluation metrics read
 `model.time_scale` and not a dataset-level factor. Datasets emit **raw native-unit** times and
@@ -185,20 +163,45 @@ apply no scaling of their own (see [Data → Time units](./data.md#time-units)).
 
 ## Token roles and origin
 
-`create_model` sets two dataset properties on every model. The first is `predictable_mask`, a
-`(D,)` bool buffer that is `False` for context types. The second is `has_origin`. Both are
-defined in [Notation → Token roles](./notation.md#token-roles) and
-[Notation → Origin](./notation.md#origin-first-event-conditioning). Neural heads have no learned
-prior parameter. Without an origin, the empty-history state is a column of zeros at index 0,
-which is never scored.
+A model carries `token_roles`, a `TokenRoles(has_origin, context_types, ignored_types)`. The
+predictable types are stored as a `predictable_mask` buffer, a `(D,)` bool tensor that is `False`
+for context types, and `has_origin` decides whether time 0 starts the history. Their meaning is
+defined once in [Notation → Token roles](./notation.md#token-roles) and
+[Notation → Origin](./notation.md#origin-first-event-conditioning). Without an origin, the
+"no event yet" state of a neural model is a column of zeros that is never scored. With an origin,
+encoders that prepend a `<bos>` token place it at time 0, and the attention masks always show it
+to every event and query. Real events keep the strictly-before rule.
+
+## Caching, validation and single pass
+
+- **Cache scope** ([`utils/cache_scope.py`](../torchpp/utils/cache_scope.py)). Every public
+  method opens a scope or joins the caller's scope, for example with
+  `with model.conditioned_on(ts):`. Values computed from a batch, such as the rescaled batch, the
+  encoder output of a neural model or the per-type table of the MLP-spline kernel, are stored
+  under the identity of the batch object and reused within the scope. An entry is also bound to
+  the grad mode, the training flag and the versions of the parameters and batch tensors, so
+  changing any of them recomputes it. Nothing is keyed on tensor content, so a lookup never
+  synchronizes with the GPU.
+- **Validation** ([`utils/validation.py`](../torchpp/utils/validation.py)). The checks that read
+  tensor values (event type < D, t ≥ `T_obs`, `T_low` ≤ T) can be switched off per thread with
+  `torchpp.set_validation(False)` or `with torchpp.validation(False):`. Shape and type checks
+  always run. `fit()` checks all data once and then trains without them.
+- **Single-pass evaluation** ([`utils/single_pass.py`](../torchpp/utils/single_pass.py)).
+  `evaluate_tpp(method="auto")` runs a model once over each full sequence and reads every
+  next-event quantity from it (the intensity at each target and Λ over the interval before it),
+  instead of running the model once per prefix. It supports every intensity model. `auto` uses it
+  where it is faster, namely for Poisson models and for models with a per-interval Λ (additive
+  Hawkes, `NeuralTPP` models, NHP and AttNHP). It keeps the per-prefix path for inhibitive Hawkes
+  models, where the global quadrature costs the same either way (`method="single_pass"` forces
+  the single pass), and for IntensityFree and the grid metrics.
 
 ## Subclass contract
 
-An intensity model subclasses `IntensityBasedTPP` and overrides one required hook.
+An intensity model subclasses `IntensityBasedTPP` and implements one required hook.
 
 - `_intensities_at_queries(query_times, ts) -> (B, Q, D)` computes the raw intensity at
-  arbitrary query times, before termination masking. The base class wraps it in
-  [`intensity()`](../torchpp/tpp/base_tpp.py) and applies the termination mask there. A
+  arbitrary query times, in internal units, before termination masking. The base class wraps it
+  in [`intensity()`](../torchpp/tpp/base_tpp.py) and applies the termination mask there. A
   single-query evaluation is computed as `_intensities_at_queries(t.unsqueeze(1), ts).squeeze(1)`.
   The hook is enforced at subclass creation.
 
@@ -216,7 +219,7 @@ Concrete models *should* override the following hooks when this is tractable:
   `[T_low or 0, T]`. It is selected when the `CIConfig` of the model is `closed_form`, which is
   the default. The base class folds termination into the per-type upper limit
   `min(T, t_term_d)`, so these hooks never need to inspect termination times. A model without a
-  closed form declares numerical integration through `_default_ci_config()` instead (see below).
+  closed form returns a numerical `CIConfig` from `_default_ci_config()` instead (see below).
 - `_event_intensities(ts) -> (B, L)` computes the intensity of the observed type at every
   position directly, when this is possible without materializing the full `(B, L, D)` tensor.
   The neural models override it for efficiency. The base class handles padding, log-clamping and
@@ -224,30 +227,35 @@ Concrete models *should* override the following hooks when this is tractable:
 
 A density model subclasses `DensityBasedTPP` instead. It roots the family by implementing the
 density hooks (`_log_density_time_given_mark`, `_log_survival_time_given_mark`,
-`_log_prob_mark`, `_event_log_density_sum`, `_draw_next`, `time_mean`), and no intensity is
-involved.
+`_log_prob_mark`, `_event_log_density_sum`, `_draw_next`, `_time_mean_scaled`), and no intensity is
+involved. The complete hook table is in
+[Extending](./extending.md#public-methods-and-their-hooks).
 
 ## Numerical vs closed-form cumulative intensity
 
-The scheme for the cumulative intensity is a value object, `CIConfig`. A call argument takes
-precedence over an active `use_ci(cfg)` context, which in turn takes precedence over the model's
-`_default_ci_config()`. `cumulative_intensity` dispatches on the resolved config.
+The integration scheme is a value object, `CIConfig`. A call argument takes precedence over an
+active `use_ci(cfg)` context, which takes precedence over the `ci_config` of the model
+(a constructor argument, or `arch.ci.*` in configs), which in turn takes precedence over its
+`_default_ci_config()`. The scheme is saved with the model. `cumulative_intensity` dispatches on
+the resolved config.
 
 - The closed-form mode (`CIConfig(mode="closed_form")`) dispatches to the analytic per-interval
-  hook of the model (`_interval_ci` / `_closed_form_ci`). All Hawkes and Baseline composites and
-  the closed-form neural heads use it.
+  hook of the model (`_interval_ci` / `_closed_form_ci`). Poisson models, additive Hawkes models
+  and the closed-form neural heads use it.
 - The numerical mode (`CIConfig(mode="numerical", ...)`) uses quadrature via
   [`numerical_integration`](../torchpp/utils/math.py). `placement` selects either per-interval
   integration with knots at the events (`interval`) or a fixed budget of points over the whole
   window (`global`). `rule` ∈ `{"trapezoidal", "mc", "mc_trapezoidal"}` and `n_points` (default
   `100`) set the quadrature. We use it when the intensity has no closed-form integral, for
   example for `InhibitiveHawkesProcess`, the MLP-kernel composites and the numerical neural heads
-  (NHP, AttNHP, MLP, THP/SAHP).
+  (NHP, AttNHP, MLP, THP/SAHP). The first node of an interval that starts at an event uses the
+  post-jump intensity, so the interval rule converges at second order.
 
-Each family sets its default through `_default_ci_config()`. Most families use the closed form,
-and the numerical families declare their scheme explicitly. Wrapping a block in
+Each family sets its default through `_default_ci_config()`. Wrapping a block in
 `with model.use_ci(cfg):` redirects every CI call inside the block without modifying the model.
-The evaluation harness uses this to force a high-precision scheme.
+The evaluation harness uses this to force a high-precision scheme. Predictive queries
+(`density_*`, `survival_time`, `cdf_time`) use a deterministic rule even when training uses a
+random one.
 
 To invert a numerical CI (for sampling and quantile prediction), the base class builds an
 [`IntensityGrid`](../torchpp/utils/math.py) once and inverts it by linear interpolation in O(1)
@@ -255,110 +263,80 @@ per query. This avoids repeating the numerical integration inside a Newton loop.
 
 ## Hawkes composition
 
-The Hawkes models in `torchpp/tpp/hawkes.py` are assembled from two reusable building blocks,
-which are defined in [`torchpp/modules/intensity.py`](../torchpp/modules/intensity.py).
+A Hawkes model is `HawkesProcess(baseline, kernel, D, *, link=None)` with two reusable building
+blocks, which are defined in [`torchpp/modules/intensity.py`](../torchpp/modules/intensity.py).
 
 - `BaselineIntensityModule` is the exogenous component $\mu_d(t)$. Its concrete subclasses are
   `ConstantBaselineModule`, `LogLinearBaselineModule`, `SplineBaselineModule` and
   `PiecewiseConstantBaselineModule`.
 - `KernelIntensityModule` is the endogenous, self-exciting component
-  $\sum_{i: t_i < t} \phi_{m_i, d}(t - t_i)$. Its concrete subclasses are `ExpKernelModule`,
+  $\sum_{i: t_i < t} \phi_{d, m_i}(t - t_i)$. Its concrete subclasses are `ExpKernelModule`,
   `SplineKernelModule`, `PiecewiseConstantKernelModule`, `MLPSplineKernelModule` and
   `MLPKernelModule`.
 
 ```
-HawkesProcess(D, baseline=Baseline(...), kernel=Kernel(...))
-  intensity(t)   = baseline(t) + kernel(t)
-  CI([0, T])     = baseline.CI(0, T) + kernel.CI(0, T)   (analytical when both modules support it)
+link=None    λ_d(t) = μ_d(t) + Σ φ_{d,m_i}(t − t_i)        Λ closed form (sum of module integrals)
+link=g       λ_d(t) = g(μ_d(t) + Σ φ_{d,m_i}(t − t_i))     kernels may be negative; Λ numerical
 ```
 
-```mermaid
-flowchart LR
-    subgraph hp["HawkesProcess (abstract)"]
-        SUM["λ(t) = baseline(t) + kernel(t)<br/>CI = baseline.CI + kernel.CI"]
-    end
-    subgraph bl["BaselineIntensityModule (exogenous)"]
-        B1["ConstantBaselineModule"]
-        B2["LogLinearBaselineModule"]
-        B3["SplineBaselineModule"]
-        B4["PiecewiseConstantBaselineModule"]
-    end
-    subgraph kn["KernelIntensityModule (self-excitation)"]
-        K1["ExpKernelModule"]
-        K2["SplineKernelModule"]
-        K3["PiecewiseConstantKernelModule"]
-        K5["MLPKernelModule"]
-        K6["MLPSplineKernelModule"]
-    end
-    bl --> SUM
-    kn --> SUM
-```
+`g` is `"softplus"`, `"relu"`, `"exp"` or a callable (`arch.link` in configs). The modules
+evaluate many query times and many intervals at once (`intensities_at_queries`,
+`cumulative_intensity_at`, `interval_cumulative_intensity`). The per-interval Λ of the exponential
+kernel costs O(L·D²) with a running sum instead of one term per pair of events.
 
 A concrete Hawkes class is essentially a declaration of which baseline and which kernel to
-instantiate. The combinatorial model zoo (`spline_exp_hawkes`, `const_spline_hawkes`,
-`spline_spline_hawkes`, …) is generated from this small set of orthogonal modules, and the
-models are not written by hand one by one.
+instantiate. The named classes (`ConstBaselineExpKernelHawkesProcess`,
+`InhibitiveSplineBaselineSplineKernelHawkesProcess`, …) only select the modules. You build any
+other pair directly with `HawkesProcess`. The combinatorial model zoo is generated from this
+small set of orthogonal modules, and the models are not written by hand one by one.
 
-`InhibitiveHawkesProcess` wraps the *sum* in a function that enforces positivity,
-$\mathrm{clamp}(\mu(t) + \kappa(t))$. This function is `softplus`, `relu` or `exp`, and the full
-list is in [`hawkes.py::VALID_CLAMPING_FNS`](../torchpp/tpp/hawkes.py). Because the clamp is
-non-linear, the CI no longer decomposes into the two modules and is computed numerically. This
-allows "inhibitive" behavior, where some kernel weights are negative.
-
-The bottom of `hawkes.py` contains a list of thin compositions that select specific
-baseline/kernel pairs. You add a new composition by writing one such class and registering it
-(see [Extending](./extending.md)).
+`InhibitiveHawkesProcess` is a `HawkesProcess` with a link. The link wraps the *sum* in a
+function that enforces positivity. The full list is in
+[`hawkes.py::VALID_LINKS`](../torchpp/tpp/hawkes.py). Because the link is non-linear, the CI no
+longer decomposes into the two modules and is computed numerically. This allows "inhibitive"
+behavior, where some kernel weights are negative.
 
 ## Neural TPPs
 
-`NeuralParametrizedTPP` (in [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py)) couples a
-sequence encoder with a parametric inter-event intensity head. The encoder is the causal
-transformer in [`torchpp/modules/nn/`](../torchpp/modules/nn/). For each event position, the
-encoder produces a vector of head parameters, and the head defines $\lambda_d(t)$ for $t$ between
-that event and the next.
-
-`TransformerParametrizedTPP` adds caching of these parameters per batch. The transformer runs
-once per batch, and intensity and CI queries at arbitrary times look up the parameters of the
-current inter-event interval. **Any change to the caching or lookup logic must preserve causal
-semantics for simultaneous events and for time queries between observed events.** Validate such
-changes with the targeted neural-model tests, and not only with the generic matrix. The cache is
-keyed on the scaled *content* of the batch, so the batches that the time-unit shell rescales on
-every call still hit the cache (see [Time units](#time-units)).
+`NeuralTPP(encoder, head)` ([`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py)) combines any
+[`SequenceEncoder`](../torchpp/modules/nn/encoder.py) with any
+[`IntensityHead`](../torchpp/modules/nn/heads.py). After event $i$, the encoder gives a state
+$h_i$. The head turns this state into parameters and defines $\lambda_d(t)$ as a function of
+$\tau = t - t_i$. `NeuralTPP` implements the intensity hooks once. A head with a closed-form
+`integral` gets a closed-form Λ, and the other heads are integrated with the
+`default_ci_config()` of the head.
 
 ```mermaid
 flowchart LR
-    subgraph npp["NeuralParametrizedTPP (abstract)"]
-        FLOW["history → encoder → h_i → head → λ(t) / p(τ)"]
-    end
     subgraph enc["SequenceEncoder (modules/nn)"]
-        E1["Transformer (causal self-attn)"]
+        E1["TransformerEncoder"]
         E2["GRUEncoder"]
-        E3["ContTimeLSTMEncoder (NHP)"]
-        E4["AttNHPEncoder"]
+        E3["ContTimeLSTMEncoder"]
     end
-    subgraph head["Intensity / distribution heads"]
-        H1["Poisson · LogLinear · PiecewiseConstant"]
-        H2["Spline · MLPIntensity"]
-        H3["THP · SAHP"]
-        H4["LogNormalMixture (intensity-free)"]
+    subgraph head["IntensityHead (modules/nn/heads.py)"]
+        H1["closed-form Λ: Poisson · LogLinear · Spline · PiecewiseConstant · RMTPP"]
+        H2["numerical Λ: MLP · THP · SAHP · CTLSTM"]
     end
-    enc --> FLOW
-    head --> FLOW
+    enc -->|"h_i"| NT["NeuralTPP: λ_d(t) = head(h_i, t − t_i)"]
+    head --> NT
 ```
 
-The `thp`, `sahp`, `nhp` and `attnhp` types keep their original intensity heads with a numerical
-CI. `intensity_free` is ported as a `DensityBasedTPP`. All of them still subclass
-`TemporalPointProcess`, so the evaluation treats them identically through the contract.
+The named models are fixed pairs. They are the transformer encoder with the Poisson, log-linear,
+spline, piecewise-constant, MLP, THP or SAHP head, the continuous-time LSTM with the CTLSTM head
+(NHP), and a GRU with the RMTPP head.
 
-We implement the following concrete heads:
+Two neural models are not encoder/head pairs.
 
-- `NeuralPoissonProcess` has a constant intensity per interval.
-- `NeuralLogLinearProcess` has a log-linear intensity with an analytical CI.
-- `NeuralSplineProcess` has a linear-spline intensity with an analytical CI.
-- `NeuralPiecewiseConstantProcess` has a piecewise-constant intensity.
-- `NeuralMLPProcess` has an MLP-parametrized intensity with a numerical CI.
-- `THPProcess` and `SAHPProcess` implement the THP and SAHP intensity heads, which use a
-  scaled-softplus intensity with a numerical CI.
+- `AttNHPProcess` gets the state at a query time by re-running attention with an embedding of that
+  query time. Its intensity is therefore not a function of a per-event state and $\tau$, and the
+  model implements the intensity hooks itself, with a numerical Λ.
+- `IntensityFreeProcess` models the inter-event density $p(\tau)$ (a log-normal mixture) and the
+  type distribution directly, as a `DensityBasedTPP`. There is no intensity head to plug in.
+
+Both share the private encoder plumbing in `_NeuralEncoderMixin`, which holds the encoder, the
+per-call parameter cache and the causal lookup. **Any change to the lookup must preserve causal
+semantics for simultaneous events and for time queries between observed events.** Validate such
+changes with the targeted neural-model tests, and not only with the generic matrix.
 
 ## Terminating mode
 
@@ -505,10 +483,11 @@ sequenceDiagram
 |---|---|---|
 | Contract root + family realizations | `TemporalPointProcess` → `IntensityBasedTPP` / `DensityBasedTPP` | New models implement only their parametrization and roots. Likelihood, sampling and evaluation are inherited. |
 | Analytical *or* numerical CI behind one call | `cumulative_intensity` + `CIConfig` | Closed-form and integration models share one likelihood path. |
-| Composition over inheritance | baseline ⊕ kernel; encoder ⊕ head | The model zoo is built combinatorially from a few orthogonal modules. |
+| Public methods defined once | contract layer + hooks | Unit conversion, checks and caching live in one place, and a model writes only hooks. |
+| Composition over inheritance | `HawkesProcess(baseline, kernel, D, *, link=None)`; `NeuralTPP(encoder, head)` | The model zoo is built combinatorially from a few orthogonal modules. |
 | Model-owned time normalization | `time_scale` buffer | Data stays in raw native units, and the same config generalizes across time scales. |
 | Causality-aware tensor container | `BatchedMVEventData` (`EventSequence`/TensorDict) | The masking and padding contract is defined in one place and not re-derived in each model. |
-| String → class registries | `create_model`, `DATASET_REGISTRY` | The CLI and configs stay declarative, and extending the library means registering a class. |
+| String → class registries | `register_model`, `register_dataset` | The CLI and configs stay declarative, and extending the library means registering a class. |
 | Typed, composable, fail-loud config | `FitConfig` + OmegaConf presets | Runs are reproducible, presets can be stacked, and typos are rejected up front. |
 
 ## File map (where things live)
@@ -519,11 +498,17 @@ sequenceDiagram
 | Poisson family | [`torchpp/tpp/baseline.py`](../torchpp/tpp/baseline.py) |
 | Hawkes composites | [`torchpp/tpp/hawkes.py`](../torchpp/tpp/hawkes.py) |
 | Neural TPPs | [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py) |
+| Hawkes accessors (kernel values, branching matrix) | [`torchpp/tpp/_inspection.py`](../torchpp/tpp/_inspection.py) |
 | Baseline/kernel modules | [`torchpp/modules/intensity.py`](../torchpp/modules/intensity.py) |
-| Causal transformer | [`torchpp/modules/nn/`](../torchpp/modules/nn/) |
+| Encoders | [`torchpp/modules/nn/`](../torchpp/modules/nn/) |
+| Intensity heads | [`torchpp/modules/nn/heads.py`](../torchpp/modules/nn/heads.py) |
+| Cache scope | [`torchpp/utils/cache_scope.py`](../torchpp/utils/cache_scope.py) |
+| Validation switch | [`torchpp/utils/validation.py`](../torchpp/utils/validation.py) |
+| Single-pass evaluation | [`torchpp/utils/single_pass.py`](../torchpp/utils/single_pass.py) |
 | Event containers, padding/masks | [`torchpp/utils/event_data.py`](../torchpp/utils/event_data.py) |
 | Bucket/dynamic batching | [`torchpp/utils/batching.py`](../torchpp/utils/batching.py) |
 | Math utilities | [`torchpp/utils/math.py`](../torchpp/utils/math.py) |
 | Evaluation metrics | [`torchpp/utils/evaluation.py`](../torchpp/utils/evaluation.py) |
-| Datasets | [`torchpp/data/`](../torchpp/data/) |
+| Datasets, event-table I/O | [`torchpp/data/`](../torchpp/data/) |
+| Benchmark runner | [`torchpp/benchmark.py`](../torchpp/benchmark.py) |
 | Config schema, factory | [`torchpp/training/`](../torchpp/training/) |

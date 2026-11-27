@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+**Added**
+
+- Single-pass evaluation: `evaluate_tpp(..., method="auto" | "single_pass" | "per_prefix")`.
+  Single pass scores every target from one run over each sequence instead of one run per
+  prefix (same numbers; 5–180× faster on long sequences); `auto` uses it where it is faster.
+  With grid metrics (the default), neural models with a causal encoder encode each sequence
+  once and reuse it for every target (2–5× faster default `evaluate_tpp` for neural models).
+- Composable neural TPPs: `NeuralTPP(encoder, head)` with any `SequenceEncoder` and any
+  `IntensityHead` (`PoissonHead`, `LogLinearHead`, `SplineHead`, `PiecewiseConstantHead`,
+  `MLPHead`, `THPHead`, `SAHPHead`, `CTLSTMHead`, `RMTPPHead`, `SharedSlopeHead`). A new head is
+  a small module with `forward`, `intensity` and, optionally, a closed-form `integral`. A head
+  whose zero parameters give zero intensity sets `zero_params_have_intensity = False`; such a
+  head with `has_origin=True` then needs an encoder with an origin column (`ValueError`).
+- RMTPP (`rmtpp`, `RMTPPProcess`) as in Du et al. (2016): ground intensity times a type softmax.
+- Composable Hawkes processes: `HawkesProcess(baseline, kernel, D, *, link=None)` with any
+  baseline and kernel module; `link` (`"softplus"`, `"relu"`, `"exp"` or a callable) allows
+  inhibition. Modules evaluate many query times and intervals at once
+  (`intensities_at_queries`, `cumulative_intensity_at`, `interval_cumulative_intensity`); the
+  exponential kernel's per-interval cumulative intensity costs O(L·D²).
+- `model.conditioned_on(ts)`: several queries on the same history share one computation (one
+  encoder pass for neural models); every public call does this for its own queries.
+- Input checks on a switch: `torchpp.set_validation(False)`, `with torchpp.validation(False):`,
+  `torchpp.is_validating()`. `fit()` checks all training and validation data once and then
+  trains without per-step checks (`validate_every_step=True` keeps them).
+- Benchmark runner: `torchpp.benchmark.run_benchmark(models, datasets, seeds, ...)` and
+  `python -m torchpp.benchmark -c <config>`; one protocol, resumable, mean ± sd tables.
+- Event tables: `sequences_from_dataframe` / `sequences_from_records` / `sequences_to_dataframe`,
+  `split_sequences` (optionally grouped by subject), `save_sequences` / `load_sequences` (plain
+  tensors), and the `event_table` dataset for CSV/Parquet files in `train.py`. Sequences built
+  from a table keep their id as `seq.seq_id`.
+
+**Changed** (may need changes in your code)
+
+- `prepare_batch`, `clear_batch`, `fix_context` and `prime_for_likelihood` are removed; use
+  `model.conditioned_on(ts)`. Caching is keyed by the batch object, the grad mode, the training
+  flag and parameter/tensor versions, never by tensor content.
+- Heads moved from `torchpp.modules.nn.transformer` to `torchpp.modules.nn.heads` and follow the
+  `IntensityHead` protocol: `forward(h) -> params`, `intensity(params, tau)`, optional
+  `integral(params, t_lo, t_hi)`. `MLPIntensityHead` is now `MLPHead`.
+- Removed: `resolve_clamping_fn` and `VALID_CLAMPING_FNS` (use `resolve_link` / `link=`),
+  `NeuralSplineProcess.spline_smoothness_penalty` (now `SplineHead(smoothness_reg=...)`, applied
+  through the model's regularization).
+- `InhibitiveHawkesProcess` is a subclass of `HawkesProcess`: `isinstance(m, HawkesProcess)` is
+  now true for inhibitive models too; use `m.is_additive` to tell them apart.
+- An additive `HawkesProcess` (`link=None`) refuses an unconstrained baseline or kernel module
+  (it could give negative intensities); pass a `link`.
+- `TransformerParametrizedTPP` is removed, and `NeuralParametrizedTPP` and `NeuralEncoderMixin`
+  are private. Write a custom neural model as an `IntensityHead` for `NeuralTPP`.
+- Public methods are defined only on the family bases; a model implements hooks (defining a
+  public method raises a `TypeError` naming the hook). Model-specific overrides became hooks:
+  `PoissonProcess.sample` → `_sample_inversion`, IntensityFree's `intensity` / `time_mean` →
+  `_hazard_scaled` / `_time_mean_scaled`, `NeuralTPP.regularization` → `_regularization`.
+- Inhibitive Hawkes: `link=` replaces `clamping_fn=` (constructors and `arch.link`);
+  `InhibitiveHawkesProcess(baseline, kernel, D, *, link="softplus")`. `clamping_fn` and
+  `arch.clamping_fn` still work with a deprecation warning.
+- Checkpoints: neural heads own their activation and knots, so the state-dict keys `softplus.*`,
+  `knot_locs` and NHP's `linear.*` moved under `head.`; older checkpoints are renamed on load.
+- AttNHP and the transformer encoder place `<bos>` at time 0 and show it to every event and
+  query, also at t = 0 (with an origin). For origin sequences whose first event is at exactly 0
+  the AttNHP log-likelihood changes noticeably (about 11% in our tests); other sequences are
+  unchanged.
+- Tied events: a target that shares its time with an earlier event is predicted from the
+  events strictly before that time also by the density-based models (IntensityFree), matching
+  the likelihood.
+- Stricter data I/O: one split label and one group per sequence, a `t_obs` mapping must cover
+  every sequence, `T_obs` before the last event raises, `split_sequences` returns one part per
+  fraction and refuses empty parts. Warnings for events before time 0 and for `event_table`
+  with `has_origin: true` and `time_offset: sequence_start`.
+- `conditioned_on` / per-call caching also tracks reassigned batch fields (`time_points`,
+  `event_types`, `T_obs`, `covariates`) and in-place buffer changes.
+- Log-linear cumulative intensity uses `expm1` with a dtype-aware series threshold: accurate in
+  float32 at small slopes (relative error now ≤1e-7; before, 0.1% at slope·T = 1e-5 and up
+  to 100% just above the old 1e-8 switch).
+- `fit()` checks a `DataLoader` / `IterableDataset` while training instead of iterating it an
+  extra time up front.
+- Benchmark runs are keyed also by the code version (the commit and a hash of uncommitted
+  changes when torchpp is tracked by git, else the package version), so resuming after a code
+  change re-runs. The summary covers every stored run of the current code, shows the number of
+  seeds (`n=`), and keeps runs with different settings apart; `summary_markdown(summary,
+  models=None, datasets=None, metrics=...)` takes the returned summary directly.
+
 ## 0.1.0
 
 Initial public release.

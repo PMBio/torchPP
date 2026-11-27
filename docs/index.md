@@ -23,6 +23,7 @@ once per sequence.
 - [Configs](./configs.md) describes the YAML presets, command-line overrides and the `FitConfig`
   schema.
 - [Metrics](./metrics.md) explains what the evaluation reports.
+- [Benchmarks](./benchmark.md) compares models, datasets and seeds under one protocol.
 
 **Extend**
 
