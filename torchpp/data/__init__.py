@@ -1,6 +1,14 @@
 """Data loading for temporal point process datasets."""
 
 from torchpp.data.base_dataset import TPPDataset
+from torchpp.data.io import (
+    load_sequences,
+    save_sequences,
+    sequences_from_dataframe,
+    sequences_from_records,
+    sequences_to_dataframe,
+    split_sequences,
+)
 from torchpp.data.benchmark_data import (
     BenchmarkDataset,
     load_benchmark_sequences,
@@ -14,4 +22,13 @@ __all__ = [
     "load_benchmark_sequences",
     "num_event_types_for",
     "BENCHMARK_NUM_TYPES",
+    "EventTableDataset",
+    "sequences_from_dataframe",
+    "sequences_from_records",
+    "sequences_to_dataframe",
+    "split_sequences",
+    "save_sequences",
+    "load_sequences",
 ]
+
+from torchpp.data.event_table import EventTableDataset  # noqa: E402  (registers dataset_type "event_table")

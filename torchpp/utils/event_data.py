@@ -631,6 +631,8 @@ class MVEventData(EventSequence):
             out.T_obs = getattr(self, "T_obs", None)
             cov = getattr(self, "covariates", None)
             out.covariates = None if cov is None else {k: v.to(out.time_points.device) for k, v in cov.items()}
+            if hasattr(self, "seq_id"):
+                out.seq_id = self.seq_id
         return out
 
     def to(self, *args, **kwargs) -> "MVEventData":

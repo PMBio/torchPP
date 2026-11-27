@@ -174,6 +174,50 @@ the validation split. Data downloaded with an earlier version under `$TORCHPPDAT
 be moved there. `num_event_types_for(name)` returns `D`. The `.pt` and `.pkl` files are
 pickles, so only load them from sources you trust.
 
+### Event tables
+
+Most data comes as a table with one row per event. `torchpp.data` converts such tables:
+
+| Function | What it does |
+|---|---|
+| `sequences_from_dataframe(df, sequence=, time=, type=, t_obs=None, types=None, time_offset=None, dtype=float64)` | one `MVEventData` per sequence (events sorted by time, ties keep row order) and the type vocabulary; `types[k]` is the label of event type `k` |
+| `sequences_from_records(rows, ...)` | the same from plain Python dicts, without pandas |
+| `sequences_to_dataframe(seqs, types)` | the inverse |
+| `split_sequences(seqs, fractions, seed=, group_by=None)` | reproducible split; `group_by` keeps groups (e.g. subjects) in one part |
+| `save_sequences(path, seqs)` / `load_sequences(path)` | a split as plain tensors (loadable with `torch.load(weights_only=True)`, no pickled classes) |
+
+`t_obs` is a column name or a dict `{seq_id: T_obs}` with an entry for every sequence (`None` =
+the last event); `time_offset="sequence_start"` shifts each sequence (and its `T_obs`) so it
+starts at 0. A `T_obs` before the last event is an error; events before time 0 (with
+`time_offset=None`) give a warning, since models treat 0 as the start of observation. Each
+sequence keeps its id as `seq.seq_id`. `split_sequences` returns one part per
+fraction and refuses to produce an empty part for a non-zero fraction.
+
+For `train.py`, `dataset_type: event_table` reads a CSV or Parquet file directly:
+
+```yaml
+dataset_type: event_table
+dataset:
+  path: my_events.csv          # relative to $TORCHPPDATA, or absolute
+  sequence_column: patient     # defaults: seq_id, time, type
+  time_column: ts
+  type_column: code
+  # t_obs_column: end_of_followup
+  # split_column: fold         # rows marked train / val / test; otherwise:
+  fractions: [0.8, 0.1, 0.1]
+  split_seed: 0
+  # group_column: subject      # keep a subject's sequences in one split
+  # time_offset: sequence_start (default) | null
+  # dtype: float64 (default) | float32
+  # terminating: false
+  # has_origin: false
+```
+
+`split_column` and `group_column` must be constant within a sequence (a sequence is never split
+across train and test, a subject never across splits); `fractions` takes three values. With
+`has_origin: true`, set `time_offset: null`: shifting to the first event would move every first
+event to 0 (a warning says so).
+
 ### Your own dataset
 
 There are two ways to use your own dataset.
