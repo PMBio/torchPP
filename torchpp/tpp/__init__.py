@@ -46,6 +46,7 @@ from torchpp.tpp.neural import (
     NeuralSplineProcess,
     NeuralTPP,
     NHPProcess,
+    FullyNNProcess,
     RMTPPProcess,
     SAHPProcess,
     THPProcess,
@@ -93,6 +94,7 @@ __all__ = [
     "SAHPProcess",
     "IntensityFreeProcess",
     "NHPProcess",
+    "FullyNNProcess",
     "RMTPPProcess",
     "AttNHPProcess",
 ]

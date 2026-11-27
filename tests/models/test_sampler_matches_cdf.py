@@ -47,6 +47,7 @@ def _build(model_type, arch, mean_gap):
     ("intensity_free", {"encoder": {"type": "gru", "n_layers": 1, "n_embd": 16}, "head": {"num_mix_components": 8}}),
     ("poisson", None),
     ("nhp", {"encoder": {"hidden_dim": 16}}),
+    ("fullynn", {"encoder": {"n_embd": 16}, "head": {"n_hidden": 8}}),
 ])
 def test_sampled_events_are_uniform_under_the_models_own_cdf(model_type, arch, time_scale):
     model = _build(model_type, arch, mean_gap=time_scale)

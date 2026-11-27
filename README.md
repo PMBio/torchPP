@@ -215,11 +215,12 @@ The table below lists a selection of the models.
 | | `thp` | `THPProcess` | Transformer Hawkes Process (Zuo et al., 2020) |
 | | `sahp` | `SAHPProcess` | Self-Attentive Hawkes Process (Zhang et al., 2020) |
 | Neural (recurrent / attention) | `rmtpp` | `RMTPPProcess` | Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016) |
+| | `fullynn` | `FullyNNProcess` | FullyNN, monotone neural cumulative intensity (Omi et al., 2019) |
 | | `nhp` | `NHPProcess` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | | `attnhp` | `AttNHPProcess` | Attentive Neural Hawkes Process (Yang et al., 2022) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
 
-All 27 types are defined in the model registry (`torchpp/training/registry.py`,
+All 28 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 

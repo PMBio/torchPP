@@ -28,6 +28,7 @@ from torchpp.modules.nn.heads import (
     MLPHead,
     PiecewiseConstantHead,
     PoissonHead,
+    FullyNNHead,
     RMTPPHead,
     SAHPHead,
     ScaledSoftplus,
@@ -154,6 +155,7 @@ def _heads():
         SAHPHead(N_EMBD, D),
         MLPHead(N_EMBD, D, n_hidden=8, n_layers=1, time_emb_dim=8),
         CTLSTMHead(N_EMBD // 4, D),
+        FullyNNHead(N_EMBD, D, n_hidden=6),
         RMTPPHead(N_EMBD, D, w_init=-0.3),
         SharedSlopeHead(N_EMBD, D, w_init=0.2),
     ]

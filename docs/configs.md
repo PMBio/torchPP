@@ -40,7 +40,7 @@ configs/
 ├── default_fit.yaml   # base training stack (batching, eval on the first 1000 test sequences)
 ├── default_eval.yaml  # base evaluation stack
 ├── demo.yaml          # every field with its default and a one-line comment
-├── model/             # one YAML per model_type (27 files); each names its training family
+├── model/             # one YAML per model_type (28 files); each names its training family
 ├── data/              # the seven benchmark datasets: taxi, stackoverflow, retweet, amazon,
 │                      #   taobao, earthquake, volcano
 ├── training/          # classical | neural (picked by the model preset) | smoke (10 steps)
@@ -172,11 +172,12 @@ The following sections are present only in the models built from the correspondi
 | `arch.encoder` | `intensity_free` | the transformer fields plus `type` (`gru` or `transformer`) |
 | `arch.encoder` | `attnhp` | the transformer fields plus `time_emb_dim` (16), `use_layer_norm` (false) |
 | `arch.encoder` | `nhp` | `hidden_dim` (64) |
-| `arch.encoder` | `rmtpp` | GRU: `n_embd` (32), `n_layers` (1), `dropout` (0.0) |
+| `arch.encoder` | `rmtpp`, `fullynn` | GRU: `n_embd` (32), `n_layers` (1), `dropout` (0.0) |
 | `arch.head` | `neural_spline`, `neural_piecewise_constant` | `num_bins` (4), `T_factor` (5.0), `knot_schedule`, `knot_power`, and for `neural_spline` also `smoothness_reg` (0.0) |
 | `arch.head` | `neural_mlp` | `n_hidden` (128), `n_layers` (2), `time_emb_dim` (null → the encoder's `n_embd`) |
 | `arch.head` | `intensity_free` | `num_mix_components` (8) |
 | `arch.head` | `rmtpp` | `w_init` (0.1): initial time slope |
+| `arch.head` | `fullynn` | `n_hidden` (32): width of the monotone network per type |
 
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the
 same structure as a dict (`arch={"kernel": {"num_knots": 8}}`) or as the model's config

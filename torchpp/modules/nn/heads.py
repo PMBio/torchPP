@@ -31,7 +31,7 @@ import torch.nn.functional as F
 
 from torchpp.modules.nn.encoder import ContTimeLSTMCell
 from torchpp.utils.init_record import records_init
-from torchpp.utils.math import LinearSpline, PiecewiseConstant, loglinear_cumulative_intensity
+from torchpp.utils.math import LinearSpline, inverse_softplus, PiecewiseConstant, loglinear_cumulative_intensity
 
 # Finite upper bound on the CT-LSTM head's intensity, so a pathological pre-activation cannot
 # put inf into the log-likelihood. Far above healthy intensities.
@@ -183,6 +183,55 @@ class RMTPPHead(IntensityHead):
         log_ground = params[..., :1].expand_as(dt)
         ground = loglinear_cumulative_intensity(log_ground, self.w.to(params.dtype).expand_as(dt), dt)
         return torch.softmax(params[..., 1:], dim=-1) * ground
+
+
+class FullyNNHead(IntensityHead):
+    """Fully neural network cumulative intensity (Omi, Aoki & Shinomoto, 2019), marked variant.
+
+    For each type ``d`` the state ``h`` sets the hidden pre-activations ``z_d = W h`` (``(D, H)``) of a
+    monotone network in ``tau``::
+
+        Phi_d(tau) = sum_k softplus(a_dk) tanh(z_dk + softplus(b_dk) tau) + softplus(c_d) tau.
+
+    ``Phi_d`` is increasing in ``tau`` (positive weights on the ``tau`` path, monotone ``tanh``), the
+    cumulative intensity of the interval is ``Phi_d(tau) - Phi_d(0)`` and the intensity is its
+    derivative, ``sum_k softplus(a_dk) softplus(b_dk) (1 - tanh^2(.)) + softplus(c_d) > 0``. The linear
+    term makes the cumulative intensity diverge, so the next event always occurs. The parameters of an
+    interval are ``z`` with shape ``(D, H)``.
+    """
+
+    closed_form = True
+
+    def __init__(self, n_in: int, num_event_types: int, n_hidden: int = 32):
+        super().__init__(n_in, num_event_types)
+        self.n_hidden = n_hidden
+        D, H = num_event_types, n_hidden
+        self.linear = nn.Linear(n_in, D * H)
+        # Start with a moderate rate: sum_k softplus(a) softplus(b) ~ 1 and a small linear floor.
+        self.a_raw = nn.Parameter(inverse_softplus(torch.full((D, H), 1.0 / H)))
+        self.b_raw = nn.Parameter(inverse_softplus(torch.full((D, H), 1.0)))
+        self.c_raw = nn.Parameter(inverse_softplus(torch.full((D,), 0.1)))
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        out = self.linear(h)
+        return out.view(*out.shape[:-1], self.num_event_types, self.n_hidden)  # (..., D, H)
+
+    def _phi(self, z: torch.Tensor, tau: torch.Tensor) -> torch.Tensor:
+        """``Phi_d(tau)``: ``z`` ``(..., D, H)``, ``tau`` ``(..., D)`` -> ``(..., D)``."""
+        a, b, c = (F.softplus(p.to(z.dtype)) for p in (self.a_raw, self.b_raw, self.c_raw))
+        return (a * torch.tanh(z + b * tau.unsqueeze(-1))).sum(-1) + c * tau
+
+    def intensity(self, params: torch.Tensor, tau: torch.Tensor) -> torch.Tensor:
+        a, b, c = (F.softplus(p.to(params.dtype)) for p in (self.a_raw, self.b_raw, self.c_raw))
+        u = torch.tanh(params + b * tau.unsqueeze(-1).unsqueeze(-1))  # (..., D, H)
+        return (a * b * (1.0 - u * u)).sum(-1) + c  # d Phi / d tau, (..., D)
+
+    def integral(self, params: torch.Tensor, t_lo: torch.Tensor, t_hi: torch.Tensor) -> torch.Tensor:
+        # tanh(z + d) - tanh(z) = tanh(d) (1 - tanh(z) tanh(z + d)): no cancellation at small tau.
+        a, b, c = (F.softplus(p.to(params.dtype)) for p in (self.a_raw, self.b_raw, self.c_raw))
+        dt = t_hi - t_lo
+        bd = b * dt.unsqueeze(-1)  # (..., D, H)
+        return (a * torch.tanh(bd) * (1.0 - torch.tanh(params) * torch.tanh(params + bd))).sum(-1) + c * dt
 
 
 class SharedSlopeHead(IntensityHead):

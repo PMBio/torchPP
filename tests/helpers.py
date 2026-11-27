@@ -42,6 +42,7 @@ from torchpp.tpp.neural import (
     SAHPProcess,
     IntensityFreeProcess,
     NHPProcess,
+    FullyNNProcess,
     RMTPPProcess,
     AttNHPProcess,
     NeuralMLPProcess,
@@ -304,6 +305,9 @@ _BUILDERS = {
     "nhp": lambda d, s, t: NHPProcess(ContTimeLSTMEncoder(num_event_types=d, hidden_dim=16), terminating=t, seed=s),
     "rmtpp": lambda d, s, t: RMTPPProcess(
         GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), terminating=t, seed=s
+    ),
+    "fullynn": lambda d, s, t: FullyNNProcess(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), n_hidden=8, terminating=t, seed=s
     ),
     "attnhp": lambda d, s, t: AttNHPProcess(
         AttNHPEncoder(num_event_types=d, d_model=16, d_time=8, n_layers=1, n_head=2), terminating=t, seed=s

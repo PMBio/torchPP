@@ -30,7 +30,7 @@ from torchpp import (
     # neural TPPs
     NeuralPoissonProcess, NeuralLogLinearProcess, NeuralSplineProcess,
     NeuralPiecewiseConstantProcess, NeuralMLPProcess,
-    THPProcess, SAHPProcess, IntensityFreeProcess, RMTPPProcess, NHPProcess, AttNHPProcess,
+    THPProcess, SAHPProcess, IntensityFreeProcess, FullyNNProcess, RMTPPProcess, NHPProcess, AttNHPProcess,
     # model registry, training, checkpoints
     create_model, register_model, MODEL_REGISTRY, MODEL_ALIASES, VALID_MODEL_TYPES,
     fit, FitResult, save_model, load_model,
@@ -165,6 +165,7 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   `NeuralSplineProcess(D=None, *, config=None, num_bins=5, knot_gaps=None, t_max=1.0, ...)`,
   `NeuralPiecewiseConstantProcess(D=None, *, config=None, num_bins=5, knot_gaps=None, t_max=1.0, ...)`.
 - `RMTPPProcess(encoder: SequenceEncoder, *, w_init=0.1, ...)` (a `GRUEncoder` in the registry),
+  `FullyNNProcess(encoder: SequenceEncoder, *, n_hidden=32, ...)` (a `GRUEncoder` in the registry),
   `NHPProcess(encoder: ContTimeLSTMEncoder, *, ...)`, `AttNHPProcess(encoder: AttNHPEncoder, *, ..., quadrature_chunk_size=10)`
   (the default `chunk_size` of its `CIConfig`),
   `IntensityFreeProcess(encoder: SequenceEncoder, *, num_mix_components=8, ...)`.
@@ -339,7 +340,7 @@ composite Hawkes models.
   methods must be finite at `params = 0`. `ScaledSoftplus(num_marks, threshold=20.0)` is the
   per-type scaled softplus used by THP, SAHP, NHP and AttNHP.
 - Intensity heads for `NeuralTPP(encoder, head)`: `PoissonHead`,
-  `LogLinearHead`, `RMTPPHead(n_in, num_event_types, w_init=0.1)`, `SharedSlopeHead(n_in, num_event_types, w_init=0.1)` (per-type rates with one shared slope), `SplineHead`, `PiecewiseConstantHead`,
+  `LogLinearHead`, `FullyNNHead(n_in, num_event_types, n_hidden=32)`, `RMTPPHead(n_in, num_event_types, w_init=0.1)`, `SharedSlopeHead(n_in, num_event_types, w_init=0.1)` (per-type rates with one shared slope), `SplineHead`, `PiecewiseConstantHead`,
   `MLPHead`, `THPHead`, `SAHPHead`, `CTLSTMHead`.
 
 ## `torchpp.benchmark`: head-to-head comparisons

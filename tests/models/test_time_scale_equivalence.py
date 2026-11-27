@@ -38,6 +38,7 @@ ATOL = 1e-4  # generous; scaling bugs are off by a factor of K
 # scaled batch the core queries.
 _MODELS = [
     "nhp",
+    "fullynn",
     "thp",
     "neural_mlp",
     "const_exp_hawkes",

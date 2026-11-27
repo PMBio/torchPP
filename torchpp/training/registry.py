@@ -44,6 +44,7 @@ from torchpp.tpp.neural import (
     NeuralPoissonProcess,
     NeuralSplineProcess,
     NHPProcess,
+    FullyNNProcess,
     RMTPPProcess,
     SAHPProcess,
     THPProcess,
@@ -138,6 +139,14 @@ def _intensity_free(arch, c):
 def _nhp(arch, c):
     encoder = ContTimeLSTMEncoder(num_event_types=c.D, hidden_dim=arch.encoder.hidden_dim, has_origin=c.has_origin)
     return NHPProcess(encoder, **c.kw)
+
+
+def _fullynn(arch, c):
+    enc = arch.encoder
+    encoder = GRUEncoder(
+        num_event_types=c.D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout, has_origin=c.has_origin
+    )
+    return FullyNNProcess(encoder, n_hidden=arch.head.n_hidden, **c.kw)
 
 
 def _rmtpp(arch, c):
@@ -377,6 +386,10 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "rmtpp": _spec(
         RMTPPProcess, "Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016)", A.RMTPPArchConfig,
         _rmtpp, lambda arch: f"rmtpp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
+    ),
+    "fullynn": _spec(
+        FullyNNProcess, "FullyNN, monotone neural cumulative intensity (Omi et al., 2019)", A.FullyNNArchConfig,
+        _fullynn, lambda arch: f"fullynn_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
     ),
     "attnhp": _spec(
         AttNHPProcess, "Attentive Neural Hawkes Process (Yang et al., 2022)", A.AttNHPArchConfig,

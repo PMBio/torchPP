@@ -117,6 +117,14 @@ class RMTPPHeadConfig:
 
 
 @dataclass
+class FullyNNHeadConfig:
+    """FullyNN head."""
+
+    n_hidden: int = 32
+    """Width of the monotone cumulative-intensity network per type."""
+
+
+@dataclass
 class AttNHPEncoderConfig(TransformerEncoderConfig):
     """Attention encoder of AttNHP; ``n_embd`` is its model width."""
 
@@ -268,6 +276,12 @@ class NHPArchConfig(IntensityArchConfig):
 class RMTPPArchConfig(IntensityArchConfig):
     encoder: GRUEncoderConfig = field(default_factory=GRUEncoderConfig)
     head: RMTPPHeadConfig = field(default_factory=RMTPPHeadConfig)
+
+
+@dataclass
+class FullyNNArchConfig(IntensityArchConfig):
+    encoder: GRUEncoderConfig = field(default_factory=GRUEncoderConfig)
+    head: FullyNNHeadConfig = field(default_factory=FullyNNHeadConfig)
 
 
 @dataclass

@@ -68,6 +68,7 @@ from ..modules.nn.lognormal_mixture import (
 from ..modules.nn.transformer import TransformerConfig, TransformerEncoder
 from ..modules.nn.heads import (
     CTLSTMHead,
+    FullyNNHead,
     IntensityHead,
     LogLinearHead,
     MLPHead,
@@ -1266,6 +1267,40 @@ class RMTPPProcess(NeuralTPP):
         super().__init__(
             encoder,
             RMTPPHead(encoder.n_embd, encoder.num_event_types, w_init=w_init),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+
+class FullyNNProcess(NeuralTPP):
+    """FullyNN, marked variant (Omi, Aoki & Shinomoto, NeurIPS 2019).
+
+    A :class:`~torchpp.modules.nn.encoder.GRUEncoder` summarises the history. The cumulative
+    intensity after event :math:`i` is :math:`\\Lambda_d(\\tau) = \\Phi_d(h_i, \\tau) - \\Phi_d(h_i, 0)`
+    with :math:`\\Phi_d` a one-hidden-layer network that is increasing in :math:`\\tau`
+    (:class:`~torchpp.modules.nn.heads.FullyNNHead`); the intensity is its derivative. The
+    cumulative intensity is closed form.
+
+    Args:
+        encoder: A :class:`GRUEncoder` (or any encoder with the same output width).
+        n_hidden: Width of the monotone network per type.
+    """
+
+    def __init__(
+        self,
+        encoder: SequenceEncoder,
+        *,
+        n_hidden: int = 32,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        super().__init__(
+            encoder,
+            FullyNNHead(encoder.n_embd, encoder.num_event_types, n_hidden=n_hidden),
             terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
             ci_config=ci_config, sampling_config=sampling_config,
         )
