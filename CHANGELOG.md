@@ -4,6 +4,32 @@
 
 **Added**
 
+- Linear-cost history encoders in `torchpp.modules.nn.backbones`: `MambaBackbone` (selective
+  state-space layers in pure PyTorch with a chunked, checkpointed parallel scan) and
+  `LocalAttentionBackbone` (blocked sliding-window attention, memory O(L·w)), each causal or
+  bidirectional on `(B, L, d)` with a padding mask. `mamba_hawkes` (Mamba Hawkes Process,
+  Dai et al.) with a learned floor on the step size so that tied events enter the state
+  (`delta_floor="none"` gives the paper's model), and `local_thp` (THP intensity on a
+  sliding-window encoder). `point_set_diffusion` takes `arch.backbone`
+  (`transformer` default, `mamba`, `local_attention`).
+- Sparse multivariate Hawkes: `HawkesProcess.set_structure_penalty(kind, lam, ...)` adds an
+  `l1`, `group` (per source or per target) or `nuclear` penalty on the excitation matrix per
+  scored event (AdamW and L-BFGS; saved in checkpoints; `arch.structure_penalty` for
+  `const_exp_hawkes` and `lowrank_exp_hawkes`).
+  `torchpp.utils.graph_recovery.graph_recovery_metrics` scores an estimated interaction
+  matrix (AUROC, AUPRC, best and thresholded F1, support Hamming distance, relative
+  Frobenius error).
+- Training objectives for intensity-based models: `model.set_objective(...)` or
+  `training.objective`. `nce` is the noise-contrastive estimator of Mei, Wan & Eisner (2020)
+  with a homogeneous Poisson noise process; `score_matching` is the weighted autoregressive
+  score matching of Cao et al. (2024). Neither evaluates the cumulative intensity. The
+  default `mle` is unchanged; validation, early stopping and the reported train LL stay
+  log-likelihoods.
+- Laplace posterior for parametric models: `torchpp.utils.laplace.laplace_posterior(model,
+  dataset)` gives a Gaussian over the unconstrained parameters from the Hessian of the summed
+  negative log-likelihood (float64, batched and chunked), delta-method standard errors,
+  parameter draws, bands for any function of the model, a stationarity check, and the
+  Laplace evidence under a Gaussian prior.
 - Single-pass evaluation: `evaluate_tpp(..., method="auto" | "single_pass" | "per_prefix")`.
   Single pass scores every target from one run over each sequence instead of one run per
   prefix (same numbers; 5–180× faster on long sequences); `auto` uses it where it is faster.
