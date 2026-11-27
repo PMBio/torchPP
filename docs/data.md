@@ -178,6 +178,34 @@ pickles, so only load them from sources you trust.
 split's mean inter-event time. The mean is taken over the sequences kept after `limit_*_size` is
 applied, so the shift can differ between splits and between limited and full splits.
 
+### Dataset cards
+
+`dataset_card(sequences, *, D=None, name=None)` in
+[`torchpp/data/cards.py`](../torchpp/data/cards.py) returns summary statistics of a list of
+sequences in native time units: length quantiles, inter-event gaps, the share of zero gaps
+(ties), the type mix (top-5 share and effective number of types, the exponential of the entropy),
+the share of censored windows (`T_obs` after the last event) and the share of sequences whose
+first event is at time 0. `card_markdown(cards)` renders cards as a table. "tie gaps" is the
+share of zero gaps over all gaps and "seqs with ties" the share of sequences with at least one.
+
+Cards of the train split of the seven benchmarks, produced with
+
+```bash
+python scripts/data_prep/dataset_cards.py [--json cards.json]
+```
+
+| name | D | sequences | events | len min | len median | len mean | len p95 | len max | empty | mean gap | median gap | median span | tie gaps | seqs with ties | top-5 type share | eff. types | censored | origin at 0 | seqs (all splits) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| taxi | 10 | 1,400 | 51,854 | 36 | 38 | 37.04 | 38 | 38 | 0 | 0.2246 | 0.1458 | 7.952 | 0 | 0 | 0.9847 | 3.187 | 0 | 1 | 2,000 |
+| stackoverflow | 22 | 1,401 | 90,497 | 41 | 57 | 64.59 | 101 | 101 | 0 | 0.8891 | 0.5338 | 59.41 | 0.005141 | 0.242 | 0.8441 | 6.379 | 0 | 0 | 2,203 |
+| retweet | 3 | 9,000 | 369,731 | 10 | 37 | 41.08 | 84 | 97 | 0 | 13.33 | 6 | 482 | 0.06728 | 0.7418 | 1 | 2.296 | 0 | 0 | 12,055 |
+| amazon | 16 | 6,454 | 288,377 | 14 | 42 | 44.68 | 87 | 94 | 0 | 0.5218 | 0.7275 | 20.67 | 0 | 0 | 0.7333 | 9.657 | 0 | 0.0001549 | 9,227 |
+| earthquake | 7 | 3,000 | 49,363 | 15 | 16 | 16.45 | 18 | 18 | 0 | 1.298 | 0.5842 | 17.93 | 0.0001078 | 0.001667 | 0.9886 | 3.959 | 0 | 1 | 4,300 |
+| volcano | 1 | 400 | 5,904 | 1 | 5 | 14.76 | 65.05 | 244 | 0 | 817.2 | 63.07 | 4141 | 0.04869 | 0.2801 | 1 | 1 | 0 | 1 | 631 |
+| taobao | 17 | 1,300 | 75,205 | 40 | 61 | 57.85 | 63 | 64 | 0 | 0.8081 | 0.01562 | 49.69 | 0.4119 | 0.9992 | 0.6858 | 8.7 | 0 | 0 | 2,000 |
+
+The last column counts the sequences over train, dev and test.
+
 ### Event tables
 
 Most data comes as a table with one row per event. `torchpp.data` converts such tables:

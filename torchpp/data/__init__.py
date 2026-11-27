@@ -9,6 +9,7 @@ from torchpp.data.io import (
     sequences_to_dataframe,
     split_sequences,
 )
+from torchpp.data.cards import card_markdown, dataset_card
 from torchpp.data.benchmark_data import (
     BenchmarkDataset,
     load_benchmark_sequences,
@@ -22,6 +23,8 @@ __all__ = [
     "load_benchmark_sequences",
     "num_event_types_for",
     "BENCHMARK_NUM_TYPES",
+    "dataset_card",
+    "card_markdown",
     "EventTableDataset",
     "sequences_from_dataframe",
     "sequences_from_records",
