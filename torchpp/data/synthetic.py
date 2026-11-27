@@ -19,6 +19,10 @@ Two families are provided.
 * ``torchpp_mv_hawkes`` (not canonical): a 3-type exponential-kernel Hawkes process with a known
   branching matrix, simulated by the exact cluster construction, with recovery metrics.
 
+A third entry point, :class:`SyntheticDataset` (``dataset_type: synthetic``), serves independent
+sequences of these processes to ``train.py`` and :func:`torchpp.benchmark.run_benchmark` together
+with their true log-likelihood.
+
 All times are float64 and in native units.
 """
 
@@ -27,12 +31,15 @@ from __future__ import annotations
 import contextlib
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import ClassVar, Dict, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import torch
 
-from torchpp.utils.event_data import BatchedMVEventData, MVEventData
+from torchpp.data.base_dataset import TPPDataset
+from torchpp.training.dataset_registry import register_dataset
+from torchpp.utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
 
 OMI_PROCESSES = (
     "hawkes1",
@@ -505,3 +512,186 @@ def hawkes_recovery_metrics(G_hat, G, *, threshold: float = 0.05) -> Dict[str, f
         "precision": tp / pred.sum() if pred.sum() else 0.0,
         "recall": tp / true.sum() if true.sum() else 0.0,
     }
+
+
+# ---------------------------------------------------------------------------------------------
+# Independent sequences as a registered dataset
+# ---------------------------------------------------------------------------------------------
+
+_SPLITS = ("train", "val", "test")
+_DEFAULT_NUM_SEQUENCES = {"train": 400, "val": 50, "test": 100}
+_DEFAULT_NUM_EVENTS = 200
+_DEFAULT_T = 100.0
+SYNTHETIC_PROCESSES = OMI_PROCESSES + ("mv_hawkes",)
+
+
+def mv_hawkes_log_lik_terms(
+    times: np.ndarray, types: np.ndarray, G: np.ndarray, mu: np.ndarray, beta: float, T: float
+) -> Tuple[np.ndarray, float]:
+    """Exact log-likelihood terms of one exponential-kernel Hawkes sequence started empty at time 0.
+
+    Args:
+        times: Event times ``(n,)``, increasing, in ``(0, T]``.
+        types: Event types ``(n,)``, integers in ``0 ... D-1``.
+        G: Branching matrix ``(D, D)``, ``[target, source]``; the kernel is ``G beta exp(-beta t)``.
+        mu: Constant baselines ``(D,)``.
+        beta: Kernel decay rate.
+        T: End of the observation window.
+
+    Returns:
+        ``(terms, tail)``: ``terms[i]`` is ``log lambda_{k_i}(t_i)`` minus the integral of the total
+        intensity over ``(t_{i-1}, t_i]`` (``t_0 = 0``); ``tail`` is that integral over
+        ``(t_n, T]``. The log-likelihood is ``terms.sum() - tail``.
+    """
+    D = len(mu)
+    h = np.zeros(D)  # sum_j G[:, k_j] exp(-beta (t_prev - t_j))
+    t_prev = 0.0
+    total_mu = float(mu.sum())
+    terms = np.empty(len(times))
+    for i, (t, k) in enumerate(zip(times, types)):
+        dt = t - t_prev
+        decay = math.exp(-beta * dt)
+        lam = mu[k] + beta * h[k] * decay
+        terms[i] = math.log(lam) - (total_mu * dt + h.sum() * (1.0 - decay))
+        h = h * decay + G[:, k]
+        t_prev = t
+    dt = T - t_prev
+    tail = total_mu * dt + h.sum() * (1.0 - math.exp(-beta * dt))
+    return terms, float(tail)
+
+
+def _sequence_seed(seed: int, split: str, index: int) -> int:
+    """Seed of sequence ``index`` of ``split``: deterministic in all three, distinct across them."""
+    return int(np.random.SeedSequence([int(seed), _SPLITS.index(split), int(index)]).generate_state(1, dtype=np.uint64)[0])
+
+
+@register_dataset("synthetic")
+class SyntheticDataset(TPPDataset):
+    """Independent sequences of a synthetic process with known ground truth, for one split.
+
+    Every sequence is a fresh simulation from time 0 with an empty history and its own seed derived
+    from ``seed``, the split and the sequence index, so the splits are disjoint. This is not the
+    ``omi`` protocol, which uses one long sequence (:func:`omi_sequences`). Times are as simulated,
+    never shifted. The window of an ``omi`` process ends at its last event (``T_obs`` = last event, no
+    tail term); the window of ``mv_hawkes`` is ``[0, T]``.
+
+    Config keys (``dataset.*``):
+
+    * ``process`` (required) -- one of :data:`OMI_PROCESSES` (``D = 1``) or ``mv_hawkes`` (``D = 3``).
+    * ``num_sequences`` -- sequences per split: an int or ``{train, val, test}``
+      (default 400 / 50 / 100). ``limit_{train,val,test}_size`` caps a split.
+    * ``num_events`` -- events per sequence of an ``omi`` process (default 200).
+    * ``T`` -- window length of ``mv_hawkes`` (default 100).
+    * ``seed`` -- default 0.
+    * ``has_origin`` -- whether time 0 is an origin, so that the wait for the first event is scored
+      (default true, as simulated).
+
+    Attributes:
+        process, seed, split: The configuration of this split.
+        sequences: The simulated :class:`MVEventData` sequences.
+        G, mu, beta: True parameters of ``mv_hawkes`` (``None`` for the ``omi`` processes).
+    """
+
+    cfg_keys: ClassVar[frozenset] = frozenset({
+        "process", "num_sequences", "num_events", "T", "seed", "has_origin",
+        "limit_train_size", "limit_val_size", "limit_test_size",
+    })
+    terminating: ClassVar[bool] = False
+
+    def __init__(self, process: str, split: str, *, num_sequences: int, num_events: Optional[int] = None,
+                 T: Optional[float] = None, seed: int = 0, has_origin: bool = True):
+        if process not in SYNTHETIC_PROCESSES:
+            raise ValueError(f"dataset.process must be one of {SYNTHETIC_PROCESSES}, got {process!r}.")
+        if split not in _SPLITS:
+            raise ValueError(f"split must be one of {_SPLITS}, got {split!r}.")
+        mv = process == "mv_hawkes"
+        if mv and num_events is not None:
+            raise ValueError("dataset.num_events applies to the omi processes; mv_hawkes uses dataset.T.")
+        if not mv and T is not None:
+            raise ValueError("dataset.T applies to mv_hawkes; the omi processes use dataset.num_events.")
+        self.process, self.split, self.seed = process, split, int(seed)
+        self.num_events = None if mv else int(_DEFAULT_NUM_EVENTS if num_events is None else num_events)
+        self.T = float(_DEFAULT_T if T is None else T) if mv else None
+        self.G = MV_HAWKES_G.copy() if mv else None
+        self.mu = MV_HAWKES_MU.copy() if mv else None
+        self.beta = MV_HAWKES_BETA if mv else None
+        self.token_roles = TokenRoles(has_origin=bool(has_origin))
+        self.sequences: List[MVEventData] = []
+        self._terms: List[np.ndarray] = []  # per sequence: log density (or intensity) minus compensator, per event
+        self._tails: List[float] = []
+        for i in range(int(num_sequences)):
+            s = _sequence_seed(self.seed, split, i)
+            if mv:
+                data = simulate_mv_hawkes(num_sequences=1, T=self.T, seed=s)
+                seq = data.sequences[0]
+                terms, tail = mv_hawkes_log_lik_terms(
+                    seq.time_points.numpy(), seq.event_types.numpy(), self.G, self.mu, self.beta, self.T
+                )
+            else:
+                om = simulate_omi(process, num_events=self.num_events, seed=s)
+                seq = MVEventData(om.times.clone(), torch.zeros(len(om), dtype=torch.long), T_obs=float(om.times[-1]))
+                terms, tail = om.log_density_per_event.numpy(), 0.0
+            self.sequences.append(seq)
+            self._terms.append(np.asarray(terms, dtype=float))
+            self._tails.append(tail)
+
+    @property
+    def num_event_types(self) -> int:
+        return 3 if self.process == "mv_hawkes" else 1
+
+    def __len__(self) -> int:
+        return len(self.sequences)
+
+    def __getitem__(self, idx: int) -> MVEventData:
+        return self.sequences[idx]
+
+    @classmethod
+    def load(cls, cfg: dict, root: Path, split: str) -> "SyntheticDataset":
+        if "process" not in cfg:
+            raise ValueError(f"dataset.process is required for dataset_type=synthetic; one of {SYNTHETIC_PROCESSES}.")
+        n = cfg.get("num_sequences", _DEFAULT_NUM_SEQUENCES)
+        if isinstance(n, Mapping):
+            unknown = set(n) - set(_SPLITS)
+            if unknown:
+                raise ValueError(f"dataset.num_sequences has unknown splits {sorted(unknown)}; expected {list(_SPLITS)}.")
+            n = {**_DEFAULT_NUM_SEQUENCES, **n}[split]
+        n = int(n)
+        limit = cfg.get(f"limit_{split}_size")
+        if limit is not None and limit > 0:
+            n = min(n, int(limit))
+        return cls(
+            cfg["process"], split, num_sequences=n, num_events=cfg.get("num_events"), T=cfg.get("T"),
+            seed=cfg.get("seed", 0), has_origin=cfg.get("has_origin", True),
+        )
+
+    def true_ll_per_event(self, *, has_origin: Optional[bool] = None) -> float:
+        """True log-likelihood per scored event of this split, in :func:`evaluate_tpp`'s convention.
+
+        The numerator is the log-likelihood of every sequence given its full past up to ``T_obs``
+        (the tail term is 0 for the ``omi`` processes, whose window ends at the last event). With
+        ``has_origin`` every event is scored and the first one is measured from time 0; without it
+        the first event of a sequence is conditioned on and not scored. The result is total
+        log-likelihood over total scored events, as ``evaluate_tpp(...)["ll_per_event"]``.
+
+        Args:
+            has_origin: Defaults to this dataset's ``token_roles.has_origin``; give the value of the
+                model being compared (``model.token_roles.has_origin``).
+        """
+        origin = self.token_roles.has_origin if has_origin is None else bool(has_origin)
+        total, scored = 0.0, 0
+        for terms, tail in zip(self._terms, self._tails):
+            part = terms if origin else terms[1:]
+            total += float(part.sum()) - tail
+            scored += len(part)
+        if scored == 0:
+            raise ValueError("no scored events in this split")
+        return total / scored
+
+
+def true_ll_per_event(dataset: SyntheticDataset, *, has_origin: Optional[bool] = None) -> float:
+    """True log-likelihood per scored event of a loaded :class:`SyntheticDataset` split.
+
+    See :meth:`SyntheticDataset.true_ll_per_event`; compare it with
+    ``evaluate_tpp(model, dataset)["ll_per_event"]`` of a model with the same ``has_origin``.
+    """
+    return dataset.true_ll_per_event(has_origin=has_origin)

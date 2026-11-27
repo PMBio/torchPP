@@ -280,8 +280,8 @@ def _one_run(model: ModelEntry, ds: DatasetEntry, splits, seed: int, settings: D
 
 # Options of the opt-in ``gof`` evaluation and the function each one is passed to.
 _GOF_SHARED_OPTIONS = ("max_events", "seed", "batch_size")
-_GOF_RESCALING_OPTIONS = ("per_type", "num_levels")
-_GOF_MARK_OPTIONS = ("num_bins", "marginal")
+_GOF_RESCALING_OPTIONS = ("num_levels",)
+_GOF_MARK_OPTIONS = ("num_bins",)
 _GOF_OPTIONS = _GOF_SHARED_OPTIONS + _GOF_RESCALING_OPTIONS + _GOF_MARK_OPTIONS
 _GOF_RESCALING_KEYS = {"ks_D": "gof_ks_D", "pce": "gof_pce", "mean_lambda": "gof_mean_lambda",
                        "n_events": "gof_n_events", "tie_fraction": "gof_tie_fraction"}
@@ -312,10 +312,10 @@ def _gof_metrics(model, test: Sequence, value: Any, *, label: str) -> Dict[str, 
     shared = {k: opts[k] for k in _GOF_SHARED_OPTIONS if k in opts}
     try:
         rescaling = gof_time_rescaling(
-            model, test, per_type=opts.get("per_type", False),
+            model, test, per_type=False,
             **shared, **({"num_levels": opts["num_levels"]} if "num_levels" in opts else {}))
         marks = mark_calibration(
-            model, test, marginal=opts.get("marginal", False),
+            model, test, marginal=False,
             **shared, **({"num_bins": opts["num_bins"]} if "num_bins" in opts else {}))
         out = {new: float(rescaling[old]) for old, new in _GOF_RESCALING_KEYS.items()}
         out.update({new: float(marks[old]) for old, new in _GOF_MARK_KEYS.items()})
@@ -455,8 +455,7 @@ def run_benchmark(
             ``batch_size`` and any :class:`~torchpp.training.config.TrainingConfig` field.
         eval: ``compute_marginals`` (default ``False``: no grid metrics, much faster),
             ``eval_batch_size``, ``method``, and ``gof`` (default off; ``True`` or a dict of options
-            ``max_events``, ``seed``, ``batch_size``, ``per_type`` (default ``False``), ``num_levels``,
-            ``num_bins``, ``marginal`` (default ``False``): adds the scalars of
+            ``max_events``, ``seed``, ``batch_size``, ``num_levels``, ``num_bins``): adds the scalars of
             :func:`~torchpp.gof_time_rescaling` and :func:`~torchpp.mark_calibration` on the test
             split, see ``GOF_METRICS``). The same protocol is used for every model.
         dataset_cfg: Config keys added to every registered dataset (e.g. ``limit_train_size``).
@@ -481,7 +480,7 @@ def run_benchmark(
             f"eval: unknown keys {sorted(unknown)} (expected compute_marginals, eval_batch_size, method, gof).")
     gof_opts = _gof_options(eval_cfg.pop("gof", None))
     if gof_opts is not None:
-        eval_cfg["gof"] = gof_opts  # absent when off, so run ids of runs without gof are unchanged
+        eval_cfg["gof"] = gof_opts  # absent when off, so it does not enter the run id
     out = Path(out_dir) if out_dir is not None else None
     runs_path = out / "runs.jsonl" if out is not None else None
     if out is not None:

@@ -41,7 +41,7 @@ print(result.markdown)
 - **Evaluation:** `eval={"compute_marginals": True}` adds the grid-based metrics (marginal
   accuracy, log p(d), RMSE); they are off by default because they are much slower.
 - **Goodness of fit:** `eval={"gof": True}` (or a dict of options such as
-  `{"max_events": 10000, "per_type": False}`) adds `gof_time_rescaling` and `mark_calibration`
+  `{"max_events": 10000}`) adds `gof_time_rescaling` and `mark_calibration`
   scalars on the test split: `gof_ks_D`, `gof_pce`, `gof_mean_lambda`, `gof_n_events`,
   `gof_tie_fraction`, `mark_top_label_ece`, `mark_classwise_ece`, `mark_mrr`, `mark_macro_f1`.
   They appear in the run metrics and, where present, as extra summary tables. It is off by

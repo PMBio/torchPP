@@ -338,6 +338,49 @@ exact cluster construction. The stationary rate vector is `(I - G)^{-1} mu`.
 `hawkes_recovery_metrics(G_hat, G)` returns `rel_frob`, `abs_spectral` (spectral radii) and the
 precision and recall of the edges `G_hat > 0.05` against `G > 0`.
 
+### Synthetic datasets for train.py and the benchmark runner
+
+`dataset_type: synthetic` serves the processes above as ordinary train / val / test splits with a
+known true log-likelihood. It is **not** the `omi` protocol: the `omi` protocol is one long sequence
+split contiguously (`simulate_omi`, `omi_sequences`, `score_contiguous_split`).
+Here every sequence is an independent simulation from time 0 with an empty history and its own seed,
+derived from `seed`, the split and the sequence index, so the splits are disjoint and a run is
+reproducible. Times are as simulated (no per-split shift). The window of an Omi process ends at its
+last event (`T_obs` = last event, so there is no tail term); `mv_hawkes` is observed on `[0, T]`.
+
+```yaml
+# configs/data/synthetic_hawkes1.yaml  (also synthetic_self_correcting, synthetic_mv_hawkes)
+dataset_type: synthetic
+dataset:
+  process: hawkes1            # an Omi name (D = 1) or mv_hawkes (D = 3)
+  num_events: 200             # per sequence (Omi); mv_hawkes takes T instead
+  num_sequences: {train: 400, val: 50, test: 100}
+  seed: 0
+  has_origin: true            # the wait for the first event is scored (default)
+```
+
+The reference is `true_ll_per_event(dataset, has_origin=...)`, in the convention of
+`evaluate_tpp(...)["ll_per_event"]`: total log-likelihood (including the tail up to `T_obs`) over
+the scored events, where with an origin every event is scored and without one the first event of each
+sequence is conditioned on. Use the model's own `has_origin`. For a correctly parametrised model
+the two agree to rounding (the tests check `const_exp_hawkes` on `hawkes1` and `mv_hawkes`, both
+settings, to 1e-8 in float64).
+
+```python
+from pathlib import Path
+from torchpp.training.dataset_registry import load_split
+from torchpp.data.synthetic import true_ll_per_event
+from torchpp.utils.evaluation import evaluate_tpp
+
+cfg = {"process": "hawkes1", "num_events": 200, "seed": 0}
+test = load_split("synthetic", cfg, Path("."), "test")
+ll = evaluate_tpp(model, test, compute_marginals=False)["ll_per_event"]
+gap = true_ll_per_event(test, has_origin=model.token_roles.has_origin) - ll   # >= 0 up to sampling noise
+```
+
+In `run_benchmark`, pass `{"hawkes1": {"dataset_type": "synthetic", **cfg}}` as `datasets` and
+subtract each run's reported `ll_per_event` (mean over seeds) from the reference of the test split.
+
 ## Time units
 
 Datasets emit raw event times in their native units, and there is no dataset-level scaling. The

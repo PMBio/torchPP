@@ -30,7 +30,9 @@ __all__ = [
     "save_sequences",
     "load_sequences",
     "synthetic",
+    "SyntheticDataset",
 ]
 
 from torchpp.data import synthetic  # noqa: E402
 from torchpp.data.event_table import EventTableDataset  # noqa: E402  (registers dataset_type "event_table")
+from torchpp.data.synthetic import SyntheticDataset  # noqa: E402  (registers dataset_type "synthetic")

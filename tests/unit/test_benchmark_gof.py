@@ -31,7 +31,7 @@ def test_gof_writes_finite_scalar_metrics(tmp_path):
 def test_gof_off_leaves_records_unchanged():
     base = _run()
     off = _run(eval={"gof": False})
-    on = _run(eval={"gof": {"max_events": 20, "per_type": False}})
+    on = _run(eval={"gof": {"max_events": 20}})
     assert off.runs[0]["run_id"] == base.runs[0]["run_id"]
     assert set(off.runs[0]["metrics"]) == set(base.runs[0]["metrics"])
     assert not set(GOF_METRICS) & set(base.runs[0]["metrics"])
