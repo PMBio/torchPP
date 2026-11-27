@@ -41,7 +41,12 @@ def _state(owner: Any, obj: Any) -> Tuple[Any, ...]:
     for name in _FIELDS:
         value = getattr(obj, name, None)
         # The tensor's identity catches a reassigned field, its version an in-place edit.
-        data.append((id(value), getattr(value, "_version", -1)) if isinstance(value, torch.Tensor) else (id(value), -1))
+        if isinstance(value, torch.Tensor):
+            data.append((id(value), value._version))
+        elif hasattr(value, "values"):  # covariates: {name: tensor}
+            data.append((id(value), tuple((id(v), getattr(v, "_version", -1)) for v in value.values())))
+        else:
+            data.append((id(value), -1))
     return (torch.is_grad_enabled(), training, weights, tuple(data))
 
 

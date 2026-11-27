@@ -91,8 +91,9 @@ other entry points are:
   model. There is also a [survival-analysis series](examples/survival/README.md).
 
 In TorchPP, event types are categorical. Sequences can carry static covariates. `cov_poisson` and
-`cov_const_exp_hawkes` use them (Cox-type scaling of the baseline, see
-[docs/models.md](docs/models.md#covariates)); the other models carry them without using them, and the
+`cov_const_exp_hawkes` use them (Cox-type scaling of the baseline), and so do `cov_rmtpp` and
+`cov_intensity_free` (covariates set the initial state of the GRU), see
+[docs/models.md](docs/models.md#covariates); the other models carry them without using them, and the
 survival notebooks show how to write further models that do. Continuous or
 spatial marks are not (yet) supported. We are internally working on including diffusion and flow
 models in the future.
@@ -233,9 +234,11 @@ The table below lists a selection of the models.
 | | `nhp` | `NHPProcess` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | | `attnhp` | `AttNHPProcess` | Attentive Neural Hawkes Process (Yang et al., 2022) |
 | | `odetpp` | `ODETPPProcess` | Neural-ODE TPP: latent state flowing between events, GRU jump at events (experimental) |
+| | `cov_rmtpp` | `RMTPPProcess` | RMTPP on a GRU whose initial state is set by static covariates (experimental) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
+| | `cov_intensity_free` | `IntensityFreeProcess` | IntensityFree on a covariate-initialised GRU (experimental) |
 
-All 31 types are defined in the model registry (`torchpp/training/registry.py`,
+All 33 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 

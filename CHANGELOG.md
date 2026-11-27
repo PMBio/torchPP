@@ -86,6 +86,11 @@
   events; the intensity is a softplus readout of the state. `ODEEncoder`, `ODEHead`,
   `ODETPPProcess` and `torchpp.utils.math.rk4_evolve`.
 - `torchpp.utils.event_data.single_batch(ts)`: the batch of one sequence, with its covariates.
+- Experimental `cov_rmtpp` and `cov_intensity_free`: RMTPP and IntensityFree on a GRU whose
+  initial hidden state is `tanh(W z + b)` of the encoded static covariates (`arch.covariates`).
+  `GRUEncoder` takes an optional `covariates`; with `has_origin` the origin column is the initial
+  state. The projection starts at zero, so a fresh model equals `rmtpp` / `intensity_free`;
+  encoders without covariates are unchanged.
 
 **Changed** (may need changes in your code)
 

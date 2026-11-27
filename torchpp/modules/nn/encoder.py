@@ -23,10 +23,12 @@ read off parameters valid in the interval *after* event ``l``.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Optional
 
 import torch
 import torch.nn as nn
 
+from torchpp.modules.covariates import CovariateEncoder
 from torchpp.utils.event_data import BatchedMVEventData
 from torchpp.utils.init_record import records_init
 from torchpp.utils.math import rk4_evolve
@@ -109,6 +111,13 @@ class GRUEncoder(SequenceEncoder):
     concatenation of ``log(dt + eps)`` and the event-type embedding, and the
     hidden state after step ``l`` is the causal context for predicting the
     distribution of the next inter-event time.
+
+    Args:
+        covariates: Optional encoder of static covariates. The initial hidden state of layer
+            ``k`` is ``h0_k = tanh(W_k z + b_k)`` with ``z`` the encoded covariates of the
+            sequence (zeros when it has none). ``W`` and ``b`` start at zero, so a fresh model
+            equals the covariate-free one. With ``has_origin`` the origin column is the
+            ``h0`` of the last layer.
     """
 
     causal = True
@@ -121,11 +130,12 @@ class GRUEncoder(SequenceEncoder):
         dropout: float = 0.0,
         eps: float = 1e-8,
         has_origin: bool = False,
+        covariates: Optional[CovariateEncoder] = None,
     ) -> None:
         super().__init__(n_embd=n_embd, num_event_types=num_event_types)
         self.eps = eps
-        # has_origin: emit the zero-hidden initial state as position 0, so head(position 0)
-        # = the head biases = the before-any-event prior.  No new parameter (deterministic
+        # has_origin: emit the initial state (zeros, or the covariate h0) as position 0, so head(position 0)
+        # = the head biases = the before-any-event prior (without covariates).  No new parameter (deterministic
         # zeros -> no RNG draw), so the has_origin=False path is unaffected.
         self.has_origin = bool(has_origin)
         self.prepends_origin = self.has_origin
@@ -138,22 +148,44 @@ class GRUEncoder(SequenceEncoder):
             batch_first=True,
             dropout=dropout if num_layers > 1 else 0.0,
         )
+        self.num_layers = int(num_layers)
+        self.covariates = covariates
+        if covariates is not None:
+            # Zero-initialised without an RNG draw, so the other parameters keep their seeded values.
+            self.h0_weight = nn.Parameter(torch.zeros(self.num_layers * n_embd, covariates.out_dim))
+            self.h0_bias = nn.Parameter(torch.zeros(self.num_layers * n_embd))
+
+    def _initial_state(self, ts: BatchedMVEventData) -> Optional[torch.Tensor]:
+        """``(num_layers, B, n_embd)`` covariate-conditioned initial hidden state, or ``None``."""
+        if self.covariates is None:
+            return None
+        B = ts.time_points.shape[0]
+        z = self.covariates(ts.covariates, B, self.h0_weight.device, self.h0_weight.dtype)
+        h0 = torch.tanh(z @ self.h0_weight.t() + self.h0_bias)  # (B, num_layers * n_embd)
+        return h0.view(B, self.num_layers, self.n_embd).transpose(0, 1).contiguous()
 
     def forward(self, ts: BatchedMVEventData) -> torch.Tensor:
         B, L = ts.time_points.shape
         w = self.type_emb.weight
+        h_init = self._initial_state(ts)
         if L == 0:
             n0 = 1 if self.has_origin else 0
-            return torch.zeros(B, n0, self.n_embd, device=w.device, dtype=w.dtype)
+            out = torch.zeros(B, n0, self.n_embd, device=w.device, dtype=w.dtype)
+            if n0 and h_init is not None:
+                out = h_init[-1].unsqueeze(1)
+            return out
         param_dtype = w.dtype
         dt = _inter_event_deltas(ts).to(param_dtype)  # (B, L)
         log_dt = torch.log(dt + self.eps).unsqueeze(-1)  # (B, L, 1)
         type_emb = self.type_emb(ts.event_types_idx_safe)  # (B, L, n_embd)
         rnn_in = torch.cat([log_dt, type_emb], dim=-1)  # (B, L, 1 + n_embd)
-        context, _ = self.rnn(rnn_in)  # (B, L, n_embd)
+        context, _ = self.rnn(rnn_in, h_init)  # (B, L, n_embd)
         context = torch.nan_to_num(context, nan=0.0)
         if self.has_origin:
-            h0 = torch.zeros(B, 1, self.n_embd, device=context.device, dtype=context.dtype)
+            if h_init is None:
+                h0 = torch.zeros(B, 1, self.n_embd, device=context.device, dtype=context.dtype)
+            else:
+                h0 = h_init[-1].unsqueeze(1)
             context = torch.cat([h0, context], dim=1)  # (B, L+1, n_embd)
         return context
 

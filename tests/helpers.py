@@ -157,12 +157,14 @@ STEP_INTENSITY_MODEL_TYPES = {
 # marginal mass / CDF boundary (closed-form quantities are correct).
 HEAVY_TAIL_DENSITY_MODEL_TYPES = {
     "intensity_free",
+    "cov_intensity_free",
 }
 
 # No genuine per-type intensities (IntensityFree = shared hazard * p(d|H)), so
 # the partial-termination "CDF -> 1" invariant is ill-posed.
 NO_PER_TYPE_INTENSITY_MODEL_TYPES = {
     "intensity_free",
+    "cov_intensity_free",
 }
 
 # Defective inter-event density at random init: the active-type intensity decays
@@ -323,6 +325,14 @@ _BUILDERS = {
     ),
     "odetpp": lambda d, s, t: ODETPPProcess(
         ODEEncoder(num_event_types=d, hidden_dim=8, func_hidden=16, max_steps=8), terminating=t, seed=s
+    ),
+    "cov_rmtpp": lambda d, s, t: RMTPPProcess(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0, covariates=_cov_encoder()),
+        terminating=t, seed=s,
+    ),
+    "cov_intensity_free": lambda d, s, t: IntensityFreeProcess(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0, covariates=_cov_encoder()),
+        num_mix_components=4, terminating=t, seed=s,
     ),
     "cov_poisson": lambda d, s, t: CovariatePoissonProcess(D=d, covariates=_cov_encoder(), seed=s, terminating=t),
     "cov_const_exp_hawkes": lambda d, s, t: CovConstBaselineExpKernelHawkesProcess(

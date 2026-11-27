@@ -3,6 +3,7 @@ from a ``model_type`` string and an architecture config."""
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import replace
 from pathlib import Path
 from typing import Optional
@@ -89,7 +90,10 @@ def create_model(
     kw["token_roles"] = token_roles if token_roles is not None else TokenRoles()
 
     # Encoders built outside the model class draw from the same seeded RNG; the global RNG is untouched.
-    with seeded_init(seed):
+    with seeded_init(seed), warnings.catch_warnings():
+        if load_path is not None:
+            # The standardisation buffers of a covariate model come from the checkpoint.
+            warnings.filterwarnings("ignore", message="Covariate model built without covariate statistics")
         model = spec.build(arch, BuildContext(D=D, stats=scaled_stats, kw=kw))
     _apply_scheme_overrides(model, arch, model_type)
 

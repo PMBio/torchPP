@@ -1,0 +1,5 @@
+# IntensityFree (Shchur et al., ICLR 2020) on a GRU whose initial hidden state is a function of
+# static covariates (zero-initialised projection: a fresh model equals intensity_free). Experimental.
+# Name the covariates of your data under arch.covariates.fields (see cov_poisson.yaml).
+model_type: cov_intensity_free
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)

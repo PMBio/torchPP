@@ -50,6 +50,8 @@ _MODELS = [
     "inhibitive_spline_mlpspline_hawkes",
     "odetpp",
     "cov_poisson",
+    "cov_rmtpp",  # covariates set the initial GRU state; they are not time-scaled
+    "cov_intensity_free",
     "cov_const_exp_hawkes",  # covariates are not time-scaled: the baseline factor is constant in time
 ]
 
@@ -87,7 +89,11 @@ def _set_scale(model, s: float) -> None:
 def test_forward_identity_roundtrip(model_type, terminating):
     """A fixed model at (s=1, τ) and (s=k, k·τ) must agree per the unit table."""
     model = create_model(model_type, terminating=terminating).to("cpu")
-    if model_type.startswith("cov_"):  # nonzero coefficients, so the covariates act
+    if model_type in ("cov_rmtpp", "cov_intensity_free"):  # nonzero projection, so the covariates act
+        with torch.no_grad():
+            for p in (model.encoder.h0_weight, model.encoder.h0_bias):
+                p.copy_(torch.linspace(-0.6, 0.6, p.numel()).view_as(p))
+    elif model_type.startswith("cov_"):  # nonzero coefficients, so the covariates act
         with torch.no_grad():
             model.baseline.beta.copy_(torch.linspace(-0.6, 0.6, model.baseline.beta.numel()).view_as(model.baseline.beta))
     model.eval()

@@ -156,8 +156,26 @@ divides them by the covariate standard deviations, and `model.baseline.covariate
 labels the rows. Sampling and forecasting condition on the covariates of the history they are given.
 
 Any baseline can be wrapped with `CovariateBaseline(base, encoder)` and used in a
-`HawkesProcess`. The neural models do not use covariates. Defined in
+`HawkesProcess`. Defined in
 [`torchpp/modules/covariates.py`](../torchpp/modules/covariates.py).
+
+### Covariates in neural models (experimental)
+
+`GRUEncoder(..., covariates=encoder)` starts the GRU from a covariate-dependent state: the initial
+hidden state of layer $k$ is $h_0^{(k)} = \tanh(W_k z + b_k)$, with $z$ the encoded covariates of the
+sequence ($z = 0$ without covariates). With `has_origin=True` the origin position is $h_0$ of the
+last layer. $W$ and $b$ (`encoder.h0_weight`, `encoder.h0_bias`) start at zero and the other
+parameters keep their seeded values, so a freshly built model equals the covariate-free one
+exactly. The covariates then reach the intensity only through the recurrent state; unlike a Cox
+factor, their effect on later events is not constrained to persist.
+
+| `model_type` | Class | Λ | Head |
+|---|---|---|---|
+| `cov_rmtpp` | `RMTPPProcess` | analytical | RMTPP head on a covariate GRU |
+| `cov_intensity_free` | `IntensityFreeProcess` | density instead of Λ | log-normal mixture on a covariate GRU |
+
+Configure them with `arch.covariates` as above, plus `arch.encoder` (`n_embd`, `n_layers`,
+`dropout`) of the GRU; `cov_intensity_free` needs `arch.encoder.type: gru`.
 
 ## Neural TPPs on the shared transformer encoder
 

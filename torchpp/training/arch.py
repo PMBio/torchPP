@@ -338,6 +338,16 @@ class CovariateArchConfig(IntensityArchConfig):
     covariates: CovariatesConfig = field(default_factory=CovariatesConfig)
 
 
+@dataclass
+class CovariateRMTPPArchConfig(RMTPPArchConfig):
+    covariates: CovariatesConfig = field(default_factory=CovariatesConfig)
+
+
+@dataclass
+class CovariateIntensityFreeArchConfig(IntensityFreeArchConfig):
+    covariates: CovariatesConfig = field(default_factory=CovariatesConfig)
+
+
 # ---------------------------------------------------------------------------
 # Building and validating
 # ---------------------------------------------------------------------------

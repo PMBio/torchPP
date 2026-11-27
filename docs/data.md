@@ -37,7 +37,7 @@ problem:
   ([Notation → Forecasting](./notation.md#forecasting-from-t_obs)).
 - Covariates are a `dict[str, 1-D Tensor]` of static per-sequence features. They are carried
   through batching, truncation, rescaling, saving, sampling and forecasting, and are used by the
-  covariate-aware models `cov_poisson` and `cov_const_exp_hawkes` ([Models → Covariates](./models.md#covariates)).
+  covariate-aware models `cov_poisson`, `cov_const_exp_hawkes`, `cov_rmtpp` and `cov_intensity_free` ([Models → Covariates](./models.md#covariates)).
   Categorical covariates are stored as a `(1,)` tensor with the integer level, numeric ones as
   floats; a batch needs the same keys on every sequence.
 

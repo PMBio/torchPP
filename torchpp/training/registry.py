@@ -176,6 +176,24 @@ def _rmtpp(arch, c):
     return RMTPPProcess(encoder, w_init=arch.head.w_init, **c.kw)
 
 
+def _cov_gru(arch, c) -> GRUEncoder:
+    enc = arch.encoder
+    return GRUEncoder(
+        num_event_types=c.D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout,
+        has_origin=c.has_origin, covariates=_covariate_encoder(arch, c),
+    )
+
+
+def _cov_rmtpp(arch, c):
+    return RMTPPProcess(_cov_gru(arch, c), w_init=arch.head.w_init, **c.kw)
+
+
+def _cov_intensity_free(arch, c):
+    if arch.encoder.type != "gru":
+        raise ValueError("cov_intensity_free needs arch.encoder.type 'gru'.")
+    return IntensityFreeProcess(_cov_gru(arch, c), num_mix_components=arch.head.num_mix_components, **c.kw)
+
+
 def _attnhp(arch, c):
     enc = arch.encoder
     encoder = AttNHPEncoder(
@@ -451,6 +469,15 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
             D=c.D, covariates=_covariate_encoder(arch, c), dataset_stats=c.stats, **c.kw
         ),
         lambda arch: "cov_const_exp_hawkes",
+    ),
+    "cov_rmtpp": _spec(
+        RMTPPProcess, "RMTPP on a GRU whose initial state is set by static covariates (experimental)",
+        A.CovariateRMTPPArchConfig, _cov_rmtpp,
+        lambda arch: f"cov_rmtpp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d", experimental=True,
+    ),
+    "cov_intensity_free": _spec(
+        IntensityFreeProcess, "IntensityFree on a GRU whose initial state is set by static covariates (experimental)",
+        A.CovariateIntensityFreeArchConfig, _cov_intensity_free, lambda arch: "cov_intensity_free", experimental=True,
     ),
 }
 

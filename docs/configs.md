@@ -40,7 +40,7 @@ configs/
 ├── default_fit.yaml   # base training stack (batching, eval on the first 1000 test sequences)
 ├── default_eval.yaml  # base evaluation stack
 ├── demo.yaml          # every field with its default and a one-line comment
-├── model/             # one YAML per model_type (31 files); each names its training family
+├── model/             # one YAML per model_type (33 files); each names its training family
 ├── data/              # the seven benchmark datasets: taxi, stackoverflow, retweet, amazon,
 │                      #   taobao, earthquake, volcano
 ├── training/          # classical | neural (picked by the model preset) | smoke (10 steps) | lbfgs
