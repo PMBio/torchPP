@@ -576,7 +576,8 @@ def fit(
         seed: If given, training is reproducible: the loop runs with the global torch RNG
             seeded by ``seed`` (dropout, Monte-Carlo integration) and the standard training
             loader shuffles with a generator seeded by ``seed``. Bucket batching and random
-            truncation are seeded by ``config.arch.seed``; DataLoaders passed in keep their own
+            truncation are seeded by ``config.arch.seed``, which takes ``seed`` when it is unset;
+            DataLoaders passed in keep their own
             shuffling. The global RNG state is restored afterwards. ``None`` leaves the global
             RNG in charge. The model's initial weights are not affected; seed before building
             the model for that. A resumed run restarts the shuffle order and so differs from
@@ -595,7 +596,7 @@ def fit(
     if isinstance(config.arch, dict):  # a FitConfig built by hand; the trainer reads only the seed
         config.arch = ArchConfig(seed=config.arch.get("seed"))
     if config.arch.seed is None:
-        config.arch.seed = 0
+        config.arch.seed = 0 if seed is None else seed
     kwargs = dict(
         wandb_run=wandb_run,
         profiler=profiler,

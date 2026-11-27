@@ -202,3 +202,11 @@ def test_split_fingerprint_handles_missing_t_obs():
     b = MVEventData(torch.tensor([0.5, 1.0]), torch.tensor([0, 0]), T_obs=2.0)
     assert _split_fingerprint([a]) != _split_fingerprint([b])
     assert _split_fingerprint([a]) == _split_fingerprint([MVEventData(torch.tensor([0.5, 1.0]), torch.tensor([0, 0]))])
+
+
+def test_protocol_version_changes_the_id(tmp_path, monkeypatch):
+    import torchpp.benchmark as benchmark
+
+    base = _run(tmp_path / "a").runs[0]["eval_protocol"]
+    monkeypatch.setattr(benchmark, "EVAL_PROTOCOL_VERSION", benchmark.EVAL_PROTOCOL_VERSION + 1)
+    assert _run(tmp_path / "b").runs[0]["eval_protocol"] != base

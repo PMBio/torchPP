@@ -32,14 +32,31 @@
   `split_sequences` (optionally grouped by subject), `save_sequences` / `load_sequences` (plain
   tensors), and the `event_table` dataset for CSV/Parquet files in `train.py`. Sequences built
   from a table keep their id as `seq.seq_id`.
-- `fit(..., seed=...)` makes training reproducible: it seeds the global RNG and the shuffle generator and restores the global RNG state afterwards.
-- `default_fit_config`, `register_dataset` and `format_metrics` are importable from `torchpp`, and the package ships `py.typed`.
-- Checkpoints record `batching.max_sequence_length` and `truncation_strategy`; `evaluate.py` warns when the model was trained with truncation.
-- `train.py` and `evaluate.py` record `num_test_sequences` (`n_test_sequences` in `evaluate.py`), `test_split_size` and `test_subsampled` in their result files and print a note when the test split is subsampled.
-- FullyNN (`fullynn`, `FullyNNProcess`, `FullyNNHead`) as in Omi, Aoki and Shinomoto (2019): a GRU encoder with a monotone neural cumulative intensity per type. The integral is closed form and the intensity is its analytic derivative.
-- Goodness of fit and calibration: `gof_time_rescaling` (time-rescaling residuals with a Kolmogorov-Smirnov test and a probability calibration error) and `mark_calibration` (expected calibration error, accuracy, mean reciprocal rank and macro F1 of the predicted type), both importable from `torchpp`. See `docs/metrics.md`.
-- Synthetic ground-truth processes in `torchpp.data.synthetic`: the six univariate processes of Omi et al. (2019) (`simulate_omi`, `omi_sequences`, `score_contiguous_split`) and multivariate Hawkes processes with a known branching matrix (`simulate_mv_hawkes`, `hawkes_recovery_metrics`). The simulators share no code with the library's samplers, so they serve as independent oracles. See `docs/data.md`.
-- Benchmark comparability: every run record carries `eval_protocol`, an id of everything that determines the test numbers apart from the model; the runner writes per-sequence test log-likelihoods to `per_sequence/<run_id>.json`; `torchpp.benchmark.paired_comparison(out_dir, model_a=..., model_b=..., dataset=...)` returns the mean difference with a bootstrap interval over sequences. See `docs/benchmark.md`.
+- `fit(..., seed=...)` makes training reproducible: it seeds the global RNG and the shuffle
+  generator and restores the global RNG state afterwards.
+- `default_fit_config`, `register_dataset` and `format_metrics` are importable from `torchpp`, and
+  the package ships `py.typed`.
+- Checkpoints record `batching.max_sequence_length` and `truncation_strategy`; `evaluate.py` warns
+  when the model was trained with truncation.
+- `train.py` and `evaluate.py` record `n_test_sequences`, `test_split_size` and `test_subsampled`
+  in their result files and print a note when the test split is subsampled.
+- FullyNN (`fullynn`, `FullyNNProcess`, `FullyNNHead`) after Omi, Aoki and Shinomoto (2019), with
+  a one-hidden-layer monotone network per type: a GRU encoder with a monotone neural cumulative
+  intensity per type. The integral is closed form and the intensity is its analytic derivative.
+- Goodness of fit and calibration: `gof_time_rescaling` (time-rescaling residuals with a
+  Kolmogorov-Smirnov test and a probability calibration error) and `mark_calibration` (expected
+  calibration error, accuracy, mean reciprocal rank and macro F1 of the predicted type), both
+  importable from `torchpp`. See `docs/metrics.md`.
+- Synthetic ground-truth processes in `torchpp.data.synthetic`: the six univariate processes of
+  Omi et al. (2019) (`simulate_omi`, `omi_sequences`, `score_contiguous_split`) and multivariate
+  Hawkes processes with a known branching matrix (`simulate_mv_hawkes`,
+  `hawkes_recovery_metrics`). The simulators share no code with the library's samplers, so they
+  serve as independent oracles. See `docs/data.md`.
+- Benchmark comparability: every run record carries `eval_protocol`, an id of everything that
+  determines the test numbers apart from the model; the runner writes per-sequence test
+  log-likelihoods to `per_sequence/<run_id>.json`; `torchpp.benchmark.paired_comparison(out_dir,
+  model_a=..., model_b=..., dataset=...)` returns the mean difference with a bootstrap interval
+  over sequences. See `docs/benchmark.md`.
 
 **Changed** (may need changes in your code)
 
@@ -90,11 +107,13 @@
   change re-runs. The summary covers every stored run of the current code, shows the number of
   seeds (`n=`), and keeps runs with different settings apart; `summary_markdown(summary,
   models=None, datasets=None, metrics=...)` takes the returned summary directly.
-- `evaluate_tpp` takes its arguments after `sequences` as keywords; positional use emits a `FutureWarning`. `num_event_types` is ignored and emits a `FutureWarning`.
+- `evaluate_tpp` takes its arguments after `sequences` as keywords; positional use emits a
+  `FutureWarning`. `num_event_types` is ignored and emits a `FutureWarning`.
 
 **Fixed**
 
-- `evaluate_tpp` accepts `torch.compile`d models; `train.py` with `compile.enable=true` evaluates density models.
+- `evaluate_tpp` accepts `torch.compile`d models; `train.py` with `compile.enable=true` evaluates
+  density models.
 - The benchmark download script lists only the datasets it downloads.
 - The exponential Hawkes kernel decays to zero for distant past events. Its exponent was bounded
   below at -20, so each past event added `alpha * beta * exp(-20)` to the intensity at later

@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from torchpp.data.benchmark_data import BenchmarkDataset
-from torchpp.training.training_helpers import print_test_split_note, test_split_report
+from torchpp.training.training_helpers import print_test_split_note, eval_split_report
 from torchpp.utils.event_data import MVEventData
 
 pytestmark = pytest.mark.unit
@@ -32,9 +32,9 @@ def data_dir(tmp_path):
 def test_test_test_split_report(data_dir, capsys):
     full = BenchmarkDataset(data_dir, "train", "taxi")
     sub = BenchmarkDataset(data_dir, "train", "taxi", limit_size=2)
-    assert test_split_report(full) == {"num_test_sequences": 4, "test_split_size": 4, "test_subsampled": False}
-    rep = test_split_report(sub)
-    assert rep == {"num_test_sequences": 2, "test_split_size": 4, "test_subsampled": True}
+    assert eval_split_report(full) == {"n_test_sequences": 4, "test_split_size": 4, "test_subsampled": False}
+    rep = eval_split_report(sub)
+    assert rep == {"n_test_sequences": 2, "test_split_size": 4, "test_subsampled": True}
     print_test_split_note(rep)
     assert "2 of 4" in capsys.readouterr().out
-    assert test_split_report([1, 2, 3])["test_subsampled"] is None
+    assert eval_split_report([1, 2, 3])["test_subsampled"] is None

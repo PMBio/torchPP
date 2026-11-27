@@ -296,7 +296,7 @@ def test_misspecified_poisson_has_large_ks():
 
 
 # ---------------------------------------------------------------------------
-# Agreement with the paper's calibration script (functions copied from run_calibration.py)
+# Agreement with the paper's calibration script (functions copied from paper/calibration/run_calibration.py on the neurips2026 branch)
 # ---------------------------------------------------------------------------
 def _paper_ks_uniform(u):
     u = np.sort(np.clip(u, 0.0, 1.0))

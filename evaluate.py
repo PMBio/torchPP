@@ -33,7 +33,7 @@ from torchpp.training.config import StandaloneEvalConfig
 from torchpp.training.config_utils import _split_argv, load_config, print_config
 from torchpp.training.dataset_registry import get_data_root
 from torchpp.training.model_factory import create_model
-from torchpp.training.training_helpers import load_test_dataset, print_test_split_note, test_split_report
+from torchpp.training.training_helpers import load_test_dataset, print_test_split_note, eval_split_report
 from torchpp.utils.evaluation import evaluate_tpp, format_metrics
 
 
@@ -130,7 +130,7 @@ def run(argv: list[str]) -> None:
     model.eval()
     print(f"Model loaded ({sum(p.numel() for p in model.parameters()):,} parameters)")
 
-    test_report = test_split_report(test_dataset)
+    test_report = eval_split_report(test_dataset)
     print_test_split_note(test_report)
 
     print("\nEvaluating model on test set…")
@@ -158,8 +158,7 @@ def run(argv: list[str]) -> None:
             "model_type": model_type,
             "dataset_type": dataset_type,
             "dataset": dataset_cfg,
-            "n_test_sequences": len(test_dataset),
-            **{k: v for k, v in test_report.items() if k != "num_test_sequences"},
+            **test_report,
             "metrics": metrics,
         },
         indent=2,

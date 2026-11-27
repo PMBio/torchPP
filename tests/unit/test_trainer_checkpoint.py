@@ -164,3 +164,24 @@ def test_fit_seed_is_reproducible_and_restores_global_rng():
     assert all(torch.equal(sd_a[k], sd_b[k]) for k in sd_a)
     sd_c, _ = run(1)
     assert any(not torch.equal(sd_a[k], sd_c[k]) for k in sd_a)
+
+
+def test_fit_seed_fills_unset_arch_seed(monkeypatch):
+    import torchpp.training.trainer as trainer
+    from torchpp import MVEventData
+
+    seen = {}
+    real = trainer._as_loaders
+
+    def spy(train, val, config, *args, **kwargs):
+        seen["arch_seed"] = config.arch.seed
+        return real(train, val, config, *args, **kwargs)
+
+    monkeypatch.setattr(trainer, "_as_loaders", spy)
+    config = default_fit_config(num_steps=1, eval_freq=1)
+    config.arch.seed = None
+    seqs = [MVEventData(torch.tensor([0.5, 1.0]), torch.tensor([0, 1])) for _ in range(4)]
+    fit(create_model("poisson", D=2, seed=0), seqs, seqs, config, seed=7)
+    assert seen["arch_seed"] == 7
+    fit(create_model("poisson", D=2, seed=0), seqs, seqs, config)
+    assert seen["arch_seed"] == 0

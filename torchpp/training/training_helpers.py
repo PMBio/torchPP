@@ -115,28 +115,27 @@ def load_test_dataset(
     return dataset
 
 
-def test_split_report(dataset: TPPDataset) -> dict:
+def eval_split_report(dataset: TPPDataset) -> dict:
     """Record of how much of the test split was evaluated, for the result files.
 
-    ``num_test_sequences`` is ``len(dataset)``. ``test_split_size`` is the size of the split
+    ``n_test_sequences`` is ``len(dataset)``. ``test_split_size`` is the size of the split
     before subsampling (``dataset.split_size``), ``None`` when the dataset does not expose it,
     and ``test_subsampled`` is ``None`` in that case.
     """
     n = len(dataset)
     full = getattr(dataset, "split_size", None)
     return {
-        "num_test_sequences": n,
+        "n_test_sequences": n,
         "test_split_size": full,
         "test_subsampled": None if full is None else bool(n < full),
     }
 
 
-test_split_report.__test__ = False  # keep pytest from collecting it
 
 
 def print_test_split_note(report: dict) -> None:
-    """One-line note on the evaluated test split (see :func:`test_split_report`)."""
-    n, full, sub = report["num_test_sequences"], report["test_split_size"], report["test_subsampled"]
+    """One-line note on the evaluated test split (see :func:`eval_split_report`)."""
+    n, full, sub = report["n_test_sequences"], report["test_split_size"], report["test_subsampled"]
     if sub:
         print(f"Note: test metrics use a subsample of the test split ({n} of {full} sequences).")
     elif sub is None:

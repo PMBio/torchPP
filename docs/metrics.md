@@ -85,14 +85,15 @@ transform of the next-event time
 $$u_i = F(t_i \mid \mathcal{H}_i) = 1 - e^{-\Lambda_i}, \qquad
 \Lambda_i = \sum_{d \text{ predictable}} \int_{t_{i-1}}^{t_i} \lambda_d(s \mid \mathcal{H}_i)\, ds ,$$
 
-which is the time-rescaling residual of the ground process (the predictable types) and is uniform on $[0, 1]$ for a
-calibrated model. `ks_D` is the Kolmogorov-Smirnov distance of $u$ to the uniform,
-$D = \max_i \max\big(\tfrac{i}{n} - u_{(i)},\ u_{(i)} - \tfrac{i-1}{n}\big)$. `ks_pvalue` is the
-asymptotic p-value (approximate, because the $u_i$ come from a fitted model), $p = 2\sum_{k \ge 1} (-1)^{k-1} e^{-2k^2\lambda^2}$ with
-$\lambda = (\sqrt{n} + 0.12 + 0.11/\sqrt{n})\,D$; treat it as secondary. `pce` is the probability calibration error,
-$\frac1M \sum_{j=1}^{M} \big|\tfrac{j}{M} - \tfrac1n\sum_i \mathbb{1}\{u_i \le \tfrac{j}{M}\}\big|$
-with $M = 50$. `qq` holds the 200 empirical quantiles of $u$ at $(j - 0.5)/200$, and
-`mean_lambda`, `var_lambda` the moments of $\Lambda_i$ (1 and 1 for a calibrated model).
+which is the time-rescaling residual of the ground process (the predictable types) and is uniform
+on $[0, 1]$ for a calibrated model. `ks_D` is the Kolmogorov-Smirnov distance of $u$ to the
+uniform, $D = \max_i \max\big(\tfrac{i}{n} - u_{(i)},\ u_{(i)} - \tfrac{i-1}{n}\big)$. `ks_pvalue`
+is the asymptotic p-value (approximate, because the $u_i$ come from a fitted model), $p = 2\sum_{k
+\ge 1} (-1)^{k-1} e^{-2k^2\lambda^2}$ with $\lambda = (\sqrt{n} + 0.12 + 0.11/\sqrt{n})\,D$; treat
+it as secondary. `pce` is the probability calibration error, $\frac1M \sum_{j=1}^{M}
+\big|\tfrac{j}{M} - \tfrac1n\sum_i \mathbb{1}\{u_i \le \tfrac{j}{M}\}\big|$ with $M = 50$. `qq`
+holds the 200 empirical quantiles of $u$ at $(j - 0.5)/200$, and `mean_lambda`, `var_lambda` the
+moments of $\Lambda_i$ (1 and 1 for a calibrated model).
 
 With `per_type=True` and an intensity model we also compute the Meyer residuals. For type $k$ with
 event times $s_1 < s_2 < \dots$ they are
@@ -115,19 +116,18 @@ $p(m \mid \mathcal{H}_i)$ carry the prefix `marginal_`; this needs a grid and is
 (unless the model has an origin), the censored tail after the last event has no target, and a
 target whose time does not exceed the previous event's time (a zero gap) has $u = 0$ by
 construction. Zero gaps are left out of `ks_D`, `pce` and the moments and are counted in `n_ties`
-and `tie_fraction`; `ks_D_with_ties` keeps them. Targets of ignored types are not scored. With ignored or
-context types, $\Lambda_i$ is the compensator of the retained types (predictable and not ignored)
-summed along the observed path since the previous scored event, so context and ignored events do
-not restart the clock; a density-based model with ignored types has no such compensator and
-`ground_reason` says so. `max_events` with `seed` scores a random
-subset of the targets, and the per-type residuals are skipped for a subset because they need
-complete sequences.
+and `tie_fraction`; `ks_D_with_ties` keeps them. Targets of ignored types are not scored. With
+ignored or context types, $\Lambda_i$ is the compensator of the retained types (predictable and
+not ignored) summed along the observed path since the previous scored event, so context and
+ignored events do not restart the clock; a density-based model with ignored types has no such
+compensator and `ground_reason` says so. `max_events` with `seed` scores a random subset of the
+targets, and the per-type residuals are skipped for a subset because they need complete sequences.
 
 **Cost.** Every target is predicted from its own history, so a sequence of $L$ events costs
-$O(L^2)$ history events. On a constant-exponential Hawkes process one sequence takes 0.17 s at
-$L = 200$, 0.43 s at 400 and 1.74 s at 800. For long sequences use `max_events` (it saves compute
-only when there are no context or ignored types, since their windows are always evaluated); `mark_calibration`
-with `marginal=True` adds a grid computation per target.
+$O(L^2)$ history events. On a constant-exponential Hawkes process one sequence takes 0.17 s at $L
+= 200$, 0.43 s at 400 and 1.74 s at 800. For long sequences use `max_events` (it saves compute
+only when there are no context or ignored types, since their windows are always evaluated);
+`mark_calibration` with `marginal=True` adds a grid computation per target.
 
 **No CRPS.** The continuous ranked probability score integrates the next-event CDF out to
 infinity, so it depends on the tail of the model's next-event distribution. That tail can be

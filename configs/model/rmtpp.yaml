@@ -1,5 +1,6 @@
 # Recurrent Marked Temporal Point Process (Du et al., 2016): a GRU encodes the history; the rate
-# of type d after event i is exp(v_d . h_i + b_d + w (t - t_i)) with one slope w for all types.
+# of type d after event i is p(d | h_i) * exp(v . h_i + b + w (t - t_i)), a ground rate with one
+# learnable slope w times a softmax over types.
 # Cumulative intensity is closed form.
 model_type: rmtpp
 training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)

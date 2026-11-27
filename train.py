@@ -52,7 +52,7 @@ from torchpp.training.training_helpers import (
     print_dataset_stats,
     print_test_split_note,
     resolve_save_path,
-    test_split_report,
+    eval_split_report,
     truncate_sequences_for_eval,
 )
 from torchpp.utils.batching import print_length_analysis
@@ -273,7 +273,7 @@ def run() -> None:
                 has_origin=dataset_train.token_roles.has_origin,
             )
 
-        test_report = test_split_report(test_dataset)
+        test_report = eval_split_report(test_dataset)
         print_test_split_note(test_report)
 
         print("\nEvaluating model on test set…")

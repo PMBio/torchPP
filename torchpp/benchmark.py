@@ -289,6 +289,9 @@ def _split_fingerprint(sequences: Sequence) -> str:
 # covers the content) and the sizes of the training and validation splits.
 _PROTOCOL_IGNORED_CFG = ("path", "benchmark_root", "limit_train_size", "limit_val_size")
 
+# Raised by hand when a change to the evaluation code changes the test numbers.
+EVAL_PROTOCOL_VERSION = 1
+
 
 def _eval_protocol(ds: DatasetEntry, eval_cfg: Mapping[str, Any], splits) -> str:
     """Short stable hash of everything that determines the test numbers except model and training.
@@ -309,7 +312,7 @@ def _eval_protocol(ds: DatasetEntry, eval_cfg: Mapping[str, Any], splits) -> str
         dataset = {**dataset, "cfg": {k: v for k, v in dataset["cfg"].items() if k not in _PROTOCOL_IGNORED_CFG}}
     evaluation = {"compute_marginals": bool(eval_cfg.get("compute_marginals", False)),
                   "method": eval_cfg.get("method") or "auto"}
-    blob = {"eval": evaluation, "dataset": dataset, "test": _split_fingerprint(test), "D": int(D),
+    blob = {"version": EVAL_PROTOCOL_VERSION, "eval": evaluation, "dataset": dataset, "test": _split_fingerprint(test), "D": int(D),
             "terminating": bool(terminating), "roles": roles_desc}
     return _run_id(blob)[:10]
 

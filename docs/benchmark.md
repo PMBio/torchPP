@@ -81,13 +81,14 @@ Metrics are defined in [Metrics](./metrics.md).
 
 **Evaluation protocol id.** Every run record has `eval_protocol`, a 10-character hash of what
 determines the test numbers apart from the model: `compute_marginals` and `method` of the `eval`
-settings (defaults normalised; `eval_batch_size` is not part of it), the dataset description without
-file locations and without the train and validation size limits, a fingerprint of the test
-sequences (times, types, `T_obs`), the number of event types and the token roles (origin, context and
-ignored types). It excludes model, training settings and code version. Changes to the evaluation
-code itself do not change the id. The summary tables carry it per row, `summary.md` prints it per
+settings (defaults normalised; `eval_batch_size` is not part of it), the dataset description
+without file locations and without the train and validation size limits, a fingerprint of the test
+sequences (times, types, `T_obs`), the number of event types and the token roles (origin, context
+and ignored types). It excludes model, training settings and code version. Changes to the
+evaluation code change the id only through `EVAL_PROTOCOL_VERSION`, which is raised by hand when
+the evaluation semantics change. The summary tables carry it per row, `summary.md` prints it per
 dataset, and a note appears when one summary mixes ids for the same dataset. Compare numbers only
-within one protocol id. Runs recorded before this field existed have no id.
+within one protocol id.
 
 **Per-sequence results.** `per_sequence/<run_id>.json` holds, for every test sequence, its
 log-likelihood (events plus the censored tail up to `T_obs`) and its number of scored events, from
@@ -109,8 +110,11 @@ r["seed_diffs"]      # per-seed differences for the seeds both models have
 
 Each model's per-sequence log-likelihood is averaged over its seeds first (`n_seeds_a`,
 `n_seeds_b`). It raises if the two models differ in test-set length or per-sequence event counts,
-or were evaluated under different protocol ids, and if one model name has several finished runs of one seed in the directory (different settings or code versions: use separate output directories or model names). A failed per-sequence pass or write gives a warning and no file; the run stays ok. The interval covers test-sequence sampling only,
-not the variation over training seeds; look at `seed_diffs` for that.
+or were evaluated under different protocol ids, and if one model name has several finished runs of
+one seed in the directory (different settings or code versions: use separate output directories or
+model names). A failed per-sequence pass or write gives a warning and no file; the run stays ok.
+The interval covers test-sequence sampling only, not the variation over training seeds; look at
+`seed_diffs` for that.
 
 Baselines use one fixed learning rate per family (0.1 classical, 0.01 neural) unless tuned, so a
 difference reflects this protocol, not each model at its best setting.
