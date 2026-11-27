@@ -5,8 +5,11 @@ from the training split's :class:`~torchpp.utils.event_data.DatasetStats`), trai
 :func:`~torchpp.training.trainer.fit` and evaluates it on the test split with
 :func:`~torchpp.utils.evaluation.evaluate_tpp`. Every finished run is appended to
 ``<out_dir>/runs.jsonl``; the per model × dataset summary (mean ± sd over seeds) is written to
-``summary.csv`` and ``summary.md``. Runs are identified by a hash of their full configuration,
-so an interrupted benchmark resumes where it stopped.
+``summary.csv`` and ``summary.md``. Each run record carries an ``eval_protocol`` id (a hash of
+the evaluation settings, dataset settings, test sequences and token roles; compare numbers only
+within one id), and with an ``out_dir`` the per-sequence test log-likelihoods are stored in
+``per_sequence/<run_id>.json`` for :func:`paired_comparison`. Runs are identified by a hash of
+their full configuration, so an interrupted benchmark resumes where it stopped.
 
 Python::
 
@@ -27,7 +30,7 @@ Command line::
 
 from __future__ import annotations
 
-__all__ = ["BenchmarkResult", "run_benchmark", "summarize", "summary_markdown", "main"]
+__all__ = ["BenchmarkResult", "run_benchmark", "summarize", "summary_markdown", "paired_comparison", "main"]
 
 import argparse
 import hashlib
@@ -36,10 +39,12 @@ import math
 import subprocess
 import time
 import traceback
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+import numpy as np
 import torch
 
 import torchpp
@@ -48,7 +53,7 @@ from torchpp.training.model_factory import create_model
 from torchpp.training.registry import MODEL_REGISTRY, resolve_model_type
 from torchpp.training.trainer import default_fit_config, fit
 from torchpp.utils.evaluation import evaluate_tpp
-from torchpp.utils.event_data import DatasetStats
+from torchpp.utils.event_data import BatchedMVEventData, DatasetStats
 
 # Learning rates of the training presets (configs/training/{classical,neural}.yaml).
 _FAMILY_LEARNING_RATE = {"classical": 0.1, "neural": 0.01}
@@ -218,7 +223,8 @@ def _load_splits(entry: DatasetEntry, root: Path):
     return train, val, test, train.num_event_types, bool(train.terminating), train.token_roles
 
 
-def _one_run(model: ModelEntry, splits, seed: int, settings: Dict[str, Any], eval_cfg: Dict[str, Any], device):
+def _one_run(model: ModelEntry, ds: DatasetEntry, splits, seed: int, settings: Dict[str, Any],
+             eval_cfg: Dict[str, Any], device):
     train, val, test, D, terminating, roles = splits
     torch.manual_seed(seed)
     context = list(roles.context_types) if roles is not None else None
@@ -249,6 +255,12 @@ def _one_run(model: ModelEntry, splits, seed: int, settings: Dict[str, Any], eva
         method=eval_cfg.get("method", "auto"),
     )
     eval_s = time.perf_counter() - t0
+    eval_device = str(next(fitted.model.parameters(), torch.empty(0)).device)
+    try:
+        per_sequence = dict(zip(("ll_seq", "n_seq"), _per_sequence_ll(fitted.model, test, eval_device)))
+    except Exception as exc:  # the run stays ok, without a sidecar
+        warnings.warn(f"per-sequence log-likelihood failed for {model.name} seed {seed}: {exc}")
+        per_sequence = None
     numeric = {k: float(v) for k, v in metrics.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
     return {
         "metrics": numeric,
@@ -257,7 +269,99 @@ def _one_run(model: ModelEntry, splits, seed: int, settings: Dict[str, Any], eva
         "n_params": int(sum(p.numel() for p in fitted.model.parameters())),
         "best_val_ll": fitted.best_val_ll,
         "steps": fitted.steps,
+        "eval_protocol": _eval_protocol(ds, eval_cfg, splits),
+        "_per_sequence": per_sequence,
     }
+
+
+def _split_fingerprint(sequences: Sequence) -> str:
+    """Hash of the event times (rounded to 1e-9), types and ``T_obs`` of every sequence, in order."""
+    digest = hashlib.sha256()
+    for s in sequences:
+        digest.update(np.round(s.time_points.double().cpu().numpy(), 9).tobytes())
+        digest.update(s.event_types.long().cpu().numpy().tobytes())
+        T_obs = getattr(s, "T_obs", None)
+        digest.update(b"none" if T_obs is None else repr(round(float(T_obs), 9)).encode())
+    return digest.hexdigest()[:16]
+
+
+# Dataset config keys that do not change the test numbers: file locations (the test fingerprint
+# covers the content) and the sizes of the training and validation splits.
+_PROTOCOL_IGNORED_CFG = ("path", "benchmark_root", "limit_train_size", "limit_val_size")
+
+
+def _eval_protocol(ds: DatasetEntry, eval_cfg: Mapping[str, Any], splits) -> str:
+    """Short stable hash of everything that determines the test numbers except model and training.
+
+    Covers ``compute_marginals`` and ``method`` of the evaluation settings (defaults normalised;
+    ``eval_batch_size`` only changes the computation), the dataset description without file
+    locations and train/val limits, a fingerprint of the test sequences, the number of event types
+    and the token roles (origin, context and ignored types) that define which events are scored.
+    """
+    _, _, test, D, terminating, roles = splits
+    roles_desc = None if roles is None else {
+        "has_origin": bool(roles.has_origin),
+        "context_types": list(roles.context_types),
+        "ignored_types": list(roles.ignored_types),
+    }
+    dataset = ds.describe()
+    if "cfg" in dataset:
+        dataset = {**dataset, "cfg": {k: v for k, v in dataset["cfg"].items() if k not in _PROTOCOL_IGNORED_CFG}}
+    evaluation = {"compute_marginals": bool(eval_cfg.get("compute_marginals", False)),
+                  "method": eval_cfg.get("method") or "auto"}
+    blob = {"eval": evaluation, "dataset": dataset, "test": _split_fingerprint(test), "D": int(D),
+            "terminating": bool(terminating), "roles": roles_desc}
+    return _run_id(blob)[:10]
+
+
+def _per_sequence_ll(model, sequences: Sequence, device: str) -> Tuple[List[float], List[int]]:
+    """Full-sequence log-likelihood and scored-event count of each sequence, in input order.
+
+    Uses the model's ``likelihood`` and ``num_scored_events`` on the length-sorted batches of
+    :func:`~torchpp.utils.evaluation.evaluate_tpp`, so the sums equal its ``ll_per_event`` terms.
+    The batching mirrors ``evaluation._sequence_log_likelihood``. Native time units.
+    """
+    from torchpp.tpp.base_tpp import DensityBasedTPP
+
+    sequences = list(sequences)
+    ci_config = None if isinstance(model, DensityBasedTPP) else model._predictive_ci_config()
+    order = sorted(range(len(sequences)), key=lambda i: -len(sequences[i]))
+    median_len = max(int(np.median([len(s) for s in sequences])), 1)
+    batch_size = max(1, min(64, 10_000 // median_len))
+    ll = [0.0] * len(sequences)
+    n = [0] * len(sequences)
+    was_training = model.training
+    first = next(iter(model.parameters()), None)
+    original_device = first.device if first is not None else None
+    model.eval()
+    model.to(torch.device(device))
+    try:
+        for start in range(0, len(order), batch_size):
+            idx = order[start : start + batch_size]
+            batch = BatchedMVEventData(mv_events=[sequences[i] for i in idx]).to(torch.device(device))
+            with torch.no_grad():
+                if ci_config is not None:
+                    with model.use_ci(ci_config):
+                        values = model.likelihood(batch)
+                else:
+                    values = model.likelihood(batch)
+            counts = model.num_scored_events(batch)
+            for j, i in enumerate(idx):
+                ll[i] = float(values[j])
+                n[i] = int(counts[j])
+    finally:
+        model.train(was_training)
+        if original_device is not None:
+            model.to(original_device)
+    return ll, n
+
+
+def _write_per_sequence(out: Path, record: Mapping[str, Any], per_sequence: Mapping[str, Any]) -> None:
+    directory = out / "per_sequence"
+    directory.mkdir(parents=True, exist_ok=True)
+    payload = {k: record[k] for k in ("run_id", "model", "dataset", "seed", "eval_protocol")}
+    payload.update(per_sequence)
+    (directory / f"{record['run_id']}.json").write_text(json.dumps(payload))
 
 
 def _read_runs(path: Path) -> Dict[str, Dict[str, Any]]:
@@ -348,7 +452,14 @@ def run_benchmark(
                 try:
                     if splits is None:
                         splits = _load_splits(ds, root)
-                    record.update(status="ok", **_one_run(model, splits, int(seed), settings, eval_cfg, device))
+                    result = _one_run(model, ds, splits, int(seed), settings, eval_cfg, device)
+                    per_sequence = result.pop("_per_sequence")
+                    record.update(status="ok", **result)
+                    if out is not None and per_sequence is not None:
+                        try:
+                            _write_per_sequence(out, record, per_sequence)
+                        except OSError as exc:
+                            warnings.warn(f"could not write per-sequence results of {model.name} seed {seed}: {exc}")
                 except Exception as exc:  # recorded, not fatal
                     record.update(status="failed", error=f"{type(exc).__name__}: {exc}",
                                   traceback=traceback.format_exc(limit=5))
@@ -406,6 +517,9 @@ def summarize(runs: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
         row: Dict[str, Any] = {"model": label, "dataset": dataset, "n_ok": len(ok), "n_failed": len(group) - len(ok)}
         if ok:
             row["n_params"] = ok[0]["n_params"]
+            protocols = sorted({r["eval_protocol"] for r in ok if r.get("eval_protocol")})
+            if protocols:
+                row["eval_protocol"] = "+".join(protocols)
             row["fit_seconds_mean"] = sum(r["fit_seconds"] for r in ok) / len(ok)
             keys = sorted({k for r in ok for k in r["metrics"]})
             for k in keys:
@@ -450,6 +564,17 @@ def summary_markdown(
             cells = [_fmt(by_key.get((m, d), {}), metric) for d in ds_names]
             lines.append(f"| {m} | " + " | ".join(cells) + " |")
         lines.append("")
+    protocols: Dict[str, set] = {}
+    for r in summary:
+        if r.get("eval_protocol"):
+            protocols.setdefault(r["dataset"], set()).update(r["eval_protocol"].split("+"))
+    if protocols:
+        lines += ["Evaluation protocol: " + "; ".join(
+            f"{d}: {', '.join(sorted(ids))}" for d, ids in protocols.items() if d in ds_names), ""]
+    for d, ids in protocols.items():
+        if len(ids) > 1 and d in ds_names:
+            lines += [f"Note: {d} mixes evaluation protocols ({', '.join(sorted(ids))}); "
+                      "compare numbers only within one protocol id.", ""]
     counts = [f"{r['model']}/{r['dataset']}: {r['n_ok']} ok, {r['n_failed']} failed" for r in summary if r["n_failed"]]
     if counts:
         lines += ["Failed runs: " + "; ".join(counts), ""]
@@ -465,6 +590,120 @@ def _write_summary_csv(path: Path, summary: Sequence[Mapping[str, Any]]) -> None
         writer = csv.DictWriter(f, fieldnames=keys)
         writer.writeheader()
         writer.writerows(summary)
+
+
+# ---------------------------------------------------------------------------------------------
+# Paired comparison
+# ---------------------------------------------------------------------------------------------
+
+
+def _load_per_sequence(out: Path, model: str, dataset: str) -> Tuple[Dict[int, Tuple[np.ndarray, np.ndarray]], set]:
+    """``{seed: (ll_seq, n_seq)}`` of the successful runs of a model on a dataset, and their protocol ids."""
+    runs = _read_runs(out / "runs.jsonl")
+    found: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+    protocols = set()
+    for r in runs.values():
+        if r.get("model") != model or r.get("dataset") != dataset or r.get("status") != "ok":
+            continue
+        path = out / "per_sequence" / f"{r['run_id']}.json"
+        if not path.exists():
+            continue
+        data = json.loads(path.read_text())
+        seed = int(r["seed"])
+        if seed in found:
+            raise ValueError(f"Model {model!r} on dataset {dataset!r} has several finished runs with seed {seed} "
+                             "(different settings or code versions); use separate output directories or model names.")
+        found[seed] = (np.asarray(data["ll_seq"], dtype=np.float64), np.asarray(data["n_seq"], dtype=np.int64))
+        if r.get("eval_protocol"):
+            protocols.add(r["eval_protocol"])
+    if not found:
+        raise ValueError(f"No per-sequence results for model {model!r} on dataset {dataset!r} in {out}.")
+    return found, protocols
+
+
+def _seed_average(model: str, per_seed: Mapping[int, Tuple[np.ndarray, np.ndarray]]) -> Tuple[np.ndarray, np.ndarray]:
+    lls = [ll for ll, _ in per_seed.values()]
+    counts = [n for _, n in per_seed.values()]
+    if any(not np.array_equal(c, counts[0]) for c in counts):
+        raise ValueError(f"Model {model!r}: seeds disagree on the per-sequence scored-event counts.")
+    return np.mean(lls, axis=0), counts[0]
+
+
+def paired_comparison(
+    out_dir: Union[str, Path],
+    *,
+    model_a: str,
+    model_b: str,
+    dataset: str,
+    num_bootstrap: int = 2000,
+    seed: int = 0,
+) -> Dict[str, Any]:
+    """Paired comparison of two models' test log-likelihood over the same test sequences.
+
+    Reads ``runs.jsonl`` and ``per_sequence/*.json`` of a benchmark ``out_dir``. Sequences are
+    paired by index, so both models must have been evaluated on the same test split (equal
+    length and equal per-sequence scored-event counts, else ``ValueError``). Each model's
+    per-sequence log-likelihood is averaged over its seeds first.
+
+    Args:
+        out_dir: Benchmark output directory.
+        model_a, model_b: Model names as in ``runs.jsonl``; differences are ``a - b``.
+        dataset: Dataset name.
+        num_bootstrap: Number of bootstrap resamples of the sequences.
+        seed: Seed of the bootstrap resampling.
+
+    Returns:
+        A dict with ``mean_diff`` (difference of ``ll_per_event``, event-weighted, native
+        units), ``ci95`` (percentile bootstrap interval over sequences), ``frac_a_better``
+        (fraction of sequences with a higher log-likelihood under ``a``), ``n_sequences``,
+        ``n_events``, ``n_seeds_a``, ``n_seeds_b``, ``eval_protocol`` and ``seed_diffs``
+        (``{seed: ll_per_event difference}`` for the seeds both models have, else ``None``).
+    """
+    if num_bootstrap < 1:
+        raise ValueError(f"num_bootstrap must be >= 1, got {num_bootstrap}.")
+    out = Path(out_dir)
+    per_a, proto_a = _load_per_sequence(out, model_a, dataset)
+    per_b, proto_b = _load_per_sequence(out, model_b, dataset)
+    protocols = proto_a | proto_b
+    if len(protocols) > 1:
+        raise ValueError(f"Runs use different evaluation protocols {sorted(protocols)}; they are not comparable.")
+    ll_a, n_a = _seed_average(model_a, per_a)
+    ll_b, n_b = _seed_average(model_b, per_b)
+    if len(n_a) != len(n_b):
+        raise ValueError(f"Test sets differ in length: {len(n_a)} vs {len(n_b)} sequences.")
+    if not np.array_equal(n_a, n_b):
+        raise ValueError("Per-sequence scored-event counts differ between the models: not the same test split.")
+    n_events = int(n_a.sum())
+    if n_events == 0:
+        raise ValueError("No scored events.")
+    diff = ll_a - ll_b
+    rng = np.random.default_rng(seed)
+    num = len(diff)
+    stats = np.empty(num_bootstrap)
+    chunk = max(1, 2_000_000 // max(num, 1))
+    for start in range(0, num_bootstrap, chunk):
+        idx = rng.integers(0, num, size=(min(chunk, num_bootstrap - start), num))
+        denom = n_a[idx].sum(axis=1)
+        stats[start : start + len(idx)] = np.where(denom > 0, diff[idx].sum(axis=1) / np.maximum(denom, 1), np.nan)
+    lo, hi = np.nanpercentile(stats, [2.5, 97.5])
+    seed_diffs = None
+    common = sorted(set(per_a) & set(per_b))
+    if common:
+        seed_diffs = {s: float((per_a[s][0] - per_b[s][0]).sum() / n_events) for s in common}
+    return {
+        "model_a": model_a,
+        "model_b": model_b,
+        "dataset": dataset,
+        "mean_diff": float(diff.sum() / n_events),
+        "ci95": (float(lo), float(hi)),
+        "frac_a_better": float(np.mean(diff > 0)),
+        "n_sequences": int(num),
+        "n_events": n_events,
+        "n_seeds_a": len(per_a),
+        "n_seeds_b": len(per_b),
+        "eval_protocol": next(iter(protocols), None),
+        "seed_diffs": seed_diffs,
+    }
 
 
 # ---------------------------------------------------------------------------------------------
