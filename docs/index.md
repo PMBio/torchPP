@@ -19,11 +19,14 @@ once per sequence.
 - [Notation](./notation.md) is a compact reference for the quantities, the likelihood, the
   origin, token roles, forecasting from `T_obs` and time units.
 - [Data](./data.md) describes `MVEventData`, batching, the benchmark datasets and how to add
-  your own dataset.
+  your own dataset. It also covers the
+  [synthetic ground-truth processes](./data.md#synthetic-ground-truth-processes).
 - [Configs](./configs.md) describes the YAML presets, command-line overrides and the `FitConfig`
   schema.
-- [Metrics](./metrics.md) explains what the evaluation reports.
-- [Benchmarks](./benchmark.md) compares models, datasets and seeds under one protocol.
+- [Metrics](./metrics.md) explains what the evaluation reports, including
+  [goodness of fit and calibration](./metrics.md#goodness-of-fit-and-calibration).
+- [Benchmarks](./benchmark.md) compares models, datasets and seeds under one protocol, with
+  [per-sequence results and paired comparisons](./benchmark.md#comparing-models-fairly).
 
 **Extend**
 

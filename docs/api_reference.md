@@ -35,11 +35,11 @@ from torchpp import (
     create_model, register_model, MODEL_REGISTRY, MODEL_ALIASES, VALID_MODEL_TYPES,
     fit, FitResult, save_model, load_model,
     # evaluation and input checks
-    evaluate_tpp, set_validation, validation, is_validating,
+    evaluate_tpp, gof_time_rescaling, mark_calibration, set_validation, validation, is_validating,
     # datasets
     TPPDataset, BenchmarkDataset,
 )
-from torchpp.benchmark import run_benchmark, BenchmarkResult
+from torchpp.benchmark import run_benchmark, BenchmarkResult, paired_comparison
 from torchpp.data import (
     EventTableDataset, sequences_from_dataframe, sequences_from_records, sequences_to_dataframe,
     split_sequences, save_sequences, load_sequences,
@@ -157,15 +157,19 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 
 [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py)
 
-  adds your own model to the registry and can also be used as a class decorator. The model then
-  works with `create_model`, checkpoints and the command line (`model_module=<module>`).
-- **`fit(model, train, val=None, config=None, *, device=None, wandb_run=None, profiler=None, checkpoint_path=None, resume=False, checkpoint_freq=0, verbose=False, validate_every_step=False) -> FitResult`**
+- **`NeuralTPP(encoder, head, *, terminating=False, seed=None, time_scale=1.0, token_roles=None, ci_config=None, sampling_config=None)`**
+  combines any `SequenceEncoder` with any `IntensityHead`. The `n_in` of the head must equal the
+  `n_embd` of the encoder. Λ is closed-form when the head has an `integral`, and otherwise the
+  `default_ci_config()` of the head is used. To get reproducible weights, build the encoder and
+  the head inside `torchpp.utils.seeding.seeded_init(seed)`.
+- The transformer-encoder models take `D` or `config=TransformerConfig(...)`, for example
+  `NeuralSplineProcess(D=3, num_bins=5)`. These models are
   `NeuralPoissonProcess`, `NeuralLogLinearProcess`, `THPProcess`, `SAHPProcess`,
   `NeuralMLPProcess(..., n_hidden=128, n_layers=..., time_emb_dim=..., ...)`,
   `NeuralSplineProcess(D=None, *, config=None, num_bins=5, knot_gaps=None, t_max=1.0, ...)`,
   `NeuralPiecewiseConstantProcess(D=None, *, config=None, num_bins=5, knot_gaps=None, t_max=1.0, ...)`.
 - `RMTPPProcess(encoder: SequenceEncoder, *, w_init=0.1, ...)` (a `GRUEncoder` in the registry),
-  `FullyNNProcess(encoder: SequenceEncoder, *, n_hidden=32, ...)` (a `GRUEncoder` in the registry),
+  `FullyNNProcess(encoder: SequenceEncoder, *, n_hidden=32, ...)` (a `GRUEncoder` in the registry; `FullyNNHead` gives the monotone cumulative intensity),
   `NHPProcess(encoder: ContTimeLSTMEncoder, *, ...)`, `AttNHPProcess(encoder: AttNHPEncoder, *, ..., quadrature_chunk_size=10)`
   (the default `chunk_size` of its `CIConfig`),
   `IntensityFreeProcess(encoder: SequenceEncoder, *, num_mix_components=8, ...)`.
@@ -186,19 +190,19 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   the class, description, builder, run-name rule and experimental flag. `hawkes` is an alias of
   `const_exp_hawkes`.
 - **`register_model(name, cls=None, *, build=None, description='', run_name=None, experimental=False, aliases=())`**:
-- **`NeuralTPP(encoder, head, *, terminating=False, seed=None, time_scale=1.0, token_roles=None, ci_config=None, sampling_config=None)`**
-  combines any `SequenceEncoder` with any `IntensityHead`. The `n_in` of the head must equal the
-  `n_embd` of the encoder. Λ is closed-form when the head has an `integral`, and otherwise the
-  `default_ci_config()` of the head is used. To get reproducible weights, build the encoder and
-  the head inside `torchpp.utils.seeding.seeded_init(seed)`.
-- The transformer-encoder models take `D` or `config=TransformerConfig(...)`, for example
-  `NeuralSplineProcess(D=3, num_bins=5)`. These models are
+  adds your own model to the registry and can also be used as a class decorator. The model then
+  works with `create_model`, checkpoints and the command line (`model_module=<module>`).
+- **`fit(model, train, val=None, config=None, *, device=None, wandb_run=None, profiler=None, checkpoint_path=None, resume=False, checkpoint_freq=0, verbose=False, validate_every_step=False, seed=None) -> FitResult`**
   ([`trainer.py`](../torchpp/training/trainer.py)): AdamW with the configured schedule,
   gradient accumulation and clipping, periodic validation, early stopping, and the best
   validation weights restored at the end. `train`/`val` are `DataLoader`s or lists of
   `MVEventData`. Training runs on the model's device unless `device=` (or `config.device`) says
   otherwise. To train on a GPU, move the model with `model.to("cuda")`. `config` is not
-  modified. `verbose=True` prints progress.
+  modified. `verbose=True` prints progress. `validate_every_step=True` keeps the input checks
+  on in every training step; by default all data are checked once before training. `seed`
+  makes the run reproducible: it seeds the global RNG and the training shuffle and restores the
+  global RNG state afterwards. It does not change the initial weights; seed before building the
+  model for that.
 - **`FitResult(model, best_val_ll, train_ll, val_ll, steps)`**: `best_val_ll` is `None`
   without validation.
 - **`default_fit_config(num_steps=1000, learning_rate=0.01, eval_freq=100, batch_size=32, **training) -> FitConfig`**:
@@ -250,6 +254,25 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 - **`EventTableDataset`** ([`event_table.py`](../torchpp/data/event_table.py)), `dataset_type: event_table`:
   a CSV/Parquet event table split into train/val/test. See [Data → Event tables](./data.md#event-tables).
 
+- **Synthetic processes** ([`synthetic.py`](../torchpp/data/synthetic.py), `torchpp.data.synthetic`):
+  simulators with known intensities, independent of the library's samplers. See
+  [Data → Synthetic ground-truth processes](./data.md#synthetic-ground-truth-processes).
+  - `simulate_omi(name, *, num_events=100000, seed=0) -> OmiSequence`: one of the six univariate
+    processes of Omi et al. (2019), with `name` in `OMI_PROCESSES` (`hawkes1`, `hawkes2`,
+    `self_correcting`, `nonstationary_poisson`, `stationary_renewal`, `nonstationary_renewal`).
+    The result holds the event times, the true log intensity (log density for the renewal
+    processes) and the compensator increments of every event.
+  - `omi_sequences(name, *, num_events=100000, seed=0) -> dict[str, MVEventData]`: the train,
+    validation and test data of one process as single-type sequences (keys `train`, `val`,
+    `val_with_prefix`, `test_with_prefix`).
+  - `score_contiguous_split(model, full_seq, start_index, *, end_index=None) -> float`: the mean
+    negative log-likelihood per event of `full_seq.events[start_index:end_index]` given all
+    earlier events.
+  - `simulate_mv_hawkes(*, num_sequences=200, T=200.0, G=None, mu=None, beta=1.0, seed=0) -> MVHawkesData`:
+    exponential-kernel Hawkes sequences with a known branching matrix `G` (`[target, source]`).
+  - `hawkes_recovery_metrics(G_hat, G, *, threshold=0.05) -> dict[str, float]`: `rel_frob`,
+    `abs_spectral`, `precision` and `recall` of an estimated branching matrix.
+
 ## `torchpp.utils`: data containers, batching, evaluation
 
 [`event_data.py`](../torchpp/utils/event_data.py)
@@ -281,13 +304,22 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 
 [`evaluation.py`](../torchpp/utils/evaluation.py)
 
-- **`evaluate_tpp(model, sequences, num_event_types=None, device='cpu', roles=None, eval_batch_size=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None, verbose=False, method='auto') -> dict`**:
+- **`evaluate_tpp(model, sequences, *, num_event_types=None, device='cpu', roles=None, eval_batch_size=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None, verbose=False, method='auto') -> dict`**:
   the full-sequence log-likelihood per scored event (`ll_per_event`) and the next-event
   metrics over a dataset or a list of `MVEventData`, in native units. See
   [Metrics](./metrics.md) for the definitions. `method="single_pass"` scores every target from
   one run over each sequence, and `"per_prefix"` re-runs the model on the history of each
   target. `"auto"` picks the single pass where it is faster. Both give the same numbers (see
-  [Metrics → How targets are scored](./metrics.md#how-targets-are-scored)).
+  [Metrics → How targets are scored](./metrics.md#how-targets-are-scored)). Arguments after
+  `sequences` are keywords; positional use emits a `FutureWarning`. `num_event_types` is
+  deprecated and ignored (`FutureWarning`). The function accepts `torch.compile`d models.
+- **`gof_time_rescaling(model, sequences, *, max_events=None, seed=0, per_type=True, num_levels=50, roles=None, batch_size=None, device=None) -> dict`**
+  and **`mark_calibration(model, sequences, *, max_events=None, seed=0, num_bins=15, marginal=True, roles=None, batch_size=None, device=None) -> dict`**
+  ([`goodness_of_fit.py`](../torchpp/utils/goodness_of_fit.py), also exported from `torchpp`):
+  calibration of the predicted next-event time and type on the targets that `evaluate_tpp`
+  scores, in native units. `max_events` scores a random subset drawn with `seed`. The returned
+  keys (`ks_D`, `ks_pvalue`, `pce`, `top_label_ece`, `classwise_ece`, `mrr`, ...) are defined in
+  [Metrics → Goodness of fit and calibration](./metrics.md#goodness-of-fit-and-calibration).
 - `evaluate_at_time(model, T, ts, ignored_types=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None) -> dict`:
   the predictive quantities of an intensity model at time `T`.
 - `format_metrics(metrics, prefix='') -> str`.
@@ -351,8 +383,15 @@ composite Hawkes models.
   fits and evaluates every model × dataset × seed under one protocol. `models` is a list of
   model types or `{name: {"model_type", "arch", "training"}}`; `datasets` a list of benchmark
   names, `{name: {"dataset_type", **cfg}}` or `{name: loader}` with `loader() -> (train, val, test, D)`.
-  Writes `runs.jsonl`, `summary.csv` and `summary.md` to `out_dir`; finished runs are skipped
+  Writes `runs.jsonl`, `summary.csv`, `summary.md` and `per_sequence/<run_id>.json` to `out_dir`; finished runs are skipped
   on resume (keyed by the config, the TorchPP version and the code commit).
 - **`BenchmarkResult(runs, summary, markdown, out_dir)`**, `summarize(runs)`,
   `summary_markdown(summary, models=None, datasets=None, metrics=...)` (names fix the order).
+- **`paired_comparison(out_dir, *, model_a, model_b, dataset, num_bootstrap=2000, seed=0) -> dict`**:
+  compares two models of a finished benchmark on the same test sequences. It returns
+  `mean_diff` (`a - b` in `ll_per_event`), `ci95` (bootstrap over sequences), `frac_a_better`,
+  `n_sequences`, `n_events`, `n_seeds_a`, `n_seeds_b`, `eval_protocol` and `seed_diffs`. See
+  [Benchmarks → Comparing models fairly](./benchmark.md#comparing-models-fairly). Every run
+  record carries `eval_protocol`, an id of everything that determines the test numbers apart from
+  the model.
 - Command line: `python -m torchpp.benchmark -c <config.yaml> [--out DIR] [--no-resume] [--device cuda]`.

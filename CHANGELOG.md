@@ -36,6 +36,10 @@
 - `default_fit_config`, `register_dataset` and `format_metrics` are importable from `torchpp`, and the package ships `py.typed`.
 - Checkpoints record `batching.max_sequence_length` and `truncation_strategy`; `evaluate.py` warns when the model was trained with truncation.
 - `train.py` and `evaluate.py` record `num_test_sequences` (`n_test_sequences` in `evaluate.py`), `test_split_size` and `test_subsampled` in their result files and print a note when the test split is subsampled.
+- FullyNN (`fullynn`, `FullyNNProcess`, `FullyNNHead`) as in Omi, Aoki and Shinomoto (2019): a GRU encoder with a monotone neural cumulative intensity per type. The integral is closed form and the intensity is its analytic derivative.
+- Goodness of fit and calibration: `gof_time_rescaling` (time-rescaling residuals with a Kolmogorov-Smirnov test and a probability calibration error) and `mark_calibration` (expected calibration error, accuracy, mean reciprocal rank and macro F1 of the predicted type), both importable from `torchpp`. See `docs/metrics.md`.
+- Synthetic ground-truth processes in `torchpp.data.synthetic`: the six univariate processes of Omi et al. (2019) (`simulate_omi`, `omi_sequences`, `score_contiguous_split`) and multivariate Hawkes processes with a known branching matrix (`simulate_mv_hawkes`, `hawkes_recovery_metrics`). The simulators share no code with the library's samplers, so they serve as independent oracles. See `docs/data.md`.
+- Benchmark comparability: every run record carries `eval_protocol`, an id of everything that determines the test numbers apart from the model; the runner writes per-sequence test log-likelihoods to `per_sequence/<run_id>.json`; `torchpp.benchmark.paired_comparison(out_dir, model_a=..., model_b=..., dataset=...)` returns the mean difference with a bootstrap interval over sequences. See `docs/benchmark.md`.
 
 **Changed** (may need changes in your code)
 

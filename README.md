@@ -35,6 +35,11 @@ they can be compared directly.
 - **Fast, uniform evaluation and benchmarks.** Next-event metrics come from one pass over each
   sequence; `run_benchmark` fits and evaluates models × datasets × seeds under one protocol and
   writes a table of mean ± sd. Your own data comes in from a table of (sequence, time, type) rows.
+- **Diagnostics for calibration.** `gof_time_rescaling` and `mark_calibration` test whether the
+  predicted times and types are calibrated, beyond the likelihood.
+- **Ground truth and paired comparisons.** `torchpp.data.synthetic` simulates processes with known
+  intensities, and `paired_comparison` tests the difference between two benchmarked models over the
+  same test sequences.
 
 ```python
 import torch
@@ -73,7 +78,12 @@ other entry points are:
 - [Getting started](docs/getting_started.md) covers installation, a first training run and
   using your own data.
 - [Models](docs/models.md) explains which model to use when.
-- [Benchmarks](docs/benchmark.md) explains how to compare models and datasets under one protocol.
+- [Benchmarks](docs/benchmark.md) explains how to compare models and datasets under one protocol
+  and test the [difference between two models](docs/benchmark.md#comparing-models-fairly).
+- [Metrics](docs/metrics.md) defines the evaluation metrics and the
+  [goodness-of-fit and calibration](docs/metrics.md#goodness-of-fit-and-calibration) checks.
+- [Synthetic processes](docs/data.md#synthetic-ground-truth-processes) have known intensities for
+  testing models against the truth.
 - The [notebooks](examples/README.md) cover [TPP basics](examples/00_tpp_introduction.ipynb),
   [comparing models](examples/06_compare_models.ipynb), intensities and sampling, and adding a
   model. There is also a [survival-analysis series](examples/survival/README.md).

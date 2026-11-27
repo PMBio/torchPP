@@ -26,6 +26,11 @@ We recommend reading them in order, since each one builds on the previous one.
 TorchPP. It covers Cox models, a spline hazard, the density-based route and a neural covariate
 model. See [`survival/README.md`](./survival/README.md) for details.
 
+For calibration checks see [metrics](../docs/metrics.md#goodness-of-fit-and-calibration), for
+simulated data with known intensities see
+[synthetic processes](../docs/data.md#synthetic-ground-truth-processes), and for paired model
+comparisons see [benchmarks](../docs/benchmark.md#comparing-models-fairly).
+
 For training on the benchmark datasets with `train.py`, or on your own data, see
 [getting started](../docs/getting_started.md). The [introduction](../docs/introduction.md) gives
 the background on the quantities.
