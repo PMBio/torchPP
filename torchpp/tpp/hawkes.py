@@ -456,6 +456,8 @@ class PiecewiseBaselineExpKernelHawkesProcess(HawkesProcess):
     More flexible than constant baseline; simpler than spline (no slopes).
     """
 
+    _smooth_in_time = False
+
     def __init__(
         self,
         D: int,
@@ -554,6 +556,8 @@ class ConstBaselinePiecewiseKernelHawkesProcess(HawkesProcess):
 
     Cumulative intensity is computed analytically.
     """
+
+    _smooth_in_time = False
 
     def __init__(
         self,

@@ -16,6 +16,7 @@ command-line wrapper around it.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import math
 import os
@@ -23,7 +24,7 @@ import warnings
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Callable, Optional, Sequence, Union
 
 import torch
 from torch.utils.data import DataLoader
@@ -120,6 +121,9 @@ def _load_checkpoint(path: Path, model, optim, scheduler, device) -> Optional[di
     if ckpt.get("optimizer", "adamw") != "adamw":
         raise ValueError(f"{path} was written by the {ckpt['optimizer']!r} optimiser; cannot resume it with 'adamw'.")
     _unwrap(model).load_state_dict(ckpt["model"])
+    saved, active = ckpt.get("objective", "mle"), getattr(_unwrap(model), "objective", "mle")
+    if saved != active:
+        warnings.warn(f"{path} was written under objective {saved!r}; resuming under {active!r}.")
     optim.load_state_dict(ckpt["optim"])
     scheduler.load_state_dict(ckpt["scheduler"])
     if ckpt.get("rng_cpu") is not None:
@@ -140,11 +144,19 @@ def _num_scored_events(model, batch) -> torch.Tensor:
     return counter(batch) if counter is not None else batch.real_counts
 
 
+def _likelihood_scope(model):
+    """Context in which ``model.loss`` is the negative log-likelihood, whatever training objective is active."""
+    base = _unwrap(model)
+    scope = getattr(base, "likelihood_objective", None)
+    return scope() if scope is not None else contextlib.nullcontext()
+
+
 def _aggregate_val_ll(model, test_events, device) -> tuple[float, int]:
     """Per-event mean validation reward ``-loss()`` (higher is better), NaN-safe.
 
     Runs in eval mode (dropout off) and restores the previous mode. Early stopping and
-    best-model selection use this quantity. It equals the per-event
+    best-model selection use this quantity, always the log-likelihood even when the training
+    objective is another one. It equals the per-event
     log-likelihood for intensity and density models (whose ``loss`` is ``-likelihood``)
     and excludes the regulariser.
 
@@ -160,7 +172,7 @@ def _aggregate_val_ll(model, test_events, device) -> tuple[float, int]:
     was_training = model.training if is_module else False
     if is_module:
         model.eval()
-    with torch.no_grad():
+    with torch.no_grad(), _likelihood_scope(model):
         for val_batch in test_events:
             val_batch = val_batch.to(device)
             ll = -model.loss(val_batch)  # (B,)
@@ -327,6 +339,7 @@ def _train_loop(
             early_stop_counter=early_stop_counter,
             likelihoods=likelihoods,
             test_likelihoods=test_likelihoods,
+            objective=getattr(_unwrap(model), "objective", "mle"),
             rng_cpu=torch.get_rng_state(),
             rng_cuda=torch.cuda.get_rng_state_all() if torch.device(device).type == "cuda" else None,
         )
@@ -366,7 +379,11 @@ def _train_loop(
             nll.backward()
 
             accumulated_events += N.sum().item()
-            accumulated_ll += (-per_seq_loss).sum().item()
+            if getattr(_unwrap(model), "objective", "mle") == "mle":
+                accumulated_ll += (-per_seq_loss).sum().item()
+            else:  # the reported train_ll is the log-likelihood, not the training objective
+                with torch.no_grad(), _likelihood_scope(model):
+                    accumulated_ll += (-model.loss(batch)).sum().item()
 
         if config.training.grad_clip > 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), config.training.grad_clip)
@@ -496,6 +513,11 @@ def _check_lbfgs_model(model: TemporalPointProcess, config: FitConfig) -> None:
             f"numerically (ci mode {ci.mode!r}), which makes the objective too noisy for the line search. "
             "Use optimizer='adamw'."
         )
+    if getattr(model, "objective", "mle") == "nce":
+        raise ValueError(
+            "optimizer='lbfgs' needs a deterministic objective; objective='nce' draws fresh noise at every "
+            "evaluation. Use optimizer='adamw'."
+        )
     if config.batching.max_sequence_length is not None and config.batching.truncation_strategy == "random":
         raise ValueError("optimizer='lbfgs' needs a deterministic objective; random truncation is not allowed.")
     if any(isinstance(m, torch.nn.Dropout) and m.p > 0 for m in model.modules()):
@@ -624,7 +646,7 @@ def _lbfgs_loop(
 
     def train_ll() -> float:
         total_ll = 0.0
-        with torch.no_grad():
+        with torch.no_grad(), _likelihood_scope(model):
             for batch in loader:
                 total_ll += float((-model.loss(batch.to(device))).sum())
         return total_ll / total_events
@@ -644,6 +666,7 @@ def _lbfgs_loop(
             early_stop_counter=early_stop_counter,
             likelihoods=likelihoods,
             test_likelihoods=test_likelihoods,
+            objective=getattr(_unwrap(model), "objective", "mle"),
         )
 
     progress_bar = tqdm(total=t.num_steps, initial=global_step, disable=not verbose)
@@ -915,6 +938,39 @@ def fit(
         return _fit_impl(model, train, val, config, generator=generator, **kwargs)
 
 
+def _apply_objective(model, config, loader) -> Callable[[], None]:
+    """Select ``training.objective`` on the model for the run; returns a function that restores the previous one.
+
+    ``objective="mle"`` leaves the model's own setting untouched (a model put on another objective
+    with ``set_objective`` trains with it). For ``nce`` the per-type noise rates are estimated once
+    from the training data, unless given. Score matching refuses right and random truncation.
+    """
+    t = config.training
+    base = _unwrap(model)
+    if t.objective == "mle" and not t.objective_kwargs:
+        return lambda: None
+    if not hasattr(base, "set_objective"):
+        raise ValueError(
+            f"training.objective={t.objective!r} is defined for intensity-based models; "
+            f"{type(base).__name__} trains with its own objective."
+        )
+    kwargs = dict(t.objective_kwargs)
+    if t.objective == "score_matching":
+        b = config.batching
+        if b.max_sequence_length is not None and b.truncation_strategy in ("right", "random"):
+            raise ValueError(
+                "objective='score_matching' needs a fixed window end; truncation_strategy "
+                f"{b.truncation_strategy!r} ends the window at the last kept event. Use 'left' or no truncation."
+            )
+    if t.objective == "nce" and kwargs.get("noise_rates") is None:
+        from ..tpp.objectives import estimate_noise_rates
+
+        kwargs["noise_rates"] = estimate_noise_rates(base, loader)
+    previous = (base.objective, dict(base._objective_kwargs))
+    base.set_objective(t.objective, **kwargs)
+    return lambda: base.set_objective(previous[0], **previous[1])
+
+
 def _fit_impl(
     model,
     train,
@@ -935,15 +991,17 @@ def _fit_impl(
         train, val, config, verbose=verbose, has_origin=getattr(model, "has_origin", False), generator=generator
     )
     validating = is_validating()
+    restore_objective = lambda: None  # noqa: E731
     # Lists and map-style datasets are checked once up front; a dataloader or an iterable dataset
     # is not iterated twice, it is checked while the first epoch streams through.
     stream_train, stream_val = not _is_map_style(train), val is not None and not _is_map_style(val)
-    if validating and not validate_every_step:
-        if not stream_train:
-            _check_data(model, train, "train")
-        if not stream_val:
-            _check_data(model, val, "val")
     try:
+        restore_objective = _apply_objective(model, config, loader_train)
+        if validating and not validate_every_step:
+            if not stream_train:
+                _check_data(model, train, "train")
+            if not stream_val:
+                _check_data(model, val, "val")
         return _train_loop(
             model,
             loader_train,
@@ -961,3 +1019,4 @@ def _fit_impl(
         )
     finally:
         set_validation(validating)
+        restore_objective()

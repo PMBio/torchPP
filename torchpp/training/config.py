@@ -123,6 +123,17 @@ class TrainingConfig:
     """Number of curvature pairs L-BFGS keeps."""
 
     weight_decay: float = 0.0
+
+    objective: str = "mle"
+    """Training objective of intensity-based models: ``mle`` (negative log-likelihood, default),
+    ``nce`` (noise-contrastive estimation) or ``score_matching`` (weighted autoregressive score
+    matching). The alternatives need no cumulative intensity; validation, early stopping and the
+    reported train log-likelihood stay log-likelihoods. ``mle`` leaves a model that was set to another objective
+    with ``set_objective`` on it. See :mod:`torchpp.tpp.objectives`."""
+
+    objective_kwargs: Dict[str, Any] = field(default_factory=dict)
+    """Keyword arguments of the objective, e.g. ``{num_noise: 5}`` for ``nce``."""
+
     eval_freq: int = MISSING
     """Validation frequency (steps). Must be set in a YAML preset."""
 

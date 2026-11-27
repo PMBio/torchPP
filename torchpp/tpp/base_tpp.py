@@ -928,6 +928,55 @@ class IntensityBasedTPP(AutoregressiveTPP):
 
     _defines_contract = "all"
 
+    _objective: str = "mle"
+    _objective_kwargs: dict = {}
+    _force_mle: bool = False
+
+    #: False for intensities that are piecewise constant in time; ``score_matching`` refuses them.
+    _smooth_in_time: bool = True
+
+    @contextmanager
+    def likelihood_objective(self) -> Iterator[None]:
+        """Within the block :meth:`loss` is the negative log-likelihood whatever objective is set."""
+        prev, self._force_mle = self._force_mle, True
+        try:
+            yield
+        finally:
+            self._force_mle = prev
+
+    @property
+    def objective(self) -> str:
+        """Name of the training objective behind :meth:`loss` (``"mle"``, ``"nce"``, ``"score_matching"``)."""
+        return self._objective
+
+    def set_objective(self, name: str = "mle", **kwargs) -> None:
+        """Select the training objective that :meth:`loss` returns.
+
+        ``"mle"`` (default) is the negative log-likelihood. ``"nce"`` and ``"score_matching"``
+        avoid the cumulative intensity; see :mod:`torchpp.tpp.objectives` for their definitions
+        and keyword arguments. Validation and test metrics (:meth:`likelihood`) are unaffected.
+
+        Args:
+            name: Objective name.
+            **kwargs: Objective options; ``"mle"`` takes none.
+
+        Raises:
+            ValueError: For an unknown name or unknown options.
+        """
+        from .objectives import validate_objective
+
+        self._objective_kwargs = validate_objective(name, kwargs)
+        self._objective = name
+
+    @_checked_entry
+    def loss(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-sequence training objective ``(B,)``: ``-likelihood`` unless :meth:`set_objective` chose another."""
+        if self._objective == "mle" or self._force_mle:
+            return -self.likelihood(ts)
+        from .objectives import OBJECTIVES
+
+        return OBJECTIVES[self._objective](self, ts, **self._objective_kwargs)
+
     def _time_compare_dtype(self, ts: BatchedMVEventData) -> torch.dtype:
         """Precision at which the model compares query and event times.
 

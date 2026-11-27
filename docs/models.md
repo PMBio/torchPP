@@ -502,6 +502,39 @@ and no checkpoint loading (pass a fitted `base`). Of `Diffusion`: the event embe
 embedding]` shared with the history GRU, the decoder maps directly to gap and logits, and the gap loss has no
 smoothing. See the module docstring for the full list.
 
+## Training objectives
+
+Intensity-based models train by maximum likelihood (`objective="mle"`, the default). Two further
+objectives avoid the cumulative intensity $\Lambda$, which helps when it needs numerical quadrature:
+
+```python
+model.set_objective("nce", num_noise=10)       # or "score_matching"
+# or in a fit:
+cfg = default_fit_config(num_steps=300, objective="nce", objective_kwargs={"num_noise": 10})
+```
+
+`fit` applies the objective for the run and restores the model's previous one. Validation and test
+metrics, early stopping, best-model selection and the reported `train_ll` stay log-likelihoods (with a
+non-default objective each training step also evaluates the log-likelihood once without gradient).
+`objective="mle"` in a config leaves a model that was put on another objective with `set_objective`
+on that objective. Checkpoints record the objective and a resume under another one warns. Both objectives are for intensity-based models; others raise an error.
+
+- **`nce`** is the noise-contrastive estimator of Mei, Wan and Eisner (2020) (their Eq. 5 and 6, up to
+  a constant per noise event) with homogeneous Poisson noise (`noise="poisson"`). Each real event is
+  contrasted with noise events of intensity $\nu_k = M r_k$ per type ($M$ = `num_noise`, $r_k$ the
+  per-type event rates, estimated once from the training data at the start of `fit` unless
+  `noise_rates` is given). The loss $-\sum_i \log\frac{\lambda_{m_i}(t_i)}{\lambda_{m_i}(t_i)+\nu_{m_i}}
+  -\sum_j \log\frac{\nu_{k_j}}{\lambda_{k_j}(z_j)+\nu_{k_j}}$ is minimised by the true conditional
+  intensity. The loss is stochastic, so `optimizer="lbfgs"` refuses it.
+- **`score_matching`** is the weighted autoregressive score matching of Cao et al. (2024). It
+  needs $\partial_t\log\lambda$ and $\partial_t^2\log\lambda$ (autograd in the event time) and a fixed,
+  known window end `T_obs` after the last event (an error otherwise, and with right or random truncation).
+  It refuses context types and piecewise-constant models, and drops the time term of an event tied with
+  its predecessor. The time term is in native time units, so `mark_weight` does not depend on `time_scale`. Plain score matching is biased for point processes because the density of an event time
+  on $[t_{n-1}, T]$ does not vanish at the ends; the weight `h` (`weight="distance"` or `"natural"`)
+  vanishes there and removes the boundary terms. Event types use a cross-entropy term
+  (`mark_weight`).
+
 ## Hyper-parameters
 
 Each model type has its own architecture config

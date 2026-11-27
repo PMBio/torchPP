@@ -142,7 +142,7 @@ source for the complete schema and the docstring of each field.
 | `dataset.context_types` | Optional list of type indices read as history but never predicted. Overrides the `context_types` of the dataset's `default_token_roles`. |
 | `dataset.ignored_types` | Optional list of type indices excluded from the evaluation targets. Overrides the `ignored_types` of the dataset's `default_token_roles`. |
 | `batching` | `batch_size`, `use_bucket_batching`, `dynamic_batch_size`, `target_total_events`, `max_sequence_length`, `truncation_strategy`. |
-| `training` | `optimizer` (`adamw` or `lbfgs`), `lbfgs_max_iter`, `lbfgs_history_size`, `num_steps`, `learning_rate`, `weight_decay`, `eval_freq`, `scheduler_type`, `grad_clip`, `early_stopping_patience`. |
+| `training` | `optimizer` (`adamw` or `lbfgs`), `lbfgs_max_iter`, `lbfgs_history_size`, `num_steps`, `learning_rate`, `weight_decay`, `objective` (`mle`, `nce`, `score_matching`), `objective_kwargs`, `eval_freq`, `scheduler_type`, `grad_clip`, `early_stopping_patience`. |
 | `arch` | The architecture of `model_type`. Its fields depend on the model (see [Architecture fields](#architecture-fields)). |
 | `eval` | `limit_test_size`, `compute_marginal_type`, `eval_batch_size`, `integrate_marginal_via_grid`, `grid_points_per_unit_time`. |
 | `wandb` | `enable`, `project`, `entity`, `run_name`, `mode`. |

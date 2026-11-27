@@ -658,6 +658,8 @@ class NeuralPiecewiseConstantProcess(_TransformerHeadTPP):
     instead of linear interpolation. Same arguments, without the smoothness penalty.
     """
 
+    _smooth_in_time = False
+
     def __init__(
         self,
         D: Optional[int] = None,

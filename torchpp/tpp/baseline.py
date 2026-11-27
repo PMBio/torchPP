@@ -562,6 +562,8 @@ class PiecewisePoissonProcess(BaselineTPP):
     Delegates all intensity math to a :class:`PiecewiseConstantBaselineModule`.
     """
 
+    _smooth_in_time = False
+
     def __init__(
         self,
         D: int,
