@@ -272,6 +272,52 @@ print(out["auroc_macro"], out["auroc_n_types"], out["n_eligible"])
 records = tpp.forecast_samples(model, test_sequences, horizon=5.0, num_samples=10)  # the windows
 ```
 
+## Long-horizon set metrics (HoTPP protocol)
+
+`torchpp.utils.horizon_metrics` reproduces the set metrics of the HoTPP benchmark (Karpukhin et al.,
+arXiv 2406.14341): **T-mAP** and the **optimal transport distance (OTD)**. They score a predicted
+event list for a window against the observed events and need no likelihood, so they apply to models
+without an intensity (including the statistical baselines of
+[Forecast baselines](models.md#forecast-baselines)). OTD is included to reproduce HoTPP and CDiff-style
+tables; it is not part of TorchPP's headline evaluation, which is the likelihood and the sampled-window
+scores above. Needs only NumPy (SciPy is used for the assignment when installed).
+
+**Protocol** (`horizon_windows`, `evaluate_forecaster`). For a sequence with $L$ events, predictions are
+made after events $s, 2s, \dots < L$ (`horizon_step`; the first $s$ events are skipped). The history is
+the events up to and including the evaluation index $i$, the initial time is $t_i$, and the target window
+is the next `target_length` events (`max(tmap_target_length, otd_steps)`; indices without that many later
+events are skipped). T-mAP counts predicted and target events with $t - t_i < h$; OTD uses the first
+`otd_steps` predicted and target events regardless of $h$. Times are absolute native units.
+
+**T-mAP.** For each threshold $\delta$ and type $c$, predictions are matched one-to-one to type-$c$
+targets with $|t_\text{pred} - t_\text{target}| \le \delta$ by a minimum-cost assignment with cost
+$-\text{score}_c$, where $\text{score}_c$ is the per-type label score plus $\log p$ (occurrence
+probability, $\log p \ge -100$). The matched flags of all predictions of all windows are the positives of an
+average precision, multiplied by the maximum recall (matched over total targets of the type). The result is the
+mean over all $C$ types (types without targets count 0) and over the thresholds. Two HoTPP conventions are kept
+as defined there: a type whose predictions are all matched, or none matched, gets AP 0; and ties in scores keep
+prediction order. HoTPP computes the matching per batch (the constant that marks forbidden pairs depends on the
+batch); here it is per window.
+
+**OTD.** Pair cost $\min(|t_\text{pred}-t_\text{target}|, c_\text{ins}+c_\text{del})$, or
+$c_\text{ins}+c_\text{del}$ for different types; the distance is the minimum-cost assignment plus
+$c_\text{ins}$ per unmatched target and $c_\text{del}$ per unmatched prediction (Mei et al., 2019). With
+fewer than `otd_steps` predictions, the most probable ones are used when probabilities are given, else
+`ValueError`. `next-k-label-distribution-delta` is the L1 distance of the type counts.
+
+```python
+from torchpp.forecast_baselines import MostPopular
+from torchpp.utils.horizon_metrics import evaluate_forecaster
+
+out = evaluate_forecaster(MostPopular(num_types=D, k=16), test_sequences, num_types=D, horizon=10.0,
+                          horizon_step=4, tmap_deltas=[2.0], tmap_target_length=32,
+                          otd_steps=5, otd_insert_cost=1, otd_delete_cost=1)
+print(out["T-mAP"], out["optimal-transport-distance"])
+```
+
+Any object with `predict(history, horizon)` returning `HorizonPrediction(times, types, label_scores=None,
+probs=None)` works; `horizon_metrics(windows, predictions, ...)` scores predictions made elsewhere.
+
 ## Validation log-likelihood during training
 
 `train.py` prints `Val LL (per event)`. This is the full-sequence log-likelihood (positive term

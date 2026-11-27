@@ -394,6 +394,25 @@ sampler step count and the units open; the choices made are listed in the module
   `torchpp.utils.fixed_count_forecast_metrics`, for reproduction only and not part of the headline
   forecast metrics; OTD is not implemented. Their definitions come from Zeng et al., ICML 2024.
 
+## Forecast baselines
+
+`torchpp.forecast_baselines` holds the statistical baselines of the HoTPP benchmark. They are not temporal
+point processes: no intensity, density or likelihood, no parameters, and they are outside the model
+registry (`create_model`, `fit`, the benchmark runner). Calling `likelihood`, `intensity`,
+`cumulative_intensity`, `loss` or `sample` raises `NotImplementedError`. Each has
+`predict(history, horizon)` returning the predicted events after the last event of the history, and plugs into
+the [HoTPP protocol](metrics.md#long-horizon-set-metrics-hotpp-protocol). Import it explicitly:
+`from torchpp.forecast_baselines import MostPopular`.
+
+| Baseline | Prediction |
+|---|---|
+| `MostPopular(D, k)` | `k` events at the mean (or median, or moving-average) inter-event time, labelled by the mode, a sample or a histogram-matching sequence of the history label frequencies |
+| `HistoryDensity(D, horizons)` | per horizon interval, one event per seen type with occurrence probability from the label density over time; maximises T-mAP |
+| `LastK(D, k)` | replays the last `k` events (their inter-event times and types) |
+
+Short histories use what is available; HoTPP's `LastK` wraps around the padded sequence instead.
+These baselines rank first on several of HoTPP's long-horizon tasks, so report them next to any forecaster.
+
 ## Hyper-parameters
 
 Each model type has its own architecture config

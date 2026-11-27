@@ -25,6 +25,20 @@ EasyTPP's implementations of these models follow the original authors' code: NHP
 AttNHP (Yang et al., 2022), IntensityFree (Shchur et al., 2020), THP (Zuo et al., 2020) and SAHP
 (Zhang et al., 2020). Its S2P2 follows Chang et al. (NeurIPS 2025), whose HiPPO initialisation follows S4 and S5.
 
+## HoTPP
+
+- Source: https://github.com/ivan-chai/hotpp-benchmark (commit a3431c76088924182464d5531d1be1bc6b524098)
+- License: Apache License 2.0 (`LICENSES/Apache-2.0.txt`)
+- The upstream `LICENSE` is the unfilled Apache-2.0 text and the repository has no `NOTICE` file, so there is no
+  copyright line to reproduce. Authors: Ivan Karpukhin and the HoTPP contributors.
+
+Adapted and modified for TorchPP (NumPy/SciPy re-implementation of the metric definitions and baselines):
+
+| TorchPP file | Adapted from (HoTPP) |
+|---|---|
+| `torchpp/utils/horizon_metrics.py` | `hotpp/metrics/tmap.py`, `otd.py`, `horizon.py` |
+| `torchpp/forecast_baselines.py` | `hotpp/modules/most_popular.py`, `history_density.py`, `recent_history.py` |
+
 ## nanoGPT and Delphi
 
 The transformer encoder in `torchpp/modules/nn/transformer.py` is adapted from Delphi, which builds on

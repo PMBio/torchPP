@@ -127,6 +127,47 @@
   tune={...})` run a seeded, resumable random search scored on the validation split only, with
   `default_space(model_type)`; tuned runs are marked `tuned` in the records and `(tuned)` in the
   summaries, and the evaluation protocol id is unchanged.
+- Ties diagnostic: `ll_decomposition(model, sequences, *, gap_thresholds=(0.0, 1e-3))` splits the
+  log-likelihood of an intensity- or density-based model into per-event contributions (time part
+  and mark part) and reports how much of it, and of `ll_per_event`, comes from tied events (gap 0)
+  and from gaps below a multiple of the dataset's mean gap; `dataset_tie_report(sequences)` gives
+  the data-only tie statistics. Both are exported from `torchpp`; see Metrics → Ties and where the
+  log-likelihood comes from.
+- `lowrank_exp_hawkes` (`LowRankExpKernelHawkesProcess`, experimental) and
+  `LowRankExpKernelModule`: Hawkes process for large vocabularies with a non-negative low-rank
+  branching matrix `alpha = U V^T` (`arch.kernel.rank`) and one shared decay rate. Memory is `O(D
+  r)`, the event intensities cost `O(N r)` per sequence, and no `D x D` tensor is built.
+  `branching_factors()` returns `(U, V)`; `branching_matrix()` materialises `UV^T` only up to
+  `max_dense_types` types. With `rank = D` it equals `const_exp_hawkes` to 1e-10.
+- Model cards: `docs/model_cards.md` tabulates family, likelihood, cumulative intensity, sampling
+  mode, termination and origin support, covariates and parameter count of every registered
+  `model_type`. It is read from constructed models by `torchpp.training.model_cards` and
+  regenerated with `python scripts/model_cards.py --write`.
+- `point_set_diffusion` (`PointSetDiffusion`, experimental): Point Set Diffusion for unmarked
+  sequences on `[0, T]` (Lüdke et al., ICLR 2025), implemented from the paper without reference
+  code and not checked against published numbers. Thinning plus Poisson-noise diffusion with a
+  Transformer set encoder; unconditional training, forecasting by conditional sampling with the
+  paper's mask (Algorithm 1) over the window `[start, T]`.
+  `configs/model/point_set_diffusion.yaml`; the choices the paper leaves open are listed in the
+  module docstring.
+- `ufm_tpp` (`UFMTPP`, experimental): UFM-TPP (Shou, arXiv:2508.04843, 2025), a marked
+  flow-matching model that forecasts a fixed number of future events (`forecast_n`;
+  `ufm_forecast_samples` adapts it to `forecast_samples` as a labelled protocol mismatch).
+  Implemented from the paper alone, not checked against its numbers. `GenerativeTPP._draw_events`
+  may also return event types, which `sample()` sorts with the times and writes out with one-hot
+  mark probabilities; unmarked generative models are unchanged.
+  `torchpp.utils.fixed_count_forecast_metrics` holds the paper's RMSE_x, sMAPE and RMSE_y for
+  reproduction only.
+- `s2p2` (`S2P2Process`, `S2P2Encoder`, `S2P2Head`, experimental): the state-space point process
+  of Chang et al. (NeurIPS 2025), a stack of latent linear Hawkes layers with a complex diagonal
+  state that decays in closed form between events (optionally with input-dependent decay rates).
+  Adapted from EasyTPP (`THIRD_PARTY_NOTICES.md`); the cumulative intensity is numerical.
+- Long-horizon set metrics of the HoTPP benchmark in `torchpp.utils.horizon_metrics`: T-mAP and
+  OTD (OTD only to reproduce HoTPP/CDiff-style tables), the HoTPP window protocol
+  (`horizon_windows`, `evaluate_forecaster`). NumPy only; SciPy is used for the assignment when
+  installed.
+- `torchpp.forecast_baselines`: `MostPopular`, `HistoryDensity` and `LastK` of HoTPP. Not point
+  processes (no likelihood or intensity, outside the model registry).
 
 **Changed** (may need changes in your code)
 
