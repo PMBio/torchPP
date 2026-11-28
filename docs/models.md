@@ -554,8 +554,11 @@ on that objective. Checkpoints record the objective and a resume under another o
 **Adding an objective.** Register a function `fn(model, ts, **options) -> (B,)` of a native-unit batch
 with `register_objective` (`from torchpp.tpp import register_objective`); the options are its keyword-only
 parameters. The registry serves intensity-based models; the name `mle` is reserved and a name that is already
-registered (`nce`, `score_matching`) raises unless `overwrite=True`. The CLI has no plugin hook, so a
-registered objective is available from Python only.
+registered (`nce`, `score_matching`) raises unless `overwrite=True`. The function receives a native-unit
+batch and returns the per-sequence loss in the units it chooses: the trainer divides the sum by the scored
+events and minimises it as returned, so `-model.likelihood(ts)` is a native-unit loss. A registration made
+at import time of a module that `model_module=` or `dataset_module=` imports is in place before `fit`
+runs, but the CLI has no dedicated plugin hook for objectives.
 
 ```python
 from torchpp.tpp.objectives import register_objective

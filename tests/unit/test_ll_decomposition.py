@@ -9,7 +9,7 @@ import torch
 import torchpp as t
 from helpers import create_model
 from torchpp.tpp.baseline import PoissonProcess, PoissonProcessParams
-from torchpp.utils.ll_decomposition import dataset_tie_report, ll_decomposition
+from torchpp.evaluation.ll_decomposition import dataset_tie_report, ll_decomposition
 
 pytestmark = pytest.mark.unit
 

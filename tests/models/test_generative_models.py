@@ -17,7 +17,7 @@ from torchpp.training.registry import MODEL_REGISTRY
 from torchpp.training.trainer import fit
 from torchpp.training.config import BatchingConfig
 from torchpp.utils.event_data import BatchedMVEventData, DatasetStats, MVEventData
-from torchpp.utils.forecast import forecast_samples
+from torchpp.evaluation.forecast import forecast_samples
 
 T = 10.0
 GEN = sorted(GENERATIVE_MODEL_TYPES)
@@ -220,3 +220,12 @@ def test_benchmark_rejects_generative_models_up_front():
     for name in GEN:
         with pytest.raises(ValueError, match="generative"):
             _model_entries([name])
+
+
+def test_unmarked_guard_rejects_none_and_marked_counts_but_not_the_default():
+    check = GenerativeTPP._check_generative_config
+    for bad in (None, 3):
+        with pytest.raises(ValueError, match="num_event_types=1"):
+            check("AddThin", terminating=False, num_event_types=bad)
+    check("AddThin", terminating=False, num_event_types=1)
+    check("UFMTPP", terminating=False)  # marked model: never passes the argument

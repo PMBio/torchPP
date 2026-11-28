@@ -12,7 +12,7 @@ from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
 from torchpp.tpp import PoissonProcess, SamplingConfig
 from torchpp.tpp.baseline import PoissonProcessParams
 from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
-from torchpp.utils.forecast import (
+from torchpp.evaluation.forecast import (
     ForecastRecord,
     _metrics_from_records,
     auroc,

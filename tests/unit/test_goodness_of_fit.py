@@ -8,7 +8,7 @@ import torchpp as t
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
 from torchpp.tpp.baseline import PoissonProcess, PoissonProcessParams
 from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
-from torchpp.utils.goodness_of_fit import (
+from torchpp.evaluation.goodness_of_fit import (
     _select_items,
     expected_calibration_error,
     gof_time_rescaling,

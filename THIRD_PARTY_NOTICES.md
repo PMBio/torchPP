@@ -37,7 +37,7 @@ Adapted and modified for TorchPP (NumPy/SciPy re-implementation of the metric de
 
 | TorchPP file | Adapted from (HoTPP) |
 |---|---|
-| `torchpp/utils/horizon_metrics.py` | `hotpp/metrics/tmap.py`, `otd.py`, `horizon.py` |
+| `torchpp/evaluation/protocols/horizon.py` | `hotpp/metrics/tmap.py`, `otd.py`, `horizon.py` |
 | `torchpp/forecast_baselines.py` | `hotpp/modules/most_popular.py`, `history_density.py`, `recent_history.py` |
 | `torchpp/forecasters.py` (`NextK`, `DeTPP`) | `hotpp/modules/next_k.py`, `hotpp/losses/next_k.py`, `hotpp/losses/detection.py`, `experiments/methods/detection.yaml` (loss structure, matching cost, presence calibration); method after Karpukhin and Savchenko, DeTPP (arXiv:2408.13131) |
 | `torchpp/forecasters.py` (`Hypro`) | `hotpp/modules/hypro.py`, `hotpp/losses/hypro/bce.py`, `experiments/methods/hypro_rmtpp.yaml` (energy objective, candidate and prefix handling, selection); method after Xue et al., HYPRO (NeurIPS 2022, arXiv:2210.01753) |
@@ -81,10 +81,10 @@ adapted and modified for TorchPP. All three projects are under the MIT License (
 
 | TorchPP file | Adapted from | Copyright |
 |---|---|---|
-| `torchpp/tpp/add_thin.py`, split protocol in `scripts/data_prep/prepare_unmarked_benchmarks.py`, metrics in `torchpp/utils/unmarked_metrics.py` | Add-Thin, https://github.com/davecasp/add-thin | Copyright (c) 2023 davecasp |
-| `torchpp/tpp/eventflow.py`, metrics in `torchpp/utils/unmarked_metrics.py` | EventFlow, https://github.com/GavinKerrigan/eventflow | Copyright (c) 2026 Gavin Kerrigan |
-| `torchpp/tpp/edit_tpp.py`, split protocol in `scripts/data_prep/prepare_unmarked_benchmarks.py`, metrics in `torchpp/utils/unmarked_metrics.py` | editpp, https://github.com/martenlienen/editpp | Copyright (c) 2026 David Lüdke & Marten Lienen & Technical University of Munich |
-| metrics in `torchpp/utils/unmarked_metrics.py` (via Add-Thin) | TriTPP, https://github.com/shchur/triangular-tpp | Copyright (c) 2020 Oleksandr Shchur, Nicholas Gao, Marin Bilos |
+| `torchpp/tpp/add_thin.py`, split protocol in `scripts/data_prep/prepare_unmarked_benchmarks.py`, metrics in `torchpp/evaluation/protocols/unmarked.py` | Add-Thin, https://github.com/davecasp/add-thin | Copyright (c) 2023 davecasp |
+| `torchpp/tpp/eventflow.py`, metrics in `torchpp/evaluation/protocols/unmarked.py` | EventFlow, https://github.com/GavinKerrigan/eventflow | Copyright (c) 2026 Gavin Kerrigan |
+| `torchpp/tpp/edit_tpp.py`, split protocol in `scripts/data_prep/prepare_unmarked_benchmarks.py`, metrics in `torchpp/evaluation/protocols/unmarked.py` | editpp, https://github.com/martenlienen/editpp | Copyright (c) 2026 David Lüdke & Marten Lienen & Technical University of Munich |
+| metrics in `torchpp/evaluation/protocols/unmarked.py` (via Add-Thin) | TriTPP, https://github.com/shchur/triangular-tpp | Copyright (c) 2020 Oleksandr Shchur, Nicholas Gao, Marin Bilos |
 
 ## Unmarked benchmark datasets
 

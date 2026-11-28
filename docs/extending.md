@@ -40,29 +40,74 @@ from torchpp import NeuralTPP
 from torchpp.modules.nn import GRUEncoder, IntensityHead
 
 class ExpDecayHead(IntensityHead):
-    """lambda_d(tau) = a_d exp(-b_d tau), with a, b > 0 from the encoder state."""
+    """lambda_d(tau) = a_d exp(-b_d tau) + c_d, with a, b, c > 0 from the encoder state.
+
+    The floor c_d keeps the total intensity from decaying to zero, so the time to the next event
+    is a proper distribution (without it the integral of the intensity is finite and the process
+    may never produce another event).
+    """
     closed_form = True
 
     def __init__(self, n_in, num_event_types):
         super().__init__(n_in, num_event_types)
-        self.linear = torch.nn.Linear(n_in, 2 * num_event_types)
+        self.linear = torch.nn.Linear(n_in, 3 * num_event_types)
 
     def forward(self, h):
-        return torch.nn.functional.softplus(self.linear(h)).unflatten(-1, (2, self.num_event_types))
+        return torch.nn.functional.softplus(self.linear(h)).unflatten(-1, (3, self.num_event_types))
 
     def intensity(self, params, tau):
-        a, b = params[..., 0, :], params[..., 1, :]
-        return a * torch.exp(-b * tau.unsqueeze(-1))
+        a, b, c = params[..., 0, :], params[..., 1, :], params[..., 2, :]
+        return a * torch.exp(-b * tau.unsqueeze(-1)) + c
 
     def integral(self, params, t_lo, t_hi):
-        a, b = params[..., 0, :], params[..., 1, :].clamp_min(1e-6)  # finite on the zeros column
-        return a / b * (1 - torch.exp(-b * (t_hi - t_lo)))
+        a, b, c = params[..., 0, :], params[..., 1, :].clamp_min(1e-6), params[..., 2, :]  # finite on the zeros column
+        dt = t_hi - t_lo
+        return a / b * (1 - torch.exp(-b * dt)) + c * dt
 
 model = NeuralTPP(GRUEncoder(num_event_types=3, n_embd=16), ExpDecayHead(16, 3))
 ```
 
 `intensity` and `integral` must stay finite at `params = 0`. The column for "no event yet" is all
 zeros. It is never scored without an origin, but it is still evaluated.
+
+To select the head from `create_model` and the command line, register the combination with a
+builder. `build_encoder` constructs the encoder from the `encoder` section of the architecture
+dataclass, and `ctx.kw` carries the shared arguments (`terminating`, `seed`, `time_scale`,
+`token_roles`).
+
+```python
+from dataclasses import dataclass, field
+import torchpp
+from torchpp.training.arch import GRUEncoderConfig, IntensityArchConfig
+from torchpp.training.registry import build_encoder
+
+@dataclass
+class ExpDecayArch(IntensityArchConfig):
+    encoder: GRUEncoderConfig = field(default_factory=GRUEncoderConfig)
+
+torchpp.register_model(
+    "exp_decay_gru", NeuralTPP, config_cls=ExpDecayArch, description="GRU with an exponential-decay head",
+    build=lambda arch, ctx: NeuralTPP(
+        build_encoder(arch.encoder, ctx.D, ctx.has_origin),
+        ExpDecayHead(arch.encoder.n_embd, ctx.D),
+        **ctx.kw,
+    ),
+)
+model = torchpp.create_model("exp_decay_gru", D=3, arch={"encoder": {"n_embd": 16}})
+```
+
+The remaining steps (a test configuration in `_BUILDERS`, `model_module=` on the command line) are
+those of section 4.
+
+A new encoder subclasses `SequenceEncoder` ([`torchpp/modules/nn/encoder.py`](../torchpp/modules/nn/encoder.py)),
+whose docstring defines the contract. `forward(ts)` maps a batch to `(B, L, n_embd)` (or
+`(B, L + 1, n_embd)` when the encoder prepends the origin column; then `prepends_origin = True`),
+and the output at position `l` must depend only on the history up to event `l`. The class
+attributes `has_origin`, `prepends_origin` and `causal` declare how the model treats the origin
+token and whether evaluation may encode each sequence once. Pass an instance to `NeuralTPP` or
+construct it in a `register_model` builder. The encoder types that the YAML `arch.encoder` section
+selects are those that `build_encoder` knows (`GRUEncoderConfig`, `TransformerEncoderConfig` and
+the other encoder sections of `torchpp.training.arch`); a custom encoder has no YAML hook.
 
 A Hawkes model with an existing or a new module is a direct composition.
 
@@ -78,11 +123,49 @@ model = HawkesProcess(
 )
 ```
 
-A new kernel subclasses `KernelIntensityModule` and implements the intensity at query times and,
-for additive models, its closed-form integral. A new baseline subclasses `BaselineIntensityModule`
-in the same way. The base classes provide looped defaults for the batched forms
-(`intensities_at_queries`, `cumulative_intensity_at`). Override them with vectorised versions for
-speed.
+A new kernel subclasses `KernelIntensityModule` ([`torchpp/modules/intensity.py`](../torchpp/modules/intensity.py)).
+A new baseline subclasses `BaselineIntensityModule` in the same way. A module works in the model's
+internal (scaled) time units. The members to implement or override are these.
+
+| Member | Contract |
+|---|---|
+| `transform_params()` | Abstract. Returns the parameters of the module in constrained form (a tuple; the structure is yours). The Hawkes accessors and the parameter readers call it, so it is required for a module, unlike for a standalone TPP. |
+| `intensity(t, ts)` | Abstract. The contribution to the intensity at times `t` `(B,)` given the history `ts`, shape `(B, D)`. |
+| `_cumulative_intensity(T, ts)` | The closed-form integral `Λ_d(T)` from 0 for the history `ts`, shape `(B, D)`; the public `cumulative_intensity` normalises `T` and calls it. Without it the call raises `NotImplementedError` and the Hawkes process integrates numerically (`link=` set). |
+| `total_mass()` | Optional. `∫_0^∞ φ` in closed form, `(D, D)`; `branching_matrix` uses it. |
+| `breakpoints()` | Optional. The lags where the kernel's slope or value changes; they bound the thinning sampler. |
+| `smooth_in_time` | Class flag, `True` by default. Set it to `False` for a piecewise-constant module. `score_matching` refuses a model that is not smooth in time. |
+| `intensities_at_queries`, `cumulative_intensity_at` | Looped defaults for the batched forms. Override them with vectorised versions for speed. |
+| `_pair_integral(dt, source)` | Optional. The integral over a lag for (lag, source type) pairs; it gives the interval path a faster route. |
+
+```python
+import torch
+from torchpp.modules.intensity import KernelIntensityModule
+
+class ConstKernel(KernelIntensityModule):
+    """phi_{d,j}(dt) = alpha_{d,j} for dt > 0 (a step: smooth_in_time is False)."""
+    smooth_in_time = False
+
+    def __init__(self, D):
+        super().__init__(D)
+        self.raw = torch.nn.Parameter(torch.zeros(D, D))
+
+    def transform_params(self):
+        return (torch.nn.functional.softplus(self.raw),)           # alpha (D, D)
+
+    def intensity(self, t, ts):
+        (alpha,) = self.transform_params()
+        past = ts.event_mask & (ts.time_points < t.unsqueeze(1))   # (B, N)
+        onehot = torch.nn.functional.one_hot(ts.event_types_idx_safe, self.D).to(alpha.dtype)
+        return torch.einsum("bn,bnj,dj->bd", past.to(alpha.dtype), onehot, alpha)
+
+    def _cumulative_intensity(self, T, ts):
+        (alpha,) = self.transform_params()
+        dt = (T.unsqueeze(1) - ts.time_points.unsqueeze(-1)).clamp_min(0.0)   # (B, N, D)
+        dt = dt * ts.event_mask.unsqueeze(-1)
+        onehot = torch.nn.functional.one_hot(ts.event_types_idx_safe, self.D).to(alpha.dtype)
+        return torch.einsum("bnd,bnj,dj->bd", dt, onehot, alpha)
+```
 
 If your model needs new shared infrastructure, such as a new spline variant or a new kernel
 module, put it in [`torchpp/modules/intensity.py`](../torchpp/modules/intensity.py) or
@@ -126,9 +209,11 @@ Only one hook is required.
   `_intensities_at_queries(t.unsqueeze(1), ts).squeeze(1)`. The hook is enforced at subclass
   creation.
 
-The example above uses `transform_params() -> Tuple[Tensor, ...]`. This is an *optional*
-convention that the classical Hawkes and Baseline models follow to return their parameters in
-constrained form. It is not part of the base contract and is not required.
+The example above uses `transform_params() -> Tuple[Tensor, ...]`. For a standalone model this is
+an *optional* convention that the classical Hawkes and Baseline models follow to return their
+parameters in constrained form; it is not part of the base contract. The baseline and kernel
+*modules* of a Hawkes composition are different: there `transform_params()` is abstract (see the
+kernel table above).
 
 A closed-form CI hook (`_closed_form_ci`, or the per-interval `_interval_ci`) is optional, but we
 strongly recommend it whenever a closed-form integral exists. It is selected by the default
@@ -155,7 +240,7 @@ names the hook to implement instead.
 | `intensity(t, ts)` | `_intensities_at_queries(query_times, ts)` (required) | `_hazard_scaled(t, ts)` (optional, diagnostic) |
 | `cumulative_intensity(T, ts, T_low)` | `_closed_form_ci` / `_interval_ci`, or a numerical `_default_ci_config()` | — |
 | `likelihood` | built from the intensity and Λ hooks | `_event_log_density_sum`, `_log_survival_time_given_mark`, `_log_prob_mark` |
-| `loss` | `-likelihood`, or an objective registered with `register_objective` | `-likelihood`, or an objective of `_objective_table()` |
+| `loss` | `-likelihood`, or an objective registered with `register_objective` ([Adding an objective](./models.md#training-objectives)) | `-likelihood`, or an objective of `_objective_table()` |
 | `density_*`, `prob_mark*`, `survival_time`, `cdf_time` | built from the intensity and Λ hooks | `_log_density_time_given_mark`, `_log_survival_time_given_mark`, `_log_prob_mark` |
 | `time_mean` | grid over the predictive density | `_time_mean_scaled(ts)` (required) |
 | `time_quantile` | grid or closed-form inverse (`_inverse_marginal_cumulative_intensity`) | bisection on the CDF |
@@ -305,6 +390,13 @@ causal-cache lookup carefully.
 - If the change introduces broader infrastructure, such as a new module type or a new dataset
   loader, add a note under `docs/` and link it from [`docs/index.md`](./index.md).
 
+## Adding an objective
+
+A training objective for intensity-based models is a function registered with `register_objective`;
+[Models → Training objectives](./models.md#training-objectives) has the recipe, the units of the
+returned loss and the hooks (`prepare`, `check_batching`, `validate`). A density family with
+objectives of its own overrides `_objective_table()`.
+
 ## Adding a dataset
 
 A dataset is a `TPPDataset` subclass that is registered under a `dataset_type` string, in the
@@ -316,7 +408,8 @@ same way as the models are registered. This takes two steps.
    `"test"`). It returns a dataset whose `__getitem__` yields `MVEventData` items with times in
    **raw native units**. The model owns the time normalization, so do not pre-scale the times
    (see [Architecture → Time units](./architecture.md#time-units)). Declare the fixed properties
-   of the data and the task as ClassVars.
+   of the data and the task as ClassVars (`num_event_types` may also be a property that reads the loaded
+   data, as in [Data → Your own dataset](./data.md#your-own-dataset)).
    - `num_event_types` and `terminating` give the vocabulary size `D` and whether each type
      occurs at most once.
    - `default_token_roles` (`TokenRoles`) specifies whether sequences carry a real origin
@@ -324,7 +417,7 @@ same way as the models are registered. This takes two steps.
      evaluation ignores. The type lists can be overridden per run via `dataset.context_types` and
      `dataset.ignored_types` ([Notation → Token roles](./notation.md#token-roles)).
    - `cfg_keys` (a frozenset) lists the `dataset.*` keys that the dataset accepts. Any other key
-     raises an error.
+     raises an error; an empty `cfg_keys` accepts any key.
 
 2. Register it with the `@register_dataset("<name>")` decorator
    ([`torchpp/data/registry.py`](../torchpp/data/registry.py)). The name

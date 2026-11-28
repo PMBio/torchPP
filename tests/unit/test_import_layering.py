@@ -147,7 +147,7 @@ def _resolve_alias(name: str) -> str:
 
 
 def test_resolve_alias_sees_upward_import_through_old_path():
-    assert _resolve_alias("torchpp.utils.forecast.forecast_samples") == "torchpp.evaluation.forecast.forecast_samples"
+    assert _resolve_alias("torchpp.utils.evaluation.evaluate_tpp") == "torchpp.evaluation.next_event.evaluate_tpp"
     assert _resolve_alias("torchpp.utils.math") == "torchpp.utils.math"
 
 
@@ -173,14 +173,6 @@ def test_import_directions():
 
 OLD_TO_NEW = {
     "torchpp.utils.evaluation": "torchpp.evaluation.next_event",
-    "torchpp.utils.single_pass": "torchpp.evaluation.single_pass",
-    "torchpp.utils.goodness_of_fit": "torchpp.evaluation.goodness_of_fit",
-    "torchpp.utils.ll_decomposition": "torchpp.evaluation.ll_decomposition",
-    "torchpp.utils.forecast": "torchpp.evaluation.forecast",
-    "torchpp.utils.graph_recovery": "torchpp.evaluation.graph_recovery",
-    "torchpp.utils.horizon_metrics": "torchpp.evaluation.protocols.horizon",
-    "torchpp.utils.unmarked_metrics": "torchpp.evaluation.protocols.unmarked",
-    "torchpp.utils.fixed_count_forecast_metrics": "torchpp.evaluation.protocols.fixed_count",
 }
 
 
@@ -188,8 +180,6 @@ OLD_TO_NEW = {
 def test_old_module_path_is_same_module(old, new):
     import importlib
 
-    if "unmarked" in new:
-        pytest.importorskip("scipy")
     assert importlib.import_module(old) is importlib.import_module(new)
 
 
@@ -217,3 +207,10 @@ def test_old_module_is_an_attribute_of_utils_after_import_torchpp(old, new):
     """
     res = _run(code)
     assert res.returncode == 0, res.stderr[-2000:]
+
+
+def test_intensity_grid_is_listed_on_the_math_module():
+    from torchpp.utils import intensity_grid, math
+
+    assert "IntensityGrid" in dir(math)
+    assert math.IntensityGrid is intensity_grid.IntensityGrid

@@ -1,4 +1,4 @@
-"""Hand-computable cases for torchpp/utils/unmarked_metrics.py."""
+"""Hand-computable cases for torchpp/evaluation/protocols/unmarked.py."""
 
 import math
 
@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("scipy")
 
-from torchpp.utils.unmarked_metrics import (
+from torchpp.evaluation.protocols.unmarked import (
     count_mape_addthin,
     count_mape_eventflow,
     count_wasserstein,

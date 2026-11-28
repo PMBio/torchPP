@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from torchpp.utils.graph_recovery import auprc, auroc, graph_recovery_metrics
+from torchpp.evaluation.graph_recovery import auprc, auroc, graph_recovery_metrics
 
 pytestmark = pytest.mark.unit
 

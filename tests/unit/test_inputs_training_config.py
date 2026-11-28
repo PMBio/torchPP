@@ -419,3 +419,10 @@ def test_fit_does_not_iterate_a_stream_twice_and_still_checks_it():
     import pytest
     with pytest.raises(ValueError, match="type"):
         tpp.fit(model, loader, config=default_fit_config(num_steps=4, eval_freq=100, batch_size=2))
+
+
+def test_arch_dict_returns_the_nested_dict_of_an_arch_config():
+    from torchpp.training.arch import arch_dict, build_arch
+
+    arch = build_arch("spline_poisson", {"baseline": {"num_knots": 3}})
+    assert arch_dict(arch)["baseline"]["num_knots"] == 3

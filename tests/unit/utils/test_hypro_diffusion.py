@@ -11,7 +11,7 @@ from torch import nn
 from torchpp import MVEventData, Sample
 from torchpp.forecast_baselines import MostPopular
 from torchpp.forecasters import Diffusion, Hypro, fit_forecaster
-from torchpp.utils.horizon_metrics import HorizonPrediction, evaluate_forecaster
+from torchpp.evaluation.protocols.horizon import HorizonPrediction, evaluate_forecaster
 
 pytestmark = pytest.mark.unit
 

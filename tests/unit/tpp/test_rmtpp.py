@@ -57,7 +57,7 @@ def test_single_pass_equals_per_prefix(time_scale, dtype):
 
 
 def test_auto_uses_single_pass():
-    from torchpp.utils.single_pass import supports_single_pass
+    from torchpp.evaluation.single_pass import supports_single_pass
 
     assert supports_single_pass(_model())
 

@@ -37,7 +37,7 @@ Choices not fixed by the paper:
   ``[min_context, n - N]``; sequences with fewer than ``min_context + N`` events contribute 0 to the loss.
   Forecasts (:meth:`UFMTPP.forecast_n`) condition on all events given.
 * Point forecasts: :func:`UFMTPP.forecast_n` returns the samples; the reproduction metrics module
-  ``torchpp.utils.fixed_count_forecast_metrics`` averages samples for times and takes a majority vote for marks.
+  ``torchpp.evaluation.protocols.fixed_count`` averages samples for times and takes a majority vote for marks.
 * Inter-event times are measured from ``t_0 = 0``: the first context gap is ``t_1`` itself. The first
   forecast gap is measured from the last context event ``t_c``, and absolute times are ``t_c + cumsum(x)``.
 * Units: inter-event times are divided by ``iet_scale`` (the training mean inter-event time) inside
@@ -48,7 +48,7 @@ Choices not fixed by the paper:
 * Not in the paper: one flow time ``t ~ U[0, 1]`` is shared by the ``N`` events of a sequence (the
   expectation of Eqs. 4 and 5 is over ``t``, the sum over events), the per-sequence loss is divided by
   ``N``, and ``window_end`` of the base-class sampler is ``+inf``: ``sample(..., t_max=...)`` truncates
-  and never raises. :func:`~torchpp.utils.forecast.forecast_samples` windows are scored through
+  and never raises. :func:`~torchpp.evaluation.forecast.forecast_samples` windows are scored through
   :func:`ufm_forecast_samples`, which marks a window whose ``N`` events all fall inside the horizon as
   capped.
 """
@@ -386,7 +386,7 @@ class UFMTPP(GenerativeTPP):
 
 
 def ufm_forecast_samples(model: UFMTPP, sequences: Sequence[MVEventData], *, horizon: float, **kwargs):
-    """:func:`~torchpp.utils.forecast.forecast_samples` for a UFM-TPP: a protocol mismatch.
+    """:func:`~torchpp.evaluation.forecast.forecast_samples` for a UFM-TPP: a protocol mismatch.
 
     TorchPP's forecast metrics score a time window ``(t_cut, t_cut + horizon]``, while UFM-TPP generates a
     fixed number ``N = model.n_forecast`` of events from the last context event (paper protocol, see
@@ -397,9 +397,9 @@ def ufm_forecast_samples(model: UFMTPP, sequences: Sequence[MVEventData], *, hor
     events lie after the cut.
     Scores are not comparable with the paper's OTD / RMSE / sMAPE protocol.
 
-    Args and returns as :func:`~torchpp.utils.forecast.forecast_samples`; ``max_events`` is fixed.
+    Args and returns as :func:`~torchpp.evaluation.forecast.forecast_samples`; ``max_events`` is fixed.
     """
-    from ..utils.forecast import forecast_samples
+    from ..evaluation.forecast import forecast_samples
 
     if "max_events" in kwargs:
         raise TypeError("max_events is fixed to model.n_forecast by this adapter.")

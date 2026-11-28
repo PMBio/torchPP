@@ -59,18 +59,8 @@ _LAZY = {
 }
 
 
-# Compatibility modules of the evaluation layer, resolved on attribute access (``torchpp.utils.forecast``).
-_ALIAS_MODULES = (
-    "evaluation",
-    "single_pass",
-    "goodness_of_fit",
-    "ll_decomposition",
-    "forecast",
-    "graph_recovery",
-    "horizon_metrics",
-    "unmarked_metrics",
-    "fixed_count_forecast_metrics",
-)
+# Compatibility module of the evaluation layer, resolved on attribute access (``torchpp.utils.evaluation``).
+_ALIAS_MODULES = ("evaluation",)
 
 
 def __getattr__(name):

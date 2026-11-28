@@ -514,7 +514,7 @@ sequenceDiagram
 |---|---|
 | Abstract base, likelihood, sampling shell, `CIConfig`/`SamplingConfig` (also the import path of the families) | [`torchpp/tpp/base_tpp.py`](../torchpp/tpp/base_tpp.py) |
 | The three families (`IntensityBasedTPP`, `DensityBasedTPP`, `GenerativeTPP`) | `torchpp/tpp/_intensity_family.py`, `_density_family.py`, `_generative_family.py` |
-| Intensity family parts: cumulative intensity, intensity grid, samplers | `torchpp/tpp/_intensity_ci.py`, `_intensity_grid.py`, `_intensity_sampling.py` (private mixins of `IntensityBasedTPP`) |
+| Intensity family parts: cumulative intensity, intensity grid, samplers | `torchpp/tpp/_intensity_ci.py`, `_grid_mixin.py`, `_intensity_sampling.py` (private mixins of `IntensityBasedTPP`) |
 | Public-contract metaprogramming (entry wrappers, override guard) | `torchpp/tpp/_contract.py` |
 | Training objectives and `register_objective` | [`torchpp/tpp/objectives.py`](../torchpp/tpp/objectives.py) |
 | Poisson family | [`torchpp/tpp/baseline.py`](../torchpp/tpp/baseline.py) |
@@ -530,6 +530,7 @@ sequenceDiagram
 | Event containers, padding/masks | [`torchpp/utils/event_data.py`](../torchpp/utils/event_data.py) |
 | Bucket/dynamic batching | [`torchpp/utils/batching.py`](../torchpp/utils/batching.py) |
 | Math utilities | [`torchpp/utils/math.py`](../torchpp/utils/math.py) |
+| Intensity grid (`IntensityGrid`) | [`torchpp/utils/intensity_grid.py`](../torchpp/utils/intensity_grid.py) |
 | Evaluation metrics | [`torchpp/evaluation/next_event.py`](../torchpp/evaluation/next_event.py) |
 | Datasets, event-table I/O | [`torchpp/data/`](../torchpp/data/) |
 | Benchmark runner | [`torchpp/benchmark.py`](../torchpp/benchmark.py) |

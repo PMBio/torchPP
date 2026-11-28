@@ -7,8 +7,8 @@
 - `torchpp.evaluation`: the evaluation code (`next_event`, `single_pass`, `goodness_of_fit`,
   `ll_decomposition`, `forecast`, `graph_recovery`, `contiguous_split`, `stats`, and
   `protocols.{horizon,unmarked,fixed_count}`) as its own package above the models.
-  `torchpp.utils` keeps the foundation modules. The previous `torchpp.utils.<module>` paths are
-  aliases of the same module objects and keep working. Every public evaluation function and
+  `torchpp.utils` keeps the foundation modules. `torchpp.utils.evaluation` (the released path) is an
+  alias of `torchpp.evaluation.next_event`. Every public evaluation function and
   class listed on the API pages is importable from `torchpp`.
 - `torchpp.data.registry` holds the dataset registry (`torchpp.training.dataset_registry` is an
   alias), so importing `torchpp.data` no longer imports the trainer. Every subpackage can be
@@ -23,10 +23,10 @@
   model with the same parts (`score_matching` refuses piecewise-constant parts; a CT-LSTM, ODE
   or S2P2 head gets the left-state interval hook). `BaselineTPP(baseline=...)` builds a Poisson
   process from any baseline module. `MambaHawkesProcess` and `LocalTHPProcess` are exported.
-- Training objectives are an extension point: `torchpp.tpp.register_objective(name, loss,
-  ObjectiveSpec(...))` adds an objective for intensity-based models without changing the
-  trainer (the spec declares whether it is deterministic, its batching requirements, option
-  validation and a one-off `prepare` step). `KernelIntensityModule.total_mass()` gives the
+- Training objectives are an extension point: the decorator `torchpp.tpp.register_objective(name, *, deterministic=True,
+  prepare=None, check_batching=None, validate=None, overwrite=False)` adds an objective for
+  intensity-based models without changing the trainer (the options declare whether it is
+  deterministic, its batching requirements, option validation and a one-off `prepare` step). `KernelIntensityModule.total_mass()` gives the
   integrated kernel matrix used by `branching_matrix`.
 - `torchpp.experiment`: the run pipeline behind `train.py` and `evaluate.py` (`run_fit`,
   `load_run_data`, `make_run_loaders`, `build_run_model`, `evaluate_split`), usable from Python.
@@ -174,7 +174,7 @@
 - `UnmarkedDataset` (`dataset_type: unmarked`, `configs/data/unmarked_*.yaml`) for the 13 unmarked
   benchmarks used by those papers, `scripts/data_prep/prepare_unmarked_benchmarks.py` (downloads
   only when run; terms are the original publishers'), the papers' metrics in
-  `torchpp.utils.unmarked_metrics` (needs scipy), `configs/training/generative.yaml` and
+  `torchpp.evaluation.protocols.unmarked` (needs scipy), `configs/training/generative.yaml` and
   `DatasetStats.max_events_per_sequence`.
 - `torchpp.plot` (needs matplotlib): `plot_events`, `plot_intensity`, `plot_forecast`,
   `plot_kernels`, `plot_branching_matrix`, `plot_qq` and `plot_reliability`, with one
@@ -220,13 +220,13 @@
   Implemented from the paper alone, not checked against its numbers. `GenerativeTPP._draw_events`
   may also return event types, which `sample()` sorts with the times and writes out with one-hot
   mark probabilities; unmarked generative models are unchanged.
-  `torchpp.utils.fixed_count_forecast_metrics` holds the paper's RMSE_x, sMAPE and RMSE_y for
+  `torchpp.evaluation.protocols.fixed_count` holds the paper's RMSE_x, sMAPE and RMSE_y for
   reproduction only.
 - `s2p2` (`S2P2Process`, `S2P2Encoder`, `S2P2Head`, experimental): the state-space point process
   of Chang et al. (NeurIPS 2025), a stack of latent linear Hawkes layers with a complex diagonal
   state that decays in closed form between events (optionally with input-dependent decay rates).
   Adapted from EasyTPP (`THIRD_PARTY_NOTICES.md`); the cumulative intensity is numerical.
-- Long-horizon set metrics of the HoTPP benchmark in `torchpp.utils.horizon_metrics`: T-mAP and
+- Long-horizon set metrics of the HoTPP benchmark in `torchpp.evaluation.protocols.horizon`: T-mAP and
   OTD (OTD only to reproduce HoTPP/CDiff-style tables), the HoTPP window protocol
   (`horizon_windows`, `evaluate_forecaster`). NumPy only; SciPy is used for the assignment when
   installed.

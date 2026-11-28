@@ -1,7 +1,9 @@
 """Alternative training objectives of intensity-based models.
 
-An objective is a function ``f(model, ts, **options) -> (B,)`` returning a per-sequence loss
-in the internal (scaled) time units; the trainer normalises it per scored event.
+An objective is a function ``f(model, ts, **options) -> (B,)`` of a native-unit batch returning a
+per-sequence loss; the trainer normalises it per scored event and minimises it as returned. Each
+objective chooses the units of its value: ``mle`` is the native-unit negative log-likelihood, and a
+change of time unit shifts such a value by a constant per event without moving the minimiser.
 :meth:`IntensityBasedTPP.set_objective` selects one by name and
 ``training.objective`` / ``training.objective_kwargs`` select it in a fit; :func:`register_objective`
 adds one.
@@ -17,8 +19,8 @@ from typing import Any, Callable, Dict, Mapping, Optional
 import torch
 import torch.nn.functional as F
 
-# Objective names other than "mle" that models of every family can offer are registered here;
-# ``IntensityBasedTPP`` offers this table.
+# Objective names other than "mle" that intensity-based models offer are registered here
+# (``IntensityBasedTPP._objective_table``); a family with objectives of its own overrides that hook.
 OBJECTIVES: Dict[str, "ObjectiveSpec"] = {}
 
 
@@ -56,8 +58,8 @@ def register_objective(
 ):
     """Decorator registering ``fn(model, ts, **options) -> (B,)`` as the objective ``name`` of intensity-based models.
 
-    ``fn`` receives the batch in native time units and returns the per-sequence loss in internal
-    units; its keyword-only parameters are the options. See :class:`ObjectiveSpec` for the other
+    ``fn`` receives the batch in native time units and returns the per-sequence loss in the units
+    of its choice (see the module docstring); its keyword-only parameters are the options. See :class:`ObjectiveSpec` for the other
     arguments. ``set_objective(name, ...)`` and ``training.objective`` then select it by name.
     The name ``"mle"`` is reserved, and a name already registered (``nce``, ``score_matching``) raises
     unless ``overwrite=True``. A fit applies ``check_batching``, then ``prepare`` (on the unvalidated

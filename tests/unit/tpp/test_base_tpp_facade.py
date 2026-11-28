@@ -8,7 +8,7 @@ import sys
 import pytest
 
 import torchpp.tpp.base_tpp as base_tpp
-from torchpp.tpp import _intensity_ci, _intensity_grid, _intensity_sampling
+from torchpp.tpp import _grid_mixin, _intensity_ci, _intensity_sampling
 
 pytestmark = pytest.mark.unit
 
@@ -44,7 +44,7 @@ def test_intensity_family_is_composed_of_private_mixins():
     mro = base_tpp.IntensityBasedTPP.__mro__
     mixins = (
         _intensity_ci._CumulativeIntensityMixin,
-        _intensity_grid._IntensityGridMixin,
+        _grid_mixin._IntensityGridMixin,
         _intensity_sampling._IntensitySamplingMixin,
     )
     for mixin in mixins:

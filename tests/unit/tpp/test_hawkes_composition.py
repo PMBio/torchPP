@@ -143,7 +143,7 @@ def test_single_pass_matches_per_prefix_for_hawkes(model_type, scale):
 
 
 def test_auto_uses_single_pass_for_additive_hawkes():
-    from torchpp.utils.single_pass import single_pass_is_faster
+    from torchpp.evaluation.single_pass import single_pass_is_faster
 
     assert single_pass_is_faster(t.create_model("spline_spline_hawkes", D, seed=0))
     assert not single_pass_is_faster(t.create_model("inhibitive_const_exp_hawkes", D, seed=0))

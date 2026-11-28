@@ -12,7 +12,7 @@ from .base_tpp import CIConfig, SamplingConfig, AutoregressiveTPP, _SNAP_ATOL_DE
 from ._contract import _checked_entry
 from .objectives import OBJECTIVES, ObjectiveSpec
 from ._intensity_ci import _CumulativeIntensityMixin
-from ._intensity_grid import _IntensityGridMixin
+from ._grid_mixin import _IntensityGridMixin
 from ._intensity_sampling import _IntensitySamplingMixin
 
 

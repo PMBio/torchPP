@@ -8,7 +8,7 @@ import torch
 
 from torchpp import MVEventData
 from torchpp.forecast_baselines import HistoryDensity, LastK, MostPopular
-from torchpp.utils.horizon_metrics import (
+from torchpp.evaluation.protocols.horizon import (
     HorizonPrediction,
     HorizonWindow,
     evaluate_forecaster,

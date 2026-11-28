@@ -6,7 +6,7 @@ import torch
 from helpers import DEVICE, create_model
 from torchpp.tpp import SamplingConfig
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
-from torchpp.utils.forecast import forecast_samples
+from torchpp.evaluation.forecast import forecast_samples
 
 pytestmark = pytest.mark.unit
 

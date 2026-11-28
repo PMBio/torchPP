@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from torchpp import MVEventData
 from torchpp.forecast_baselines import MostPopular
 from torchpp.forecasters import DeTPP, NextK, _batch, _targets, detection_assignment, fit_forecaster
-from torchpp.utils.horizon_metrics import HorizonPrediction, evaluate_forecaster
+from torchpp.evaluation.protocols.horizon import HorizonPrediction, evaluate_forecaster
 
 pytestmark = pytest.mark.unit
 

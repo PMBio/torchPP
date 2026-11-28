@@ -15,7 +15,7 @@ from helpers import create_model
 from torchpp.tpp.base_tpp import GenerativeTPP
 from torchpp.training.model_factory import create_model as create_registered
 from torchpp.tpp.ufm_tpp import UFMTPP, mark_path, time_path, ufm_forecast_samples
-from torchpp.utils import fixed_count_forecast_metrics as fcm
+from torchpp.evaluation.protocols import fixed_count as fcm
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 

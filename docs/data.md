@@ -352,6 +352,7 @@ There are two ways to use your own dataset.
    ```python
    from torchpp.data import TPPDataset
    from torchpp.data.registry import register_dataset
+   from torchpp import MVEventData
 
    @register_dataset("my_data")
    class MyDataset(TPPDataset):
@@ -373,8 +374,17 @@ There are two ways to use your own dataset.
 
        @classmethod
        def load(cls, cfg, root, split):  # split is "train", "val" or "test"
-           seqs = ...                     # read root / cfg["path"] / split, raw native-unit times
-           return cls(seqs, D=...)
+           # read root / cfg["path"] / split; raw native-unit times, one MVEventData per sequence
+           seqs = [MVEventData(times, types, T_obs=T_obs), ...]   # 1-D tensors; T_obs: end of observation
+           return cls(seqs, D=3)
+   ```
+
+   `MVEventData(time_points, event_types, covariates=None, sort=False, T_obs=None)` is described at
+   the top of this page. From Python, a registered dataset loads with
+   `load_split(dataset_type, cfg, root, split)` (`from torchpp.data.registry import load_split`):
+
+   ```python
+   train = load_split("my_data", {"path": "toy"}, root, "train")   # cfg: the dataset: block
    ```
 
    `root` is `$TORCHPPDATA`. `cfg_keys` lists the dataset's own `dataset.*` keys, and an empty

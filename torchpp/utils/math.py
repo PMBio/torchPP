@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple
 
 import torch
 from torch import Tensor
 import torch.nn.functional as F
 from .event_data import BatchedMVEventData
+
+if TYPE_CHECKING:
+    from .intensity_grid import IntensityGrid  # noqa: F401
 
 
 # ==============================================================================
@@ -1085,3 +1088,7 @@ def __getattr__(name: str):
 
         return IntensityGrid
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | {"IntensityGrid"})

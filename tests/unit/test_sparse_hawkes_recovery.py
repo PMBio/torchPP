@@ -9,7 +9,7 @@ import torch
 
 from torchpp.data.synthetic import simulate_mv_hawkes
 from torchpp.training import create_model, default_fit_config, fit
-from torchpp.utils.graph_recovery import graph_recovery_metrics
+from torchpp.evaluation.graph_recovery import graph_recovery_metrics
 
 pytestmark = pytest.mark.unit
 

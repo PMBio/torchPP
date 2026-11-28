@@ -8,7 +8,7 @@ import torch
 from ..utils.event_data import MVEventData, BatchedMVEventData
 from ..utils.math import right_limit
 from .base_tpp import SamplingConfig, _THINNING_SCAN_CHUNK, _THINNING_MAX_WINDOWS
-from ._intensity_grid import _IntensityGridMixin
+from ._grid_mixin import _IntensityGridMixin
 
 
 class _IntensitySamplingMixin:

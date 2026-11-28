@@ -43,14 +43,14 @@ class GenerativeTPP(TemporalPointProcess):
 
     @staticmethod
     def _check_generative_config(
-        name: str, *, terminating: bool, num_event_types: Optional[int] = None, unmarked_message: Optional[str] = None
+        name: str, *, terminating: bool, num_event_types: int = 1, unmarked_message: Optional[str] = None
     ) -> None:
         """Constructor guard shared by the generative models.
 
-        Raises ``ValueError`` when ``num_event_types`` is given and is not 1 (the model is unmarked;
+        Raises ``ValueError`` when ``num_event_types`` is not 1 (the model is unmarked;
         ``unmarked_message`` overrides the default text) or when ``terminating`` is set.
         """
-        if num_event_types is not None and num_event_types != 1:
+        if num_event_types != 1:
             raise ValueError(unmarked_message or f"{name} models unmarked sequences (num_event_types=1).")
         if terminating:
             raise ValueError(f"{name} does not support terminating mode.")

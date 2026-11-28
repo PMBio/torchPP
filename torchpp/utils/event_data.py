@@ -1079,6 +1079,9 @@ def termination_mask(
 
     ``t`` restricts to events strictly before those times; non-terminating
     processes return all-True.
+
+    ``full`` is accepted for compatibility and does not change the result (without ``t`` every event
+    counts anyway); ``full=True`` together with ``t`` raises ``ValueError``.
     """
     if full and t is not None:
         raise ValueError("Cannot use full=True and provide t simultaneously.")
