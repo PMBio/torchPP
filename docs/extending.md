@@ -131,7 +131,7 @@ internal (scaled) time units. The members to implement or override are these.
 |---|---|
 | `transform_params()` | Abstract. Returns the parameters of the module in constrained form (a tuple; the structure is yours). The Hawkes accessors and the parameter readers call it, so it is required for a module, unlike for a standalone TPP. |
 | `intensity(t, ts)` | Abstract. The contribution to the intensity at times `t` `(B,)` given the history `ts`, shape `(B, D)`. |
-| `_cumulative_intensity(T, ts)` | The closed-form integral `Λ_d(T)` from 0 for the history `ts`, shape `(B, D)`; the public `cumulative_intensity` normalises `T` and calls it. Without it the call raises `NotImplementedError` and the Hawkes process integrates numerically (`link=` set). |
+| `_cumulative_intensity(T, ts)` | The closed-form integral `Λ_d(T)` from 0 for the history `ts`, shape `(B, D)`; the public `cumulative_intensity` normalises `T` and calls it. Without it, a Hawkes process with the default identity link raises `NotImplementedError`; it integrates numerically when a `link=` is set (e.g. `"softplus"`) or with `ci_config=CIConfig(mode="numerical")`. `T` can be float64 (evaluation and sampling cast it), so cast to `T`'s dtype. |
 | `total_mass()` | Optional. `∫_0^∞ φ` in closed form, `(D, D)`; `branching_matrix` uses it. |
 | `breakpoints()` | Optional. The lags where the kernel's slope or value changes; they bound the thinning sampler. |
 | `smooth_in_time` | Class flag, `True` by default. Set it to `False` for a piecewise-constant module. `score_matching` refuses a model that is not smooth in time. |
@@ -162,9 +162,9 @@ class ConstKernel(KernelIntensityModule):
     def _cumulative_intensity(self, T, ts):
         (alpha,) = self.transform_params()
         dt = (T.unsqueeze(1) - ts.time_points.unsqueeze(-1)).clamp_min(0.0)   # (B, N, D)
-        dt = dt * ts.event_mask.unsqueeze(-1)
-        onehot = torch.nn.functional.one_hot(ts.event_types_idx_safe, self.D).to(alpha.dtype)
-        return torch.einsum("bnd,bnj,dj->bd", dt, onehot, alpha)
+        dt = dt * ts.event_mask.unsqueeze(-1)    # T may be float64 (evaluation, sampling)
+        onehot = torch.nn.functional.one_hot(ts.event_types_idx_safe, self.D).to(dt.dtype)
+        return torch.einsum("bnd,bnj,dj->bd", dt, onehot, alpha.to(dt.dtype))
 ```
 
 If your model needs new shared infrastructure, such as a new spline variant or a new kernel

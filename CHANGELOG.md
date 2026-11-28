@@ -23,10 +23,11 @@
   model with the same parts (`score_matching` refuses piecewise-constant parts; a CT-LSTM, ODE
   or S2P2 head gets the left-state interval hook). `BaselineTPP(baseline=...)` builds a Poisson
   process from any baseline module. `MambaHawkesProcess` and `LocalTHPProcess` are exported.
-- Training objectives are an extension point: the decorator `torchpp.tpp.register_objective(name, *, deterministic=True,
-  prepare=None, check_batching=None, validate=None, overwrite=False)` adds an objective for
-  intensity-based models without changing the trainer (the options declare whether it is
-  deterministic, its batching requirements, option validation and a one-off `prepare` step). `KernelIntensityModule.total_mass()` gives the
+- Training objectives are an extension point: the decorator
+  `torchpp.tpp.register_objective(name, *, deterministic=True, prepare=None, check_batching=None,
+  validate=None, overwrite=False)` adds an objective for intensity-based models without changing
+  the trainer (the options declare whether it is deterministic, its batching requirements, option
+  validation and a one-off `prepare` step). `KernelIntensityModule.total_mass()` gives the
   integrated kernel matrix used by `branching_matrix`.
 - `torchpp.experiment`: the run pipeline behind `train.py` and `evaluate.py` (`run_fit`,
   `load_run_data`, `make_run_loaders`, `build_run_model`, `evaluate_split`), usable from Python.

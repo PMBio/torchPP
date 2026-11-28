@@ -192,7 +192,7 @@ def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_ra
             estimates them once from the training data; ``None`` estimates them from the batch.
 
     Returns:
-        ``(B,)`` loss per sequence (a sum over real and noise events, internal time units).
+        ``(B,)`` loss per sequence (a sum of log-ratios over real and noise events; no time units).
     """
     if noise != "poisson":
         raise ValueError(f"Unknown noise process {noise!r}; expected 'poisson'.")
@@ -292,7 +292,7 @@ def score_matching_loss(model, ts, *, weight: str = "distance", mark_weight: flo
         mark_weight: Weight of the type cross-entropy term (``alpha``).
 
     Returns:
-        ``(B,)`` loss per sequence (internal time units).
+        ``(B,)`` loss per sequence (time term in native time units, see above).
     """
     if not getattr(model, "_smooth_in_time", True):
         raise ValueError(

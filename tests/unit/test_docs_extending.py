@@ -10,6 +10,7 @@ import torch
 import torchpp
 from torchpp import BatchedMVEventData, HawkesProcess, MVEventData, evaluate_tpp
 from torchpp.modules.intensity import ConstantBaselineModule
+from torchpp.tpp.base_tpp import SamplingConfig
 from torchpp.training.registry import MODEL_REGISTRY
 
 pytestmark = pytest.mark.unit
@@ -78,3 +79,17 @@ def test_kernel_recipe_composes_into_a_hawkes_process():
         [MVEventData(torch.tensor([1.0, 2.0, 3.5]), torch.tensor([0, 1, 0]), T_obs=5.0)]
     )
     assert torch.isfinite(model.likelihood(batch)).all()
+
+
+def test_kernel_recipe_evaluates_and_samples():
+    ns: dict = {}
+    exec(_block("class ConstKernel"), ns)
+    torch.manual_seed(0)
+    model = HawkesProcess(ConstantBaselineModule(3), ns["ConstKernel"](3), D=3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        metrics = evaluate_tpp(model, _sequences())
+    assert all(torch.isfinite(torch.as_tensor(float(v))) for v in metrics.values() if isinstance(v, (int, float)))
+    for mode in ("inversion", "thinning"):
+        sample = model.sample(_sequences(1)[0], num_steps=5, rng=0, sampling_config=SamplingConfig(mode=mode))
+        assert len(sample.times) == 5 and all(torch.isfinite(t).all() for t in sample.times)
