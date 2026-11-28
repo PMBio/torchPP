@@ -2,7 +2,8 @@
 
 Every named dataset (the seven EasyTPP benchmarks, the thirteen unmarked benchmarks and the
 synthetic presets) has a :class:`DatasetInfo`; :func:`load` returns its sequences through the
-dataset registry, so the result equals what ``train.py`` sees for the same configuration::
+dataset registry, so the result equals what ``train.py`` sees for the same configuration. This module is the
+catalogue (names, sizes, download); :mod:`torchpp.data` holds the loaders and the registry::
 
     from torchpp import datasets
 
@@ -31,7 +32,7 @@ from typing import Any, Dict, List, Optional
 
 from torchpp.data.cards import dataset_card
 from torchpp.data.synthetic import OMI_PROCESSES
-from torchpp.training.dataset_registry import get_data_root, load_split
+from torchpp.data.registry import get_data_root, load_split
 from torchpp.utils.event_data import MVEventData
 
 FAMILIES = ("benchmark", "unmarked", "synthetic")

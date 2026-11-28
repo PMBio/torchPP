@@ -12,14 +12,14 @@ pytestmark = pytest.mark.unit
 def test_hand_computed_ranking():
     # scores .9 .8 .7 .6 ; labels 1 0 1 0: AUROC = 3/4; AP = (1 + 2/3)/2
     s, y = np.array([0.9, 0.8, 0.7, 0.6]), np.array([1, 0, 1, 0], bool)
-    assert auroc(s, y) == pytest.approx(0.75)
-    assert auprc(s, y) == pytest.approx((1.0 + 2.0 / 3.0) / 2)
+    assert auroc(y, s) == pytest.approx(0.75)
+    assert auprc(y, s) == pytest.approx((1.0 + 2.0 / 3.0) / 2)
 
 
 def test_ties_count_half():
     s, y = np.array([1.0, 1.0, 1.0, 1.0]), np.array([1, 0, 1, 0], bool)
-    assert auroc(s, y) == pytest.approx(0.5)
-    assert auprc(s, y) == pytest.approx(0.5)
+    assert auroc(y, s) == pytest.approx(0.5)
+    assert auprc(y, s) == pytest.approx(0.5)
 
 
 def test_perfect_estimate():

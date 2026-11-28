@@ -28,7 +28,6 @@ All times are float64 and in native units.
 
 from __future__ import annotations
 
-import contextlib
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,8 +37,8 @@ import numpy as np
 import torch
 
 from torchpp.data.base_dataset import TPPDataset
-from torchpp.training.dataset_registry import register_dataset
-from torchpp.utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
+from torchpp.data.registry import register_dataset
+from torchpp.utils.event_data import MVEventData, TokenRoles
 
 OMI_PROCESSES = (
     "hawkes1",
@@ -355,56 +354,6 @@ def omi_sequences(name: str, *, num_events: int = 100_000, seed: int = 0) -> Dic
     }
 
 
-@torch.no_grad()
-def score_contiguous_split(model, full_seq: MVEventData, start_index: int, *, end_index: Optional[int] = None) -> float:
-    """Mean NLL per event of ``full_seq.events[start_index:end_index]`` given all earlier events.
-
-    Computed as ``-(LL(events[:end]; T_obs = t_{end-1}) - LL(events[:start]; T_obs = t_{start-1})) /
-    (end - start)`` with ``model.likelihood``: the sum over events of ``log lambda`` minus the
-    compensator, with no censored tail beyond the last event. This is the ``omi`` test score;
-    subtract :meth:`OmiSequence.true_nll_per_event` to get ``MNLL_model - MNLL_true``.
-
-    The model sees the whole sequence, so this is feasible for models whose likelihood scales to
-    long sequences: Poisson and exponential-kernel Hawkes models (e.g.
-    ``ConstBaselineExpKernelHawkesProcess``) score the canonical 10^5 events in linear time and
-    memory. Kernels without a recursion build pairwise (N, N) matrices and are limited to about
-    10^4 events. Neural models need windowing, which changes the conditioning set and is not a
-    canonical protocol; it is not provided here.
-
-    Args:
-        model: A torchpp model with ``likelihood``; use float64 for long sequences. It is scored in
-            eval mode without gradients and with its predictive CI configuration; the training flag
-            is restored.
-        full_seq: Single-type sequence containing the prefix and the scored events.
-        start_index: Index of the first scored event, at least 1.
-        end_index: One past the last scored event; defaults to the end of ``full_seq``.
-    """
-    n = len(full_seq.time_points)
-    end = n if end_index is None else end_index
-    if not 1 <= start_index < end <= n:
-        raise ValueError(f"need 1 <= start_index < end_index <= {n}, got {start_index}, {end}")
-    full = full_seq[:end]
-    full = MVEventData(full.time_points, full.event_types, T_obs=float(full.time_points[-1]))
-    pre = full_seq[:start_index]
-    pre = MVEventData(pre.time_points, pre.event_types, T_obs=float(pre.time_points[-1]))
-    from torchpp.tpp.base_tpp import IntensityBasedTPP
-    from torchpp.utils.compile_utils import unwrap_compiled
-
-    model = unwrap_compiled(model)
-    dev = next(model.parameters()).device
-    was_training = model.training
-    model.eval()
-    try:
-        with torch.no_grad(), contextlib.ExitStack() as stack:
-            if isinstance(model, IntensityBasedTPP):
-                stack.enter_context(model.use_ci(model._predictive_ci_config()))
-            ll_full = model.likelihood(BatchedMVEventData(mv_events=[full]).to(dev))
-            ll_pre = model.likelihood(BatchedMVEventData(mv_events=[pre]).to(dev))
-    finally:
-        model.train(was_training)
-    return float(-(ll_full - ll_pre).sum().item() / (end - start_index))
-
-
 # ---------------------------------------------------------------------------------------------
 # Multivariate Hawkes (not canonical)
 # ---------------------------------------------------------------------------------------------
@@ -491,6 +440,10 @@ def simulate_mv_hawkes(
 
 def hawkes_recovery_metrics(G_hat, G, *, threshold: float = 0.05) -> Dict[str, float]:
     """Compare an estimated branching matrix with the true one.
+
+    :func:`torchpp.evaluation.graph_recovery.graph_recovery_metrics` is the general version (ranking
+    metrics, thresholds relative to the estimate, absolute-value support). This one keeps the
+    metrics of the synthetic benchmark: a signed ``G_hat > threshold`` edge set and ``abs_spectral``.
 
     Args:
         G_hat: Estimate ``(D, D)`` (array or tensor), ``[target, source]``.
@@ -697,3 +650,12 @@ def true_ll_per_event(dataset: SyntheticDataset, *, has_origin: Optional[bool] =
     ``evaluate_tpp(model, dataset)["ll_per_event"]`` of a model with the same ``has_origin``.
     """
     return dataset.true_ll_per_event(has_origin=has_origin)
+
+
+def __getattr__(name):
+    # The model-scoring function lives in the evaluation layer above ``tpp``, which this module may not import at load time.
+    if name == "score_contiguous_split":
+        from torchpp.evaluation.contiguous_split import score_contiguous_split
+
+        return score_contiguous_split
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

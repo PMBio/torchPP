@@ -42,11 +42,29 @@ from torchpp.training import (
 
 from torchpp.data.base_dataset import TPPDataset
 from torchpp.data.benchmark_data import BenchmarkDataset
-from torchpp.training.dataset_registry import register_dataset
-from torchpp.utils.evaluation import evaluate_tpp, format_metrics
-from torchpp.utils.forecast import forecast_metrics, forecast_samples
-from torchpp.utils.goodness_of_fit import gof_time_rescaling, mark_calibration
-from torchpp.utils.ll_decomposition import dataset_tie_report, ll_decomposition
+from torchpp.data.registry import register_dataset
+from torchpp.evaluation import (
+    auprc,
+    auroc,
+    crps_fair,
+    dataset_tie_report,
+    evaluate_at_time,
+    evaluate_tpp,
+    expected_calibration_error,
+    forecast_metrics,
+    forecast_samples,
+    ForecastRecord,
+    format_metrics,
+    gof_time_rescaling,
+    graph_recovery_metrics,
+    ks_pvalue,
+    ks_statistic,
+    mark_calibration,
+    pce,
+    score_contiguous_split,
+)
+from torchpp.evaluation.ll_decomposition import ll_decomposition
+from torchpp.utils.laplace import LaplacePosterior, laplace_posterior
 from torchpp.utils.validation import is_validating, set_validation, validation
 from torchpp import plot  # noqa: F401  (matplotlib is imported lazily inside its functions)
 
@@ -71,6 +89,19 @@ __all__ = [
     "ArchConfig",
     "build_arch",
     "evaluate_tpp",
+    "evaluate_at_time",
+    "auroc",
+    "auprc",
+    "crps_fair",
+    "ForecastRecord",
+    "graph_recovery_metrics",
+    "ks_statistic",
+    "ks_pvalue",
+    "pce",
+    "expected_calibration_error",
+    "score_contiguous_split",
+    "LaplacePosterior",
+    "laplace_posterior",
     "forecast_metrics",
     "forecast_samples",
     "format_metrics",

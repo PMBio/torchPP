@@ -500,7 +500,7 @@ def plot_forecast(
         The ``Axes``. The top row holds the observed events (history, then the true window);
         rows below hold the samples. The shaded band is the forecast window.
     """
-    from torchpp.utils.forecast import _sample_seed, _sampling_config
+    from torchpp.evaluation.forecast import _sample_seed, _sampling_config
 
     if not horizon > 0:
         raise ValueError(f"horizon must be positive, got {horizon}.")

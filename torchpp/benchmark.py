@@ -3,7 +3,7 @@
 Each run builds a model with :func:`~torchpp.training.model_factory.create_model` (initialised
 from the training split's :class:`~torchpp.utils.event_data.DatasetStats`), trains it with
 :func:`~torchpp.training.trainer.fit` and evaluates it on the test split with
-:func:`~torchpp.utils.evaluation.evaluate_tpp`. Every finished run is appended to
+:func:`~torchpp.evaluation.next_event.evaluate_tpp`. Every finished run is appended to
 ``<out_dir>/runs.jsonl``; the per model × dataset summary (mean ± sd over seeds) is written to
 ``summary.csv`` and ``summary.md``. Each run record carries an ``eval_protocol`` id (a hash of
 the evaluation settings, dataset settings, test sequences and token roles; compare numbers only
@@ -48,15 +48,16 @@ import numpy as np
 import torch
 
 import torchpp
-from torchpp.training.dataset_registry import get_data_root, load_split
+from torchpp.data.registry import get_data_root, load_split
 from torchpp.training.model_factory import create_model
 from torchpp.tpp.base_tpp import GenerativeTPP
 from torchpp.training.registry import MODEL_REGISTRY, resolve_model_type
 from torchpp.training.trainer import default_fit_config, fit
 from torchpp.utils.compile_utils import unwrap_compiled
-from torchpp.utils.evaluation import evaluate_tpp
-from torchpp.utils.goodness_of_fit import gof_time_rescaling, mark_calibration
-from torchpp.utils.event_data import BatchedMVEventData, DatasetStats
+from torchpp.evaluation._common import iter_sequence_likelihood, eval_on_device, predictive_ci_config
+from torchpp.evaluation.next_event import evaluate_tpp
+from torchpp.evaluation.goodness_of_fit import gof_time_rescaling, mark_calibration
+from torchpp.utils.event_data import DatasetStats
 
 # Learning rates of the training presets (configs/training/{classical,neural}.yaml).
 _FAMILY_LEARNING_RATE = {"classical": 0.1, "neural": 0.01}
@@ -387,43 +388,20 @@ def _eval_protocol(ds: DatasetEntry, eval_cfg: Mapping[str, Any], splits) -> str
 def _per_sequence_ll(model, sequences: Sequence, device: str) -> Tuple[List[float], List[int]]:
     """Full-sequence log-likelihood and scored-event count of each sequence, in input order.
 
-    Uses the model's ``likelihood`` and ``num_scored_events`` on the length-sorted batches of
-    :func:`~torchpp.utils.evaluation.evaluate_tpp`, so the sums equal its ``ll_per_event`` terms.
-    The batching mirrors ``evaluation._sequence_log_likelihood``. Native time units.
+    Uses the model's ``likelihood`` and ``num_scored_events`` on the batches of
+    :func:`~torchpp.evaluation._common.iter_sequence_likelihood`, the loop behind
+    :func:`~torchpp.evaluation.next_event.evaluate_tpp`, so the sums equal its ``ll_per_event`` terms.
+    Native time units.
     """
-    from torchpp.tpp.base_tpp import DensityBasedTPP
-
     model = unwrap_compiled(model)
     sequences = list(sequences)
-    ci_config = None if isinstance(model, DensityBasedTPP) else model._predictive_ci_config()
-    order = sorted(range(len(sequences)), key=lambda i: -len(sequences[i]))
-    median_len = max(int(np.median([len(s) for s in sequences])), 1)
-    batch_size = max(1, min(64, 10_000 // median_len))
     ll = [0.0] * len(sequences)
     n = [0] * len(sequences)
-    was_training = model.training
-    first = next(iter(model.parameters()), None)
-    original_device = first.device if first is not None else None
-    model.eval()
-    model.to(torch.device(device))
-    try:
-        for start in range(0, len(order), batch_size):
-            idx = order[start : start + batch_size]
-            batch = BatchedMVEventData(mv_events=[sequences[i] for i in idx]).to(torch.device(device))
-            with torch.no_grad():
-                if ci_config is not None:
-                    with model.use_ci(ci_config):
-                        values = model.likelihood(batch)
-                else:
-                    values = model.likelihood(batch)
-            counts = model.num_scored_events(batch)
+    with eval_on_device(model, device) as dev:
+        for idx, values, counts in iter_sequence_likelihood(model, sequences, dev, predictive_ci_config(model)):
             for j, i in enumerate(idx):
                 ll[i] = float(values[j])
                 n[i] = int(counts[j])
-    finally:
-        model.train(was_training)
-        if original_device is not None:
-            model.to(original_device)
     return ll, n
 
 

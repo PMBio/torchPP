@@ -74,7 +74,7 @@ tails equals the log-likelihood on data with ties too.
 
 ## Goodness of fit and calibration
 
-`gof_time_rescaling` and `mark_calibration` (in `torchpp.utils.goodness_of_fit`, also exported
+`gof_time_rescaling` and `mark_calibration` (in `torchpp.evaluation.goodness_of_fit`, also exported
 from `torchpp`) check whether the predicted distributions are calibrated. They score the same
 targets as the next-event metrics above and take native time units; every number they return is
 unit-free.
@@ -274,7 +274,7 @@ records = tpp.forecast_samples(model, test_sequences, horizon=5.0, num_samples=1
 
 ## Long-horizon set metrics (HoTPP protocol)
 
-`torchpp.utils.horizon_metrics` reproduces the set metrics of the HoTPP benchmark (Karpukhin et al.,
+`torchpp.evaluation.protocols.horizon` reproduces the set metrics of the HoTPP benchmark (Karpukhin et al.,
 arXiv 2406.14341): **T-mAP** and the **optimal transport distance (OTD)**. They score a predicted
 event list for a window against the observed events and need no likelihood, so they apply to models
 without an intensity (including the statistical baselines of
@@ -307,7 +307,7 @@ fewer than `otd_steps` predictions, the most probable ones are used when probabi
 
 ```python
 from torchpp.forecast_baselines import MostPopular
-from torchpp.utils.horizon_metrics import evaluate_forecaster
+from torchpp.evaluation.protocols.horizon import evaluate_forecaster
 
 out = evaluate_forecaster(MostPopular(num_types=D, k=16), test_sequences, num_types=D, horizon=10.0,
                           horizon_step=4, tmap_deltas=[2.0], tmap_target_length=32,

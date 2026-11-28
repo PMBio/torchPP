@@ -97,7 +97,7 @@ arch:
 
 `data/<name>.yaml` sets `dataset_type` and the `dataset:` dict that the loader for that type
 expects. The registered loaders and their schemas are in
-[`torchpp/training/dataset_registry.py`](../torchpp/training/dataset_registry.py).
+[`torchpp/data/registry.py`](../torchpp/data/registry.py).
 
 ## Stacking presets
 

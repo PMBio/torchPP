@@ -1,3 +1,3 @@
-# torchpp.utils.graph_recovery
+# torchpp.evaluation.graph_recovery
 
-::: torchpp.utils.graph_recovery
+::: torchpp.evaluation.graph_recovery

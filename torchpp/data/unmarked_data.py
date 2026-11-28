@@ -42,7 +42,7 @@ from typing import Any, ClassVar, Dict, List, Optional, cast
 
 import torch
 
-from ..training.dataset_registry import register_dataset
+from torchpp.data.registry import register_dataset
 from ..utils.event_data import MVEventData, TokenRoles
 from .base_dataset import TPPDataset
 

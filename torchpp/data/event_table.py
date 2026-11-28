@@ -10,7 +10,7 @@ import torch
 
 from torchpp.data.base_dataset import TPPDataset
 from torchpp.data.io import sequences_from_dataframe, split_sequences
-from torchpp.training.dataset_registry import register_dataset
+from torchpp.data.registry import register_dataset
 from torchpp.utils.event_data import MVEventData, TokenRoles
 
 _SPLITS = ("train", "val", "test")

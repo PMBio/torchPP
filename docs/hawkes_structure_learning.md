@@ -16,7 +16,7 @@ For many event types the interesting output of a multivariate Hawkes fit is the 
 import numpy as np
 from torchpp.data.synthetic import simulate_mv_hawkes
 from torchpp.training import create_model, default_fit_config, fit
-from torchpp.utils.graph_recovery import graph_recovery_metrics
+from torchpp.evaluation.graph_recovery import graph_recovery_metrics
 
 data = simulate_mv_hawkes(num_sequences=10, T=30.0, G=G_true, mu=np.full(8, 0.15), seed=0)
 model = create_model("const_exp_hawkes", D=8, seed=0).double()
@@ -36,4 +36,4 @@ A proximal step after each AdamW step is not offered. With Adam and the softplus
 
 ## Recovery metrics
 
-`torchpp.utils.graph_recovery.graph_recovery_metrics(A_hat, A_true, ...)` scores $\lvert\hat\alpha\rvert$ against the true support: AUROC, AUPRC (average precision), best F1 over thresholds, F1 / precision / recall at a threshold, support Hamming distance and relative Frobenius error. `ignore_diagonal=True` excludes self-excitation.
+`torchpp.evaluation.graph_recovery.graph_recovery_metrics(A_hat, A_true, ...)` scores $\lvert\hat\alpha\rvert$ against the true support: AUROC, AUPRC (average precision), best F1 over thresholds, F1 / precision / recall at a threshold, support Hamming distance and relative Frobenius error. `ignore_diagonal=True` excludes self-excitation.

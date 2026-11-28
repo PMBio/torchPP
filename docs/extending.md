@@ -323,7 +323,7 @@ same way as the models are registered. This takes two steps.
      raises an error.
 
 2. Register it with the `@register_dataset("<name>")` decorator
-   ([`torchpp/training/dataset_registry.py`](../torchpp/training/dataset_registry.py)). The name
+   ([`torchpp/data/registry.py`](../torchpp/data/registry.py)). The name
    becomes the `dataset_type` string that `load_split` dispatches on. A `data/<name>.yaml` preset
    can then select the dataset with `dataset_type: <name>`, together with the `dataset:` block
    that its `load()` expects.

@@ -17,7 +17,7 @@ loss definitions for single sequences, not a copy of the Lightning modules.
 Like the statistical baselines of ``torchpp.forecast_baselines`` these are not temporal point processes: no
 intensity, density or likelihood, and they are outside the TPP registry. Unlike them they are trained
 (``fit_forecaster``). Each has ``predict(history, horizon)`` returning a ``HorizonPrediction``, so it plugs into
-``torchpp.utils.horizon_metrics.evaluate_forecaster``.
+``torchpp.evaluation.protocols.horizon.evaluate_forecaster``.
 
 Both read a sequence with a GRU over ``(dt / time_scale, type embedding)``, where ``dt`` is the gap to the previous
 event (0 for the first). The state after event ``i`` forecasts the events ``i+1 .. i+K``. Predicted times are
@@ -49,7 +49,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from .utils.event_data import MVEventData
-from .utils.horizon_metrics import HorizonPrediction, linear_sum_assignment
+from .evaluation.protocols.horizon import HorizonPrediction, linear_sum_assignment
 
 __all__ = ["NextK", "DeTPP", "Hypro", "Diffusion", "fit_forecaster", "detection_assignment"]
 

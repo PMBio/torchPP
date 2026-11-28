@@ -9,7 +9,7 @@ These are not temporal point processes. They have no intensity, density or likel
 TPP registry (``create_model``, ``fit``, the benchmark runner); calling a TPP method raises
 ``NotImplementedError`` as for ``GenerativeTPP``. Each one maps a history to a predicted event list for the
 window after the last observed event and plugs into the long-horizon protocol of
-``torchpp.utils.horizon_metrics.evaluate_forecaster``. They carry no learned state: HoTPP estimates every
+``torchpp.evaluation.protocols.horizon.evaluate_forecaster``. They carry no learned state: HoTPP estimates every
 quantity from the history of the sequence being forecast, so ``fit`` only records the number of types.
 """
 
@@ -17,7 +17,7 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
-from .utils.horizon_metrics import HorizonPrediction
+from .evaluation.protocols.horizon import HorizonPrediction
 
 __all__ = ["ForecastBaseline", "MostPopular", "HistoryDensity", "LastK"]
 
@@ -61,7 +61,7 @@ class ForecastBaseline:
     def _unavailable(self, method: str):
         raise NotImplementedError(
             f"{type(self).__name__} is a statistical forecast baseline, not a point process; {method}() is not "
-            "available. Use predict(history, horizon) and torchpp.utils.horizon_metrics.evaluate_forecaster."
+            "available. Use predict(history, horizon) and torchpp.evaluation.protocols.horizon.evaluate_forecaster."
         )
 
     def likelihood(self, *args, **kwargs):

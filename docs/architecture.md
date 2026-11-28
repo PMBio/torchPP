@@ -18,7 +18,8 @@ families   IntensityBasedTPP          DensityBasedTPP         how the likelihood
 composition  BaselineTPP · HawkesProcess(baseline, kernel, D, link=…) · NeuralTPP(encoder, head)
              AttNHPProcess · IntensityFreeProcess (special cases, see below)
 modules    baselines · kernels (modules/intensity.py)    encoders · heads (modules/nn/)
-utils      event data · splines · quadrature · grids · single pass · cache scope · validation
+utils      event data · splines · quadrature · grids · cache scope · validation
+evaluation (above the models) next-event metrics · single pass · forecasts · goodness of fit
 ```
 
 A model implements the hooks of its family. It never defines a public method, and doing so raises
@@ -187,7 +188,7 @@ to every event and query. Real events keep the strictly-before rule.
   tensor values (event type < D, t ≥ `T_obs`, `T_low` ≤ T) can be switched off per thread with
   `torchpp.set_validation(False)` or `with torchpp.validation(False):`. Shape and type checks
   always run. `fit()` checks all data once and then trains without them.
-- **Single-pass evaluation** ([`utils/single_pass.py`](../torchpp/utils/single_pass.py)).
+- **Single-pass evaluation** ([`evaluation/single_pass.py`](../torchpp/evaluation/single_pass.py)).
   `evaluate_tpp(method="auto")` runs a model once over each full sequence and reads every
   next-event quantity from it (the intensity at each target and Λ over the interval before it),
   instead of running the model once per prefix. It supports every intensity model. `auto` uses it
@@ -408,11 +409,12 @@ flowchart TB
         C1["model/ · data/ · training/ · eval/ · wandb/"]
     end
     subgraph lib["torchpp/ — the library"]
-        TRAINING["training/<br/>config · registry · model_factory · trainer · checkpoint · dataset_registry"]
+        TRAINING["training/<br/>config · registry · model_factory · trainer · checkpoint"]
         TPP["tpp/<br/>model classes"]
         MODULES["modules/<br/>intensity + nn building blocks"]
-        DATA["data/<br/>dataset loaders"]
-        UTILS["utils/<br/>event_data · math · batching · evaluation"]
+        DATA["data/<br/>dataset loaders · dataset registry"]
+        EVALUATION["evaluation/<br/>next_event · single_pass · forecast · goodness_of_fit · protocols"]
+        UTILS["utils/<br/>event_data · math · batching · cache_scope"]
     end
     subgraph ext["External artifacts"]
         DATASETS[("$TORCHPPDATA")]
@@ -424,6 +426,8 @@ flowchart TB
     EVAL --> TRAINING
     TRAINING -->|create_model| TPP
     TRAINING -->|load_split| DATA
+    EVALUATION --> TPP
+    TRAINING --> EVALUATION
     TPP --> MODULES
     TPP --> UTILS
     DATA --> DATASETS
@@ -432,9 +436,14 @@ flowchart TB
     EVAL --> CKPT
 ```
 
-Within the library, `utils/` is the foundation and has no dependencies on the other subpackages.
-`tpp/` and `modules/` build on it, and `training/` sits on top and connects everything to the
-config.
+Within the library, `utils/` is the foundation and has no module-level dependencies on the other subpackages (its
+compatibility alias modules, below, resolve to `evaluation/` only when imported).
+`data/` and `modules/` build on it, `tpp/` on `modules/`, `evaluation/` on `tpp/`, and `training/`
+sits on top and connects everything to the config. A test (`tests/unit/test_import_layering.py`)
+pins these directions for module-level imports. A new metric that scores a model belongs in
+`evaluation/`; code that `tpp/` or `modules/` needs belongs in `utils/`. The paths
+`torchpp.utils.evaluation` and `torchpp.training.dataset_registry` are aliases of
+`torchpp.evaluation.next_event` and `torchpp.data.registry`: the same module objects.
 
 ```mermaid
 flowchart LR
@@ -443,8 +452,12 @@ flowchart LR
     modules["modules/"]
     data["data/"]
     utils["utils/"]
+    evaluation["evaluation/"]
+    training --> evaluation
     training --> tpp
     training --> data
+    evaluation --> tpp
+    evaluation --> data
     tpp --> modules
     tpp --> utils
     modules --> utils
@@ -457,11 +470,11 @@ The following diagram shows the end-to-end training and evaluation flow.
 sequenceDiagram
     participant CLI as train.py
     participant Cfg as FitConfig
-    participant Reg as dataset_registry
+    participant Reg as data.registry
     participant Fac as model_factory
     participant Fit as trainer.fit
     participant Model as TemporalPointProcess
-    participant Eval as utils.evaluation
+    participant Eval as evaluation.next_event
     CLI->>Cfg: merge defaults ← YAML -c presets ← key=value
     CLI->>Reg: load_split(dataset_type, cfg, root, split)
     Reg-->>CLI: TPPDataset (+ DatasetStats)
@@ -505,11 +518,11 @@ sequenceDiagram
 | Intensity heads | [`torchpp/modules/nn/heads.py`](../torchpp/modules/nn/heads.py) |
 | Cache scope | [`torchpp/utils/cache_scope.py`](../torchpp/utils/cache_scope.py) |
 | Validation switch | [`torchpp/utils/validation.py`](../torchpp/utils/validation.py) |
-| Single-pass evaluation | [`torchpp/utils/single_pass.py`](../torchpp/utils/single_pass.py) |
+| Single-pass evaluation | [`torchpp/evaluation/single_pass.py`](../torchpp/evaluation/single_pass.py) |
 | Event containers, padding/masks | [`torchpp/utils/event_data.py`](../torchpp/utils/event_data.py) |
 | Bucket/dynamic batching | [`torchpp/utils/batching.py`](../torchpp/utils/batching.py) |
 | Math utilities | [`torchpp/utils/math.py`](../torchpp/utils/math.py) |
-| Evaluation metrics | [`torchpp/utils/evaluation.py`](../torchpp/utils/evaluation.py) |
+| Evaluation metrics | [`torchpp/evaluation/next_event.py`](../torchpp/evaluation/next_event.py) |
 | Datasets, event-table I/O | [`torchpp/data/`](../torchpp/data/) |
 | Benchmark runner | [`torchpp/benchmark.py`](../torchpp/benchmark.py) |
 | Config schema, factory | [`torchpp/training/`](../torchpp/training/) |

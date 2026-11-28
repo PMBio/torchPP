@@ -35,7 +35,8 @@ from torchpp import (
     create_model, register_model, MODEL_REGISTRY, MODEL_ALIASES, VALID_MODEL_TYPES,
     fit, FitResult, save_model, load_model,
     # evaluation and input checks
-    evaluate_tpp, gof_time_rescaling, mark_calibration, ll_decomposition, dataset_tie_report, set_validation, validation, is_validating,
+    evaluate_tpp, forecast_samples, forecast_metrics, gof_time_rescaling, mark_calibration, ll_decomposition, dataset_tie_report,
+    graph_recovery_metrics, laplace_posterior, auroc, auprc, crps_fair, score_contiguous_split, set_validation, validation, is_validating,
     # datasets
     TPPDataset, BenchmarkDataset,
 )
@@ -234,7 +235,7 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   `MixtureHeadConfig`. `build_arch(model_type, values=None)` validates a nested dict. Fields that
   the model does not have raise an error that lists the valid ones.
   `merge_arch(model_type, arch, overrides)` applies overrides.
-- Dataset registry ([`dataset_registry.py`](../torchpp/training/dataset_registry.py)):
+- Dataset registry ([`data/registry.py`](../torchpp/data/registry.py)):
   `register_dataset(name)` (class decorator), `load_split(dataset_type, cfg, root, split)`,
   `get_data_root()` (`$TORCHPPDATA`, default `~/data/torchpp`).
 
@@ -310,7 +311,7 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   `random`. `TruncationStrategy` holds the three functions.
 - `analyze_length_distribution(sequences) -> dict`, `print_length_analysis(sequences)`.
 
-[`evaluation.py`](../torchpp/utils/evaluation.py)
+[`evaluation.py`](../torchpp/evaluation/next_event.py)
 
 - **`evaluate_tpp(model, sequences, *, num_event_types=None, device='cpu', roles=None, eval_batch_size=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None, verbose=False, method='auto') -> dict`**:
   the full-sequence log-likelihood per scored event (`ll_per_event`) and the next-event
@@ -323,20 +324,20 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   deprecated and ignored (`FutureWarning`). The function accepts `torch.compile`d models.
 - **`gof_time_rescaling(model, sequences, *, max_events=None, seed=0, per_type=True, num_levels=50, roles=None, batch_size=None, device=None) -> dict`**
   and **`mark_calibration(model, sequences, *, max_events=None, seed=0, num_bins=15, marginal=True, roles=None, batch_size=None, device=None) -> dict`**
-  ([`goodness_of_fit.py`](../torchpp/utils/goodness_of_fit.py), also exported from `torchpp`):
+  ([`goodness_of_fit.py`](../torchpp/evaluation/goodness_of_fit.py), also exported from `torchpp`):
   calibration of the predicted next-event time and type on the targets that `evaluate_tpp`
   scores, in native units. `max_events` scores a random subset drawn with `seed`. The returned
   keys (`ks_D`, `ks_pvalue`, `pce`, `top_label_ece`, `classwise_ece`, `mrr`, ...) are defined in
   [Metrics → Goodness of fit and calibration](./metrics.md#goodness-of-fit-and-calibration).
 - **`ll_decomposition(model, sequences, *, gap_thresholds=(0.0, 1e-3), mean_gap=None, return_per_event=False, batch_size=None, device=None) -> dict`**
   and **`dataset_tie_report(sequences, *, gap_thresholds=(0.0, 1e-3)) -> dict`**
-  ([`ll_decomposition.py`](../torchpp/utils/ll_decomposition.py), also exported from `torchpp`):
+  ([`ll_decomposition.py`](../torchpp/evaluation/ll_decomposition.py), also exported from `torchpp`):
   per-event log-likelihood contributions grouped by the gap to the previous event (ties and
   near-zero gaps), and the data-only tie statistics. Keys in
   [Metrics → Ties and where the log-likelihood comes from](./metrics.md#ties-and-where-the-log-likelihood-comes-from).
 - **`forecast_samples(model, sequences, *, horizon, num_samples=50, min_context=1, seed=0, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None) -> list[ForecastRecord]`**
   and **`forecast_metrics(model, sequences, *, horizon, num_samples=50, seed=0, min_context=1, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None, auroc_score='prob', min_positives=1) -> dict`**
-  ([`forecast.py`](../torchpp/utils/forecast.py), also exported from `torchpp`): draw `num_samples`
+  ([`forecast.py`](../torchpp/evaluation/forecast.py), also exported from `torchpp`): draw `num_samples`
   continuations of each sequence over `(t_cut, t_cut + horizon]` with `model.sample(t_max=...)`,
   and score them against the observed window (fair CRPS of the per-type counts and of the
   first-occurrence times, AUROC of the occurrence of each type). `horizon` is in native units.

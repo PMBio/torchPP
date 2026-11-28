@@ -42,7 +42,7 @@ import torch
 
 from ..utils.event_data import MVEventData
 from .base_dataset import TPPDataset
-from ..training.dataset_registry import register_dataset
+from torchpp.data.registry import register_dataset
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +94,7 @@ class BenchmarkDataset(TPPDataset):
     def load(cls, cfg: dict, root: Path, split: str) -> "BenchmarkDataset":
         """Construct a :class:`BenchmarkDataset` from a flat config dict.
 
-        Called by :func:`~torchpp.training.dataset_registry.load_split`.
+        Called by :func:`~torchpp.data.registry.load_split`.
 
         Expected cfg keys:
 

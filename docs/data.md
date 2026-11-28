@@ -351,7 +351,7 @@ There are two ways to use your own dataset.
 
    ```python
    from torchpp.data import TPPDataset
-   from torchpp.training.dataset_registry import register_dataset
+   from torchpp.data.registry import register_dataset
 
    @register_dataset("my_data")
    class MyDataset(TPPDataset):
@@ -432,7 +432,7 @@ shift or offset the splits per sequence. `true_nll_per_event(split)` is the mean
 the negative log density of the gap). The reported score is the difference
 `MNLL_model - MNLL_true` on the test events.
 
-`score_contiguous_split(model, full_seq, start_index)` computes the model's side as
+`score_contiguous_split(model, full_seq, start_index)` (defined in `torchpp.evaluation.contiguous_split`, also importable from `torchpp.data.synthetic`) computes the model's side as
 `-(LL(events[:n]) - LL(events[:start])) / (n - start)`, each log-likelihood taken up to its last
 event with no tail beyond it. It needs the model to evaluate the likelihood of the whole sequence,
 which is practical for Poisson models and for exponential-kernel Hawkes models (for example
@@ -488,9 +488,9 @@ settings, to 1e-8 in float64).
 
 ```python
 from pathlib import Path
-from torchpp.training.dataset_registry import load_split
+from torchpp.data.registry import load_split
 from torchpp.data.synthetic import true_ll_per_event
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 
 cfg = {"process": "hawkes1", "num_events": 200, "seed": 0}
 test = load_split("synthetic", cfg, Path("."), "test")

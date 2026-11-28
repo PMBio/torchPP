@@ -291,7 +291,7 @@ recommend scoping it with `-k`. See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 ## Layout
 
 ```
-torchpp/     library: tpp/ (models), modules/ (intensity + neural blocks), data/, utils/, training/
+torchpp/     library: tpp/ (models), modules/ (intensity + neural blocks), data/ (loaders, registry), evaluation/ (metrics), utils/ (foundation), training/
 configs/     composable YAML presets (model / data / training / eval / batching / wandb)
 scripts/     data_prep/ (dataset download and preparation)
 examples/    notebooks

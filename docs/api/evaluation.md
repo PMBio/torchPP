@@ -1,3 +1,11 @@
-# torchpp.utils.evaluation
+# torchpp.evaluation.next_event
 
-::: torchpp.utils.evaluation
+::: torchpp.evaluation.next_event
+
+## Contiguous-split score
+
+::: torchpp.evaluation.contiguous_split
+
+## Rank statistics
+
+::: torchpp.evaluation.stats

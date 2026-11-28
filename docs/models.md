@@ -395,10 +395,10 @@ What they can do:
   `arch.horizon` for EventFlow; EdiTPP whenever a history is given) generate the window after the
   last event, or after `start=` / `history.T_obs`, up to the end of their window. A `t_max` beyond
   that window raises `ValueError`; generated events outside the window are dropped.
-- Evaluate on samples with `torchpp.utils.forecast.forecast_samples` / `forecast_metrics` (the
+- Evaluate on samples with `torchpp.evaluation.forecast.forecast_samples` / `forecast_metrics` (the
   forecast `horizon` must not exceed the model's window; a model without a forecast window cannot
   be forecast and `forecast_samples` raises). Paper metrics (MMD, Wasserstein, MAPE
-  and others, in the protocol of each paper) are in `torchpp.utils.unmarked_metrics`, which needs
+  and others, in the protocol of each paper) are in `torchpp.evaluation.protocols.unmarked`, which needs
   scipy (optional, like scikit-learn for the `editpp` split and `numba` for EdiTPP; none is a dependency of TorchPP).
 
 What they cannot do: `likelihood`, `intensity`, `cumulative_intensity`, `density_*`, `prob_*`,
@@ -447,7 +447,7 @@ sampler step count and the units open; the choices made are listed in the module
   window in which all of them fall inside the horizon is flagged `capped`, and the scores are not
   comparable with the paper's. Count-based metrics on capped windows are biased low.
 - The paper's metrics (RMSE_x, sMAPE, RMSE_y in the CDiff reading) are in
-  `torchpp.utils.fixed_count_forecast_metrics`, for reproduction only and not part of the headline
+  `torchpp.evaluation.protocols.fixed_count`, for reproduction only and not part of the headline
   forecast metrics; OTD is not implemented. RMSE_x and sMAPE follow Zeng et al., ICML 2024 (Eqs. 25, 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm.
 
 ## Forecast baselines

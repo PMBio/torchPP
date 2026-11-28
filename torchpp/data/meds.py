@@ -21,7 +21,7 @@ import numpy as np
 import torch
 
 from torchpp.data.base_dataset import TPPDataset
-from torchpp.training.dataset_registry import register_dataset
+from torchpp.data.registry import register_dataset
 from torchpp.utils.event_data import MVEventData, TokenRoles
 
 _log = logging.getLogger(__name__)

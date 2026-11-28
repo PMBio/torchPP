@@ -1,6 +1,10 @@
-"""Data loading for temporal point process datasets."""
+"""Data loading for temporal point process datasets: loaders, the dataset registry and dataset cards.
+
+The catalogue of named datasets (list, download, one-call ``load``) is :mod:`torchpp.datasets`.
+"""
 
 from torchpp.data.base_dataset import TPPDataset
+from torchpp.data.registry import get_data_root, load_split, register_dataset
 from torchpp.data.io import (
     load_sequences,
     save_sequences,
@@ -19,6 +23,9 @@ from torchpp.data.benchmark_data import (
 
 __all__ = [
     "TPPDataset",
+    "register_dataset",
+    "load_split",
+    "get_data_root",
     "BenchmarkDataset",
     "load_benchmark_sequences",
     "num_event_types_for",
