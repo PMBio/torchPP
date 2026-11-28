@@ -115,7 +115,7 @@ def _reject_generative(name: str, model_type: str) -> None:
     if model_family(model_type) == "generative":
         raise ValueError(
             f"Model {name!r} ({model_type}) is a generative model without a likelihood; the benchmark scores "
-            "likelihood-based metrics. Evaluate it with torchpp.utils.forecast.forecast_samples instead."
+            "likelihood-based metrics. Evaluate it with torchpp.evaluation.forecast.forecast_samples instead."
         )
 
 

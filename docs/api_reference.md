@@ -51,7 +51,7 @@ from torchpp.data import (
 
 ### Base classes
 
-[`torchpp/tpp/base_tpp.py`](../torchpp/tpp/base_tpp.py)
+[`torchpp/tpp/base_tpp.py`](../torchpp/tpp/base_tpp.py) (the root and autoregressive bases; the families are defined in `_intensity_family.py`, `_density_family.py` and `_generative_family.py` and re-exported there)
 
 - **`TemporalPointProcess(D, *, seed=None, terminating=False, time_scale=1.0, token_roles=None, sampling_config=None)`**:
   the abstract root class with the contract that every model implements. Times are passed and

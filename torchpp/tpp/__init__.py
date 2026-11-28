@@ -14,6 +14,7 @@ from torchpp.tpp.base_tpp import (
     SamplingConfig,
     TemporalPointProcess,
 )
+from torchpp.tpp.objectives import ObjectiveSpec, register_objective
 from torchpp.tpp.add_thin import AddThin
 from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.point_set_diffusion import PointSetDiffusion
@@ -76,6 +77,8 @@ __all__ = [
     "GenerativeTPP",
     "CIConfig",
     "SamplingConfig",
+    "ObjectiveSpec",
+    "register_objective",
     "Sample",
     "BaselineTPP",
     "HawkesProcess",

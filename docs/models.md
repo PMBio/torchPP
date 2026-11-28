@@ -379,7 +379,7 @@ All three are defined in [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py).
 (Lüdke et al., ICLR 2026) are published baselines that follow the authors' public code (see
 `THIRD_PARTY_NOTICES.md`). They generate a whole event window at once, by diffusion or flow
 matching, and train on a simulation loss. They derive from `GenerativeTPP`
-([`torchpp/tpp/base_tpp.py`](../torchpp/tpp/base_tpp.py)), a third family next to the intensity and
+([`torchpp/tpp/_generative_family.py`](../torchpp/tpp/_generative_family.py)), a third family next to the intensity and
 density families. All three are registered with `experimental=True`.
 
 What they can do:
@@ -550,6 +550,30 @@ on that objective. Checkpoints record the objective and a resume under another o
   model.set_objective("crps", mark_weight=1.0)
   cfg = default_fit_config(num_steps=300, objective="crps", objective_kwargs={"mark_weight": 1.0})
   ```
+
+**Adding an objective.** Register a function `fn(model, ts, **options) -> (B,)` of a native-unit batch
+with `register_objective` (`from torchpp.tpp import register_objective`); the options are its keyword-only
+parameters. The registry serves intensity-based models; the name `mle` is reserved and a name that is already
+registered (`nce`, `score_matching`) raises unless `overwrite=True`. The CLI has no plugin hook, so a
+registered objective is available from Python only.
+
+```python
+from torchpp.tpp.objectives import register_objective
+
+@register_objective("my_loss", deterministic=True)
+def my_loss(model, ts, *, weight: float = 1.0):
+    return -weight * model.likelihood(ts)
+
+model.set_objective("my_loss", weight=0.5)      # or objective="my_loss" in a fit config
+```
+
+The registration also tells `fit` what the objective needs, so the trainer does not know objective
+names: `deterministic=False` makes `optimizer="lbfgs"` refuse it, `prepare(model, loader, options)`
+completes the options from the training data once before the first step, on the options as given (this is how `nce` estimates its
+noise rates; the options are validated afterwards, when `set_objective` runs), `check_batching(batching_config)` refuses batching it cannot train under (as
+`score_matching` does for right truncation), and `validate(model, options)` replaces the default check of
+the option names. A model family with objectives of its own overrides `_objective_table()` to return
+`{name: ObjectiveSpec}` (`quantile_tpp` does this for `crps`; a density family has no registry).
 
 ## Hyper-parameters
 

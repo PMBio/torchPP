@@ -31,7 +31,7 @@ a `TypeError` that names the hook. The hook table is in
 ```
 TemporalPointProcess                (tpp/base_tpp.py — the contract)
 └── AutoregressiveTPP               (tpp/base_tpp.py — next-event factorisation of the likelihood)
-    ├── IntensityBasedTPP           (tpp/base_tpp.py — intensity family)
+    ├── IntensityBasedTPP           (tpp/_intensity_family.py — intensity family)
     │   ├── BaselineTPP             (tpp/baseline.py — no history)
     │   │   ├── PoissonProcess · LogLinearPoissonProcess
     │   │   └── SplinePoissonProcess · PiecewisePoissonProcess
@@ -45,7 +45,7 @@ TemporalPointProcess                (tpp/base_tpp.py — the contract)
     │   │   ├── NHPProcess          (continuous-time LSTM encoder + CTLSTMHead)
     │   │   └── RMTPPProcess        (GRU encoder + RMTPPHead)
     │   └── AttNHPProcess           (tpp/neural.py — attention re-run at the query time)
-    └── DensityBasedTPP             (tpp/base_tpp.py — inter-event density family)
+    └── DensityBasedTPP             (tpp/_density_family.py — inter-event density family)
         └── IntensityFreeProcess    (tpp/neural.py — log-normal mixture)
 ```
 
@@ -203,7 +203,7 @@ An intensity model subclasses `IntensityBasedTPP` and implements one required ho
 
 - `_intensities_at_queries(query_times, ts) -> (B, Q, D)` computes the raw intensity at
   arbitrary query times, in internal units, before termination masking. The base class wraps it
-  in [`intensity()`](../torchpp/tpp/base_tpp.py) and applies the termination mask there. A
+  in [`intensity()`](../torchpp/tpp/_intensity_family.py) and applies the termination mask there. A
   single-query evaluation is computed as `_intensities_at_queries(t.unsqueeze(1), ts).squeeze(1)`.
   The hook is enforced at subclass creation.
 
@@ -512,7 +512,11 @@ sequenceDiagram
 
 | Concern | Location |
 |---|---|
-| Abstract base, likelihood, sampling | [`torchpp/tpp/base_tpp.py`](../torchpp/tpp/base_tpp.py) |
+| Abstract base, likelihood, sampling shell, `CIConfig`/`SamplingConfig` (also the import path of the families) | [`torchpp/tpp/base_tpp.py`](../torchpp/tpp/base_tpp.py) |
+| The three families (`IntensityBasedTPP`, `DensityBasedTPP`, `GenerativeTPP`) | `torchpp/tpp/_intensity_family.py`, `_density_family.py`, `_generative_family.py` |
+| Intensity family parts: cumulative intensity, intensity grid, samplers | `torchpp/tpp/_intensity_ci.py`, `_intensity_grid.py`, `_intensity_sampling.py` (private mixins of `IntensityBasedTPP`) |
+| Public-contract metaprogramming (entry wrappers, override guard) | `torchpp/tpp/_contract.py` |
+| Training objectives and `register_objective` | [`torchpp/tpp/objectives.py`](../torchpp/tpp/objectives.py) |
 | Poisson family | [`torchpp/tpp/baseline.py`](../torchpp/tpp/baseline.py) |
 | Hawkes composites | [`torchpp/tpp/hawkes.py`](../torchpp/tpp/hawkes.py) |
 | Neural TPPs | [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py) |

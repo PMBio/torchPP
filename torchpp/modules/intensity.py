@@ -239,6 +239,14 @@ class KernelIntensityModule(_IntensityComponent):
         """
         return None
 
+    def total_mass(self) -> Optional[torch.Tensor]:
+        """``∫_0^∞ φ_{d,j}(Δt) dΔt`` in internal time, ``(D_target, D_source)``, when it is known in closed form.
+
+        ``None`` (the default) leaves the integral to the caller, which falls back to the
+        kernel's support and cumulative intensity, then to quadrature.
+        """
+        return None
+
     @abstractmethod
     def transform_params(self) -> Tuple[torch.Tensor, ...]:
         """
@@ -929,6 +937,11 @@ class ExpKernelModule(KernelIntensityModule):
             return F.softplus(self.log_alpha), F.softplus(self.log_beta)
         else:
             return self.alpha * self._alpha_scale, F.softplus(self.log_beta)
+
+    def total_mass(self) -> torch.Tensor:
+        """``alpha``: ``∫ α β e^{-βΔt} dΔt = α``, ``(D, D)`` ``[target, source]``."""
+        alpha, _ = self.transform_params()
+        return alpha
 
     # Sequences with at least this many events (and D*D < N) use the linear-time scan for
     # ``event_intensities`` / ``intensities_at_queries``; shorter ones use the pairwise form.
@@ -2595,6 +2608,10 @@ class LowRankExpKernelModule(KernelIntensityModule):
     def transform_params(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return ``(U, V, beta)``: non-negative ``(D, r)`` factors and the positive scalar decay."""
         return F.softplus(self.log_U), F.softplus(self.log_V), F.softplus(self.log_beta)
+
+    def total_mass(self) -> torch.Tensor:
+        """The dense ``alpha = U V^T`` (see :meth:`branching_matrix`)."""
+        return self.branching_matrix()
 
     def branching_factors(self) -> Tuple[torch.Tensor, torch.Tensor]:
         """Factors ``(U, V)`` with ``alpha = U @ V.T``, each ``(D, r)``; ``alpha[d, k]`` = offspring of type ``d``

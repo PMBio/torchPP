@@ -315,7 +315,7 @@ def evaluate_tpp(
     if isinstance(model, GenerativeTPP):
         raise NotImplementedError(
             f"evaluate_tpp reports likelihood-based metrics, which the generative model {type(model).__name__} "
-            "does not have. Evaluate samples instead, e.g. torchpp.utils.forecast.forecast_samples."
+            "does not have. Evaluate samples instead, e.g. torchpp.evaluation.forecast.forecast_samples."
         )
     if isinstance(sequences, TPPDataset):
         sequences = list(sequences)

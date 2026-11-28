@@ -3,30 +3,106 @@
 An objective is a function ``f(model, ts, **options) -> (B,)`` returning a per-sequence loss
 in the internal (scaled) time units; the trainer normalises it per scored event.
 :meth:`IntensityBasedTPP.set_objective` selects one by name and
-``training.objective`` / ``training.objective_kwargs`` select it in a fit.
+``training.objective`` / ``training.objective_kwargs`` select it in a fit; :func:`register_objective`
+adds one.
 Validation and test metrics always remain log-likelihoods.
 """
 
 from __future__ import annotations
 
 import inspect
-from typing import Callable, Dict
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Mapping, Optional
 
-OBJECTIVES: Dict[str, Callable] = {}
+import torch
+import torch.nn.functional as F
+
+# Objective names other than "mle" that models of every family can offer are registered here;
+# ``IntensityBasedTPP`` offers this table.
+OBJECTIVES: Dict[str, "ObjectiveSpec"] = {}
 
 
-def validate_objective(name: str, kwargs: dict) -> dict:
-    """Check an objective name and its options; returns the options as a dict."""
+@dataclass(frozen=True)
+class ObjectiveSpec:
+    """An objective together with what the trainer needs to know about it.
+
+    Attributes:
+        fn: ``fn(model, ts, **options) -> (B,)``: the per-sequence loss of a native-unit batch; the
+            options are the keyword-only parameters of ``fn``.
+        deterministic: ``False`` when a call draws random numbers (``fit`` refuses it with L-BFGS).
+        prepare: ``prepare(model, loader, options) -> options``: completes the options from the
+            training data once, before the first step (for example estimating a noise rate).
+        check_batching: ``check_batching(batching_config)``: raises ``ValueError`` for a batching
+            setup the objective cannot train under.
+        validate: ``validate(model, options) -> options``: replaces the default option check
+            (unknown keyword names) for an objective with value or model constraints.
+    """
+
+    fn: Callable[..., Any]
+    deterministic: bool = True
+    prepare: Optional[Callable[[Any, Any, dict], dict]] = None
+    check_batching: Optional[Callable[[Any], None]] = None
+    validate: Optional[Callable[[Any, dict], dict]] = None
+
+
+def register_objective(
+    name: str,
+    *,
+    deterministic: bool = True,
+    prepare: Optional[Callable[[Any, Any, dict], dict]] = None,
+    check_batching: Optional[Callable[[Any], None]] = None,
+    validate: Optional[Callable[[Any, dict], dict]] = None,
+    overwrite: bool = False,
+):
+    """Decorator registering ``fn(model, ts, **options) -> (B,)`` as the objective ``name`` of intensity-based models.
+
+    ``fn`` receives the batch in native time units and returns the per-sequence loss in internal
+    units; its keyword-only parameters are the options. See :class:`ObjectiveSpec` for the other
+    arguments. ``set_objective(name, ...)`` and ``training.objective`` then select it by name.
+    The name ``"mle"`` is reserved, and a name already registered (``nce``, ``score_matching``) raises
+    unless ``overwrite=True``. A fit applies ``check_batching``, then ``prepare`` (on the unvalidated
+    options), then validates the options when it selects the objective.
+    """
+    if name == "mle":
+        raise ValueError("The objective name 'mle' is reserved for the negative log-likelihood.")
+
+    def deco(fn):
+        if name in OBJECTIVES and not overwrite:
+            raise ValueError(f"Objective {name!r} is already registered; pass overwrite=True to replace it.")
+        OBJECTIVES[name] = ObjectiveSpec(
+            fn, deterministic=deterministic, prepare=prepare, check_batching=check_batching, validate=validate
+        )
+        return fn
+
+    return deco
+
+
+def validate_objective(
+    name: str,
+    kwargs: dict,
+    table: Optional[Mapping[str, ObjectiveSpec]] = None,
+    *,
+    owner: Optional[str] = None,
+    model: Any = None,
+) -> dict:
+    """Check an objective name and its options against ``table`` (default :data:`OBJECTIVES`); returns the options as a dict.
+
+    ``owner`` names the model class in the unknown-name message when its table is its own.
+    """
+    table = OBJECTIVES if table is None else table
     if name == "mle":
         if kwargs:
             raise ValueError(f"Objective 'mle' takes no options, got {sorted(kwargs)}.")
         return {}
-    if name not in OBJECTIVES:
-        raise ValueError(f"Unknown objective {name!r}; expected one of {['mle', *sorted(OBJECTIVES)]}.")
+    if name not in table:
+        names = ["mle", *sorted(table)]
+        expected = repr(names[0]) if len(names) == 1 else f"one of {names}"
+        raise ValueError(f"Unknown objective {name!r}{'' if owner is None else f' for {owner}'}; expected {expected}.")
+    spec = table[name]
+    if spec.validate is not None:
+        return spec.validate(model, dict(kwargs))
     allowed = {
-        p.name
-        for p in inspect.signature(OBJECTIVES[name]).parameters.values()
-        if p.kind is p.KEYWORD_ONLY
+        p.name for p in inspect.signature(spec.fn).parameters.values() if p.kind is p.KEYWORD_ONLY
     }
     unknown = sorted(set(kwargs) - allowed)
     if unknown:
@@ -34,29 +110,15 @@ def validate_objective(name: str, kwargs: dict) -> dict:
     return dict(kwargs)
 
 
-def _register(name: str):
-    def deco(fn):
-        OBJECTIVES[name] = fn
-        return fn
-
-    return deco
-
-
 def _windows(model, ts):
     """Observation windows ``(low, T)`` ``(B,)`` of a native-unit batch: from time 0 with an origin, else from the first event."""
-    import torch
-
     T = ts.T_obs
-    tp = ts.time_points
-    if model.has_origin or tp.shape[1] == 0:
-        return torch.zeros_like(T), T
-    return torch.where(ts.event_mask[:, 0], tp[:, 0], torch.zeros_like(T)), T
+    low = model._observation_start(ts)
+    return (torch.zeros_like(T) if low is None else low), T
 
 
 def _type_counts(model, ts):
     """Scored events per type ``(D,)`` of a batch."""
-    import torch
-
     scored = model._scored_mask(ts)
     counts = torch.zeros(model.D, dtype=ts.time_points.dtype, device=ts.time_points.device)
     return counts.scatter_add_(0, ts.event_types_idx_safe[scored], torch.ones_like(ts.time_points[scored]))
@@ -68,8 +130,6 @@ def estimate_noise_rates(model, batches):
     The rate of type ``k`` is ``(n_k + 0.5) / W`` for the scored events ``n_k`` and the total window
     length ``W``; non-predictable types get 0. Used as the noise rates of ``nce``.
     """
-    import torch
-
     counts, width = None, 0.0
     for b in batches:
         b = b.to(model.predictable_mask.device)
@@ -83,7 +143,23 @@ def estimate_noise_rates(model, batches):
     return (rates * model.predictable_mask.to(device=rates.device, dtype=rates.dtype)).tolist()
 
 
-@_register("nce")
+def _prepare_nce(model, loader, options: dict) -> dict:
+    """Fill ``noise_rates`` from the training data when the options leave it unset."""
+    if options.get("noise_rates") is None:
+        options = {**options, "noise_rates": estimate_noise_rates(model, loader)}
+    return options
+
+
+def _check_score_matching_batching(batching) -> None:
+    """Score matching needs a fixed window end: refuse right and random truncation."""
+    if batching.max_sequence_length is not None and batching.truncation_strategy in ("right", "random"):
+        raise ValueError(
+            "objective='score_matching' needs a fixed window end; truncation_strategy "
+            f"{batching.truncation_strategy!r} ends the window at the last kept event. Use 'left' or no truncation."
+        )
+
+
+@register_objective("nce", deterministic=False, prepare=_prepare_nce)
 def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_rates=None):
     r"""Noise-contrastive estimation of the conditional intensity (Mei, Wan and Eisner, 2020), without the cumulative intensity.
 
@@ -116,9 +192,6 @@ def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_ra
     Returns:
         ``(B,)`` loss per sequence (a sum over real and noise events, internal time units).
     """
-    import torch
-    import torch.nn.functional as F
-
     if noise != "poisson":
         raise ValueError(f"Unknown noise process {noise!r}; expected 'poisson'.")
     ts_s = model._scaled_ts(ts)
@@ -161,8 +234,6 @@ def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_ra
 
 def _weight(kind: str, t, prev, T):
     """Weight ``h(t)`` and its derivative on the support ``[prev, T]`` of an event time (all ``(B, L)``)."""
-    import torch
-
     if kind == "distance":
         mid = 0.5 * (T + prev)
         return 0.5 * (T - prev) - (t - mid).abs(), -torch.sign(t - mid)
@@ -171,7 +242,7 @@ def _weight(kind: str, t, prev, T):
     raise ValueError(f"Unknown weight {kind!r}; expected 'distance' or 'natural'.")
 
 
-@_register("score_matching")
+@register_objective("score_matching", check_batching=_check_score_matching_batching)
 def score_matching_loss(model, ts, *, weight: str = "distance", mark_weight: float = 1.0):
     r"""Weighted autoregressive score matching (AWSM) of Cao et al. (2024), without the compensator.
 
@@ -221,8 +292,6 @@ def score_matching_loss(model, ts, *, weight: str = "distance", mark_weight: flo
     Returns:
         ``(B,)`` loss per sequence (internal time units).
     """
-    import torch
-
     if not getattr(model, "_smooth_in_time", True):
         raise ValueError(
             f"objective='score_matching' needs an intensity that is twice differentiable in time; "
@@ -246,8 +315,6 @@ def score_matching_loss(model, ts, *, weight: str = "distance", mark_weight: flo
 
 
 def _score_matching(model, ts, weight, mark_weight):
-    import torch
-
     ts_s = model._scaled_ts(ts)
     T = model._to_internal(ts.T_obs, ts).to(ts_s.time_points.dtype).unsqueeze(1)  # (B, 1)
     scored = model._scored_mask(ts)  # (B, L)

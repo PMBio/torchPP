@@ -14,7 +14,6 @@ import torch
 
 from ..tpp.base_tpp import IntensityBasedTPP
 from ..utils.event_data import BatchedMVEventData, MVEventData, scored_event_mask
-from ..utils.math import right_limit
 from ..utils.cache_scope import scoped
 
 _COND_TYPE_INTENSITY_FLOOR = 1e-12  # as in evaluation.next_event
@@ -38,28 +37,7 @@ def single_pass_is_faster(model) -> bool:
 
     if not supports_single_pass(model):
         return False
-    return isinstance(model, BaselineTPP) or _uses_interval_route(model, model._predictive_ci_config())
-
-
-def _window_ci_by_interval(model, ts_s: BatchedMVEventData, T_end: torch.Tensor, cfg) -> torch.Tensor:
-    """Per-interval Λ ``(B, L+1, D)`` from the interval hooks (one pass per batch)."""
-    lo, hi = model._interval_bounds(ts_s, None, T_end)
-    if cfg.mode == "closed_form":
-        ci = model._interval_ci(ts_s, lo, hi)
-    else:
-        nodes, weights = model._interval_quadrature_grid(lo, hi, cfg)
-        if cfg.rule != "mc" and not model._interval_hook_includes_left_event:
-            nodes[..., 0] = right_limit(nodes[..., 0], model._time_compare_dtype(ts_s))
-        P = nodes.shape[2]
-        chunk = cfg.chunk_size or P
-        ci = None
-        for c0 in range(0, P, chunk):
-            lam = model._interval_intensities(nodes[..., c0 : c0 + chunk], ts_s)
-            part = (lam * weights[..., c0 : c0 + chunk].unsqueeze(-1)).sum(dim=2)
-            ci = part if ci is None else ci + part
-    if model.terminating:
-        ci = ci * model._active_interval_mask(ts_s, lo)
-    return ci
+    return isinstance(model, BaselineTPP) or model._ci_uses_interval_route(model._predictive_ci_config())
 
 
 def _window_ci_by_expansion(model, ts_s, rows, T, T_low, cfg) -> torch.Tensor:
@@ -77,12 +55,6 @@ def _window_ci_by_expansion(model, ts_s, rows, T, T_low, cfg) -> torch.Tensor:
         sl = slice(r0, r0 + per_chunk)
         out.append(model._cumulative_intensity_scaled(T[sl], ts_s[rows[sl]], T_low=T_low[sl], ci_config=cfg))
     return torch.cat(out, dim=0)
-
-
-def _uses_interval_route(model, cfg) -> bool:
-    if cfg.mode == "closed_form":
-        return type(model)._interval_ci is not IntensityBasedTPP._interval_ci
-    return cfg.placement == "interval"
 
 
 @scoped
@@ -118,9 +90,10 @@ def single_pass_batch(model, batch: BatchedMVEventData, ignore: List[int], ignor
     lam = lam[rows, cols]  # (R, D)
 
     cfg = model._predictive_ci_config()
-    if _uses_interval_route(model, cfg):
+    if model._ci_uses_interval_route(cfg):
         T_end = model._last_event_time(ts_s).double()
-        ci = _window_ci_by_interval(model, ts_s, T_end, cfg)[rows, cols]  # interval i = [t_{i-1}, t_i]
+        lo, hi = model._interval_bounds(ts_s, None, T_end)
+        ci = model._per_interval_ci(ts_s, lo, hi, cfg)[rows, cols]  # interval i = [t_{i-1}, t_i]
     else:
         ci = _window_ci_by_expansion(model, ts_s, rows, T_t, lo_t, cfg)
 

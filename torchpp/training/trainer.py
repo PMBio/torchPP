@@ -566,9 +566,10 @@ def _check_lbfgs_model(model: TemporalPointProcess, config: FitConfig) -> None:
             f"numerically (ci mode {ci.mode!r}), which makes the objective too noisy for the line search. "
             "Use optimizer='adamw'."
         )
-    if getattr(model, "objective", "mle") == "nce":
+    spec = model._objective_spec(model.objective) if hasattr(model, "_objective_spec") else None
+    if spec is not None and not spec.deterministic:
         raise ValueError(
-            "optimizer='lbfgs' needs a deterministic objective; objective='nce' draws fresh noise at every "
+            f"optimizer='lbfgs' needs a deterministic objective; objective={model.objective!r} draws fresh noise at every "
             "evaluation. Use optimizer='adamw'."
         )
     if config.batching.max_sequence_length is not None and config.batching.truncation_strategy == "random":
@@ -907,8 +908,9 @@ def _apply_objective(model, config, loader) -> Callable[[], None]:
     """Select ``training.objective`` on the model for the run; returns a function that restores the previous one.
 
     ``objective="mle"`` leaves the model's own setting untouched (a model put on another objective
-    with ``set_objective`` trains with it). For ``nce`` the per-type noise rates are estimated once
-    from the training data, unless given. Score matching refuses right and random truncation.
+    with ``set_objective`` trains with it). The objective's ``prepare`` hook completes its options from
+    the training data once (``nce`` estimates the per-type noise rates) and its ``check_batching`` hook
+    refuses unsuitable batching (score matching refuses right and random truncation).
     """
     t = config.training
     base = _unwrap(model)
@@ -920,17 +922,12 @@ def _apply_objective(model, config, loader) -> Callable[[], None]:
             f"{type(base).__name__} trains with its own objective."
         )
     kwargs = dict(t.objective_kwargs)
-    if t.objective == "score_matching":
-        b = config.batching
-        if b.max_sequence_length is not None and b.truncation_strategy in ("right", "random"):
-            raise ValueError(
-                "objective='score_matching' needs a fixed window end; truncation_strategy "
-                f"{b.truncation_strategy!r} ends the window at the last kept event. Use 'left' or no truncation."
-            )
-    if t.objective == "nce" and kwargs.get("noise_rates") is None:
-        from ..tpp.objectives import estimate_noise_rates
-
-        kwargs["noise_rates"] = estimate_noise_rates(base, loader)
+    spec = base._objective_spec(t.objective)
+    if spec is not None:
+        if spec.check_batching is not None:
+            spec.check_batching(config.batching)
+        if spec.prepare is not None:
+            kwargs = spec.prepare(base, loader, kwargs)
     previous = (base.objective, dict(base._objective_kwargs))
     base.set_objective(t.objective, **kwargs)
     return lambda: base.set_objective(previous[0], **previous[1])

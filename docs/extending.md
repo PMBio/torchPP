@@ -8,7 +8,7 @@ Hawkes composition, a new neural head or an entirely standalone TPP.
 Pick the smallest base class that already does what you need.
 
 - For a standalone parametric intensity TPP, subclass
-  [`IntensityBasedTPP`](../torchpp/tpp/base_tpp.py) directly, for example next to
+  [`IntensityBasedTPP`](../torchpp/tpp/_intensity_family.py) directly, for example next to
   `PoissonProcess` in [`torchpp/tpp/baseline.py`](../torchpp/tpp/baseline.py).
   `TemporalPointProcess` itself is the contract root shared by all families. Subclass it only for
   an entirely new family.
@@ -30,7 +30,7 @@ Pick the smallest base class that already does what you need.
   `IntensityBasedTPP` and implement the intensity hooks directly. `AttNHPProcess` in
   [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py) is the worked example.
 - For an inter-event-density TPP without an intensity, subclass
-  [`DensityBasedTPP`](../torchpp/tpp/base_tpp.py) and root the family with the density hooks
+  [`DensityBasedTPP`](../torchpp/tpp/_density_family.py) and root the family with the density hooks
   (`_log_density_time_given_mark` / `_log_survival_time_given_mark` / `_log_prob_mark` /
   `_event_log_density_sum` / `_draw_next` / `_time_mean_scaled`), as `IntensityFreeProcess` does.
 
@@ -154,11 +154,13 @@ names the hook to implement instead.
 |---|---|---|
 | `intensity(t, ts)` | `_intensities_at_queries(query_times, ts)` (required) | `_hazard_scaled(t, ts)` (optional, diagnostic) |
 | `cumulative_intensity(T, ts, T_low)` | `_closed_form_ci` / `_interval_ci`, or a numerical `_default_ci_config()` | — |
-| `likelihood`, `loss` | built from the intensity and Λ hooks | `_event_log_density_sum`, `_log_survival_time_given_mark`, `_log_prob_mark` |
+| `likelihood` | built from the intensity and Λ hooks | `_event_log_density_sum`, `_log_survival_time_given_mark`, `_log_prob_mark` |
+| `loss` | `-likelihood`, or an objective registered with `register_objective` | `-likelihood`, or an objective of `_objective_table()` |
 | `density_*`, `prob_mark*`, `survival_time`, `cdf_time` | built from the intensity and Λ hooks | `_log_density_time_given_mark`, `_log_survival_time_given_mark`, `_log_prob_mark` |
 | `time_mean` | grid over the predictive density | `_time_mean_scaled(ts)` (required) |
 | `time_quantile` | grid or closed-form inverse (`_inverse_marginal_cumulative_intensity`) | bisection on the CDF |
 | `sample` | `_sample_inversion` / `_sample_thinning` (override for a closed-form sampler) | `_draw_next(ts, rng)` (required) |
+| quadrature of a per-interval hook | `_interval_hook_includes_left_event` (class flag: the hook already conditions on the event at the interval's left end, so the first node needs no right-limit shift) and `_interval_hook_is_positional` (the hook reads interval state by column, so it must see every interval; a class that defines `_interval_intensities` is positional unless it declares otherwise) | — |
 | `regularization` | `_regularization(ts)` (optional, default 0) | `_regularization(ts)` |
 
 A new model *family* — a different way to define the likelihood — is a new base class that

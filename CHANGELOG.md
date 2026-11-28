@@ -23,6 +23,17 @@
   model with the same parts (`score_matching` refuses piecewise-constant parts; a CT-LSTM, ODE
   or S2P2 head gets the left-state interval hook). `BaselineTPP(baseline=...)` builds a Poisson
   process from any baseline module. `MambaHawkesProcess` and `LocalTHPProcess` are exported.
+- Training objectives are an extension point: `torchpp.tpp.register_objective(name, loss,
+  ObjectiveSpec(...))` adds an objective for intensity-based models without changing the
+  trainer (the spec declares whether it is deterministic, its batching requirements, option
+  validation and a one-off `prepare` step). `KernelIntensityModule.total_mass()` gives the
+  integrated kernel matrix used by `branching_matrix`.
+- `torchpp.experiment`: the run pipeline behind `train.py` and `evaluate.py` (`run_fit`,
+  `load_run_data`, `make_run_loaders`, `build_run_model`, `evaluate_split`), usable from Python.
+  `ModelSpec.family` and `register_model(..., family=)` record the model family used by the
+  benchmark.
+- Config choices (`optimizer`, `scheduler_type`, `truncation_strategy`) are checked when a
+  config is loaded and when `fit` starts.
 - Linear-cost history encoders in `torchpp.modules.nn.backbones`: `MambaBackbone` (selective
   state-space layers in pure PyTorch with a chunked, checkpointed parallel scan) and
   `LocalAttentionBackbone` (blocked sliding-window attention, memory O(L·w)), each causal or
@@ -239,6 +250,18 @@
 
 **Changed** (may need changes in your code)
 
+- `torchpp.tpp.base_tpp` keeps `CIConfig`, `SamplingConfig`, `Sample` and the base classes;
+  the family implementations live in private modules (`_intensity_family`, `_density_family`,
+  `_generative_family` and the cumulative-intensity, grid, sampling and contract modules) and
+  are re-exported from `base_tpp`. Both autoregressive families share one `sample()`, one
+  objective switch and one rollout loop. Density models declare objectives through
+  `_objective_table()`; the private `_validate_objective` / `_objective_loss` hooks are gone.
+- A `NeuralTPP` subclass over a head whose parameters are left-limit states (CT-LSTM, ODE,
+  S2P2) uses the left-state interval hook, as `NeuralTPP` and the registered models do.
+- Training notices (skipped steps with non-finite gradients, non-finite validation terms,
+  failed checkpoint writes, an existing output directory) are `warnings` instead of printed
+  lines. Resuming an L-BFGS run warns on an objective mismatch, as AdamW does. An invalid
+  `truncation_strategy` is an error even when no sequence is truncated.
 - `graph_recovery.auroc` and `auprc` take `(labels, scores)`, the order of
   `forecast.auroc`; both use one implementation, which raises on NaN scores.
 - `prepare_batch`, `clear_batch`, `fix_context` and `prime_for_likelihood` are removed; use

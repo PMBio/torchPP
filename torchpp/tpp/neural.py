@@ -51,13 +51,14 @@ for any query time, including within simultaneous event blocks.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 import torch
 
 from ..utils.cache_scope import cache_scope, cached
 from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles, single_batch
 from .base_tpp import CIConfig, DensityBasedTPP, IntensityBasedTPP, SamplingConfig
+from .objectives import ObjectiveSpec
 from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
 from ..modules.nn.attnhp import AttNHPEncoder
 from ..modules.nn.s2p2 import S2P2Encoder, S2P2Head
@@ -498,16 +499,6 @@ class NeuralTPP(_EncoderIntensityTPP):
         self._check_origin_encoder()
         self._register_load_state_dict_pre_hook(self._rename_legacy_keys)
 
-    def __new__(cls, encoder=None, head=None, *args, **kwargs):
-        """A plain ``NeuralTPP`` over a left-state head is built as :class:`_LeftStateNeuralTPP`.
-
-        The per-interval quadrature then conditions on the state after each interval's left event,
-        as the named NHP, ODE and S2P2 models do. Other classes are built as themselves.
-        """
-        if cls is NeuralTPP and getattr(head, "params_are_left_state", False):
-            cls = _LeftStateNeuralTPP
-        return super().__new__(cls)
-
     def _check_head(self) -> None:
         """Hook for subclasses that constrain the head."""
 
@@ -526,6 +517,32 @@ class NeuralTPP(_EncoderIntensityTPP):
     def _zero_params_have_intensity(self) -> bool:
         head = self._modules.get("head")
         return True if head is None else head.zero_params_have_intensity
+
+    @property
+    def _interval_hook_includes_left_event(self) -> bool:
+        head = self._modules.get("head")
+        return head is not None and head.params_are_left_state
+
+    @property
+    def _interval_hook_is_positional(self) -> bool:
+        head = self._modules.get("head")
+        return head is not None and head.params_are_left_state
+
+    def _interval_intensities(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-interval intensity ``(B,R,P) -> (B,R,P,D)``.
+
+        A head whose parameters are the state right after each event (``params_are_left_state``:
+        decay and flow heads) evaluates column ``i`` of the parameters for every node of interval
+        ``i``, so the quadrature needs no right-limit shift of its first node. Other heads use the
+        default hook.
+        """
+        if not self.head.params_are_left_state:
+            return super()._interval_intensities(query_times, ts)
+        B, R, P = query_times.shape
+        full = self._full_params_cached(ts)  # (B, L+1, W)
+        t_start = _interval_starts(ts.time_points)[:, :R]  # (B, R)
+        params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])
+        return self.head.intensity(params, query_times - t_start.unsqueeze(-1))  # (B, R, P, D)
 
     @property
     def _smooth_in_time(self) -> bool:
@@ -1233,6 +1250,27 @@ class IntensityFreeProcess(_NeuralEncoderMixin, DensityBasedTPP):
 # ===========================================================================
 
 
+def _crps_objective(model, ts, *, mark_weight: float = 1.0) -> torch.Tensor:
+    """Objective function of ``"crps"``: ``model``'s CRPS loss of a native-unit batch, ``(B,)``."""
+    return model._crps_loss(ts, mark_weight=mark_weight)
+
+
+def _validate_crps(model, kwargs: dict) -> dict:
+    """Options of ``"crps"``: ``mark_weight`` (float >= 0); a terminating model refuses it."""
+    unknown = sorted(set(kwargs) - {"mark_weight"})
+    if unknown:
+        raise ValueError(f"Objective 'crps' got unknown options {unknown}; allowed: ['mark_weight'].")
+    weight = float(kwargs.get("mark_weight", 1.0))
+    if weight < 0.0:
+        raise ValueError(f"mark_weight must be non-negative, got {weight}.")
+    if model.terminating:
+        raise ValueError("Objective 'crps' is not defined for a terminating model.")
+    return {"mark_weight": weight}
+
+
+_QUANTILE_OBJECTIVES = {"crps": ObjectiveSpec(_crps_objective, validate=_validate_crps)}
+
+
 class QuantileTPP(IntensityFreeProcess):
     """Quantile-function TPP: a rational-quadratic spline quantile function of the inter-event time.
 
@@ -1294,30 +1332,17 @@ class QuantileTPP(IntensityFreeProcess):
     # Training objective: likelihood (default) or the CRPS of the paper
     # ------------------------------------------------------------------
 
-    def _validate_objective(self, name: str, kwargs: dict) -> dict:
-        """Accept ``"mle"`` and ``"crps"`` with the option ``mark_weight`` (float >= 0, default 1.0).
+    def _objective_table(self) -> Mapping[str, ObjectiveSpec]:
+        """``"crps"``, the continuous ranked probability score of Ben Taieb (2022), besides the likelihood.
 
-        ``"crps"`` is the continuous ranked probability score of Ben Taieb (2022), summed over the
-        scored events, plus ``mark_weight`` times the negative log-probability of each event's mark.
-        The CRPS is the closed-form quantile score integral of the spline
+        It is summed over the scored events, plus ``mark_weight`` times the negative log-probability
+        of each event's mark (option ``mark_weight``, float >= 0, default 1.0). The CRPS is the
+        closed-form quantile score integral of the spline
         (:meth:`~torchpp.modules.nn.rq_quantile.RQSplineQuantileDistribution.crps`), in scaled time
         units. The censored interval after the last event has no term. A terminating model refuses
         it: its next-event law ``S^A`` has no closed-form CRPS here.
         """
-        if name != "crps":
-            return super()._validate_objective(name, kwargs)
-        unknown = sorted(set(kwargs) - {"mark_weight"})
-        if unknown:
-            raise ValueError(f"Objective 'crps' got unknown options {unknown}; allowed: ['mark_weight'].")
-        weight = float(kwargs.get("mark_weight", 1.0))
-        if weight < 0.0:
-            raise ValueError(f"mark_weight must be non-negative, got {weight}.")
-        if self.terminating:
-            raise ValueError("Objective 'crps' is not defined for a terminating model.")
-        return {"mark_weight": weight}
-
-    def _objective_loss(self, ts: BatchedMVEventData, **kwargs) -> torch.Tensor:
-        return self._crps_loss(ts, **kwargs)
+        return _QUANTILE_OBJECTIVES
 
     def _crps_loss(self, ts: BatchedMVEventData, *, mark_weight: float = 1.0) -> torch.Tensor:
         """``sum_i [CRPS(tau_i) + mark_weight * (-log p(m_i | H_i))]`` over the scored events.  ``(B,)``.
@@ -1417,37 +1442,12 @@ class QuantileTPP(IntensityFreeProcess):
         return a + integral * torch.exp(-A_safe * log_S_a)
 
 
-class _LeftStateNeuralTPP(NeuralTPP):
-    """:class:`NeuralTPP` whose head parameters are the state right after each event (decay / flow heads).
-
-    Interval ``i`` is governed by the state after the event at its left endpoint, so the interval
-    quadrature needs no right-limit shift of its first node; the hook below evaluates the head on
-    column ``i`` for every node of row ``i``. Heads declare this with ``params_are_left_state``;
-    a plain :class:`NeuralTPP` over such a head is built as this class (``NeuralTPP.__new__``).
-    """
-
-    _interval_hook_includes_left_event = True
-
-    def _check_head(self) -> None:
-        if not self.head.params_are_left_state:
-            raise TypeError(f"{type(self).__name__} needs a head with params_are_left_state=True.")
-
-    def _interval_intensities(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Per-interval intensity from the state after each interval's left event. ``(B,R,P) -> (B,R,P,D)``."""
-        B, R, P = query_times.shape
-        full = self._full_params_cached(ts)  # (B, L+1, W)
-        tp = ts.time_points
-        t_start = _interval_starts(tp)[:, :R]  # (B, R)
-        params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])
-        return self.head.intensity(params, query_times - t_start.unsqueeze(-1))  # (B, R, P, D)
-
-
 # ===========================================================================
 # Neural Hawkes Process (Mei & Eisner, NeurIPS 2017)
 # ===========================================================================
 
 
-class NHPProcess(_LeftStateNeuralTPP):
+class NHPProcess(NeuralTPP):
     """Neural Hawkes Process (Mei & Eisner, 2017): a continuous-time LSTM self-modulating intensity.
 
     A :class:`ContTimeLSTMEncoder` gives the right-limit state ``(c, c_bar, delta, o)`` after each
@@ -1665,7 +1665,7 @@ class AttNHPProcess(_EncoderIntensityTPP):
 # ===========================================================================
 
 
-class ODETPPProcess(_LeftStateNeuralTPP):
+class ODETPPProcess(NeuralTPP):
     """Neural-ODE temporal point process: a latent state that flows between events and jumps at them.
 
     An :class:`~torchpp.modules.nn.encoder.ODEEncoder` gives the right-limit state after each event;
@@ -1702,7 +1702,7 @@ class ODETPPProcess(_LeftStateNeuralTPP):
 # ===========================================================================
 
 
-class S2P2Process(_LeftStateNeuralTPP):
+class S2P2Process(NeuralTPP):
     """State-space point process (S2P2; Chang et al., NeurIPS 2025): deep latent linear Hawkes layers.
 
     An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder` gives the right-limit states of a stack of
@@ -1826,6 +1826,7 @@ class ANHNProcess(NeuralTPP):
 
     # Interval i is governed by the events up to the one at its left endpoint (pairwise terms; own hooks below).
     _interval_hook_includes_left_event = True
+    _interval_hook_is_positional = True
 
     def __init__(
         self,
