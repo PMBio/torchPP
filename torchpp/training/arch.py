@@ -714,7 +714,3 @@ def merge_arch(model_type: str, arch: ArchConfig, overrides: dict) -> ArchConfig
 
     return build_arch(model_type, merge(dataclasses.asdict(arch), overrides))
 
-
-def arch_dict(arch: ArchConfig) -> dict:
-    """Plain nested dict of an arch config (for checkpoints and printing)."""
-    return dataclasses.asdict(arch)

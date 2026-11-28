@@ -80,9 +80,6 @@ _THINNING_MAX_WINDOWS = 10_000  # window moves before thinning gives up (defecti
 _SNAP_ATOL_DENSITY = 1e-8  # density / PDF / joint queries
 _SNAP_ATOL_CDF = 1e-6  # CDF / survival queries
 
-# log(1 - exp(x)) stable-branch switch (Mächler, 2012): log(0.5).
-_LOG1MEXP_SWITCH = -0.6931471805599453
-
 # Divisor floor guarding grid interpolation / normalisation against divide-by-zero.
 _DIV_FLOOR = 1e-12
 
@@ -92,15 +89,6 @@ _GRID_TARGET_CDF_MARGIN = 0.001
 # Sentinel for "argument not supplied → resolve from the config" where ``None`` already
 # carries a distinct meaning (e.g. ``target_cdf=None`` disables the CDF stop condition).
 _USE_CI_DEFAULT: Any = object()
-
-
-def _log1mexp(x: torch.Tensor) -> torch.Tensor:
-    """Numerically stable ``log(1 - exp(x))`` for ``x <= 0`` (Mächler, 2012)."""
-    return torch.where(
-        x > _LOG1MEXP_SWITCH,
-        torch.log(-torch.expm1(x)),
-        torch.log1p(-torch.exp(x)),
-    )
 
 
 @dataclass(frozen=True)
@@ -601,11 +589,9 @@ class TemporalPointProcess(nn.Module, ABC):
     # function of the event data (in ``utils/event_data.py``).  Kept as methods so
     # every family and the existing call-sites reach them uniformly via ``self``.
 
-    def _get_termination_mask(
-        self, ts: BatchedMVEventData, t: Optional[torch.Tensor] = None, full: bool = False
-    ) -> torch.Tensor:
+    def _get_termination_mask(self, ts: BatchedMVEventData, t: Optional[torch.Tensor] = None) -> torch.Tensor:
         """Boolean ``(B, D)``: True where a type has NOT occurred (before ``t`` if given)."""
-        return _termination_mask(ts, self.D, self.terminating, t=t, full=full)
+        return _termination_mask(ts, self.D, self.terminating, t=t)
 
     def _terminated_mask(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """Per-query termination mask ``(B, Q, D)`` — the multi-query analogue."""

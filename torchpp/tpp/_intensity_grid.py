@@ -6,7 +6,8 @@ from typing import Optional, Sequence
 import torch
 
 from ..utils.event_data import BatchedMVEventData
-from ..utils.math import invert_CI, IntensityGrid
+from ..utils.intensity_grid import IntensityGrid
+from ..utils.math import invert_CI
 from .base_tpp import _DIV_FLOOR, _GRID_TARGET_CDF_MARGIN, _USE_CI_DEFAULT
 
 

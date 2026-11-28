@@ -48,7 +48,6 @@ def _checked_entry(fn):
         with cache_scope():
             return _checked_call(self, sig, fn, args, kwargs)
 
-    wrapper._tpp_checked = True
     return wrapper
 
 
@@ -83,7 +82,6 @@ def _scoped_entry(fn):
         with cache_scope():
             return fn(self, *args, **kwargs)
 
-    wrapper._tpp_checked = True
     return wrapper
 
 

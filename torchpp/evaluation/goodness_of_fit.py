@@ -36,7 +36,7 @@ from ._common import (
     target_type_mask,
     uses_strict_history,
 )
-from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
+from ..utils.event_data import MVEventData, TokenRoles
 
 __all__ = [
     "gof_time_rescaling",

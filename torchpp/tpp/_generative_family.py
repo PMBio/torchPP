@@ -33,9 +33,27 @@ class GenerativeTPP(TemporalPointProcess):
 
     The reported validation quantity of the trainer is ``-loss`` per event: a loss, not a
     log-likelihood. Models are unmarked (``D = 1``) unless :meth:`_draw_events` returns event types.
+
+    Constructor conventions differ from the intensity and density families: the constructors
+    take ``num_event_types`` instead of ``D`` (it must be 1 for the unmarked models), ``seed`` defaults to 42 (the other
+    families default to ``None``), and terminating mode is not supported.
     """
 
     _defines_contract = "all"
+
+    @staticmethod
+    def _check_generative_config(
+        name: str, *, terminating: bool, num_event_types: Optional[int] = None, unmarked_message: Optional[str] = None
+    ) -> None:
+        """Constructor guard shared by the generative models.
+
+        Raises ``ValueError`` when ``num_event_types`` is given and is not 1 (the model is unmarked;
+        ``unmarked_message`` overrides the default text) or when ``terminating`` is set.
+        """
+        if num_event_types is not None and num_event_types != 1:
+            raise ValueError(unmarked_message or f"{name} models unmarked sequences (num_event_types=1).")
+        if terminating:
+            raise ValueError(f"{name} does not support terminating mode.")
 
     _FAMILY_MESSAGE = (
         "{name} is a generative model that produces a whole event window jointly; it has no "

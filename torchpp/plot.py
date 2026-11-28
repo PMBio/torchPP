@@ -12,7 +12,7 @@ the functions, so ``import torchpp`` never needs it.
 
 from __future__ import annotations
 
-from typing import Any, Optional, Sequence, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch

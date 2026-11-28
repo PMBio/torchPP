@@ -11,7 +11,6 @@ posterior of that latent parent.
 
 from __future__ import annotations
 
-import math
 from typing import Dict, List, Sequence, Union
 
 import torch
@@ -366,7 +365,6 @@ def fit_hawkes_em(
         P = torch.zeros(D, D, dtype=f64)
         S = torch.zeros(D, D, dtype=f64)
         for c in cache if cache is not None else _chunks(arrays, _PAIR_BUDGET):
-            E = len(c.types)
             w = alpha[c.dtype_d, c.dtype_k] * beta[c.dtype_d, c.dtype_k] * torch.exp(-beta[c.dtype_d, c.dtype_k] * c.dt)
             base = torch.where(c.scored, mu[c.types], torch.zeros((), dtype=f64))
             tot = base.clone().index_add_(0, c.child, w)

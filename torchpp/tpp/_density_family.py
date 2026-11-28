@@ -7,7 +7,8 @@ import torch
 
 from ..utils.event_data import TokenRoles, MVEventData, BatchedMVEventData
 from ..utils.validation import is_validating
-from .base_tpp import SamplingConfig, AutoregressiveTPP, _SNAP_ATOL_DENSITY, _SNAP_ATOL_CDF, _log1mexp
+from ..utils.math import _log1mexp
+from .base_tpp import SamplingConfig, AutoregressiveTPP, _SNAP_ATOL_DENSITY, _SNAP_ATOL_CDF
 from ._contract import _checked_entry
 
 

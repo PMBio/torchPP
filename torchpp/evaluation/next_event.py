@@ -17,7 +17,7 @@ from ..utils.event_data import MVEventData, BatchedMVEventData, TokenRoles, scor
 from ..data.base_dataset import TPPDataset
 from ..utils.cache_scope import cache_scope, cached, scoped
 from ..utils.compile_utils import unwrap_compiled
-from ..utils.math import IntensityGrid
+from ..utils.intensity_grid import IntensityGrid
 from ._common import (
     _build_prediction_items,
     iter_sequence_likelihood,
@@ -326,7 +326,6 @@ def evaluate_tpp(
             FutureWarning,
             stacklevel=3,
         )
-    num_event_types = model.D
     model_roles = model.token_roles
     roles = model_roles if roles is None else roles
     if roles.has_origin != model_roles.has_origin or roles.context_types != model_roles.context_types:
@@ -351,16 +350,15 @@ def evaluate_tpp(
         return _evaluate_items(
             model,
             sequences,
-            num_event_types,
             DEVICE,
-            ignore_indices,
-            eval_batch_size,
-            compute_marginals,
-            integrate_marginal_via_grid,
-            grid_points_per_unit_time,
-            verbose,
-            single_pass,
-            share_encoder,
+            ignore_indices=ignore_indices,
+            eval_batch_size=eval_batch_size,
+            compute_marginals=compute_marginals,
+            integrate_marginal_via_grid=integrate_marginal_via_grid,
+            grid_points_per_unit_time=grid_points_per_unit_time,
+            verbose=verbose,
+            single_pass=single_pass,
+            share_encoder=share_encoder,
         )
 
 
@@ -374,7 +372,6 @@ def _can_share_encoder(model) -> bool:
 def _evaluate_items(
     model,
     sequences,
-    num_event_types,
     DEVICE,
     ignore_indices,
     eval_batch_size,

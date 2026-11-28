@@ -3,7 +3,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Optional, Tuple
-import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -461,8 +460,6 @@ class ConstantBaselineModule(BaselineIntensityModule):
 
         """
 
-        B = ts.time_points.shape[0]
-        L = ts.time_points.shape[1]
         valid_events = ts.event_mask  # (B, L)
 
         mu = self.transform_params()[0]  # (D,)
@@ -1530,7 +1527,7 @@ class SplineKernelModule(_TabulatedKernelModule):
         self.register_buffer("knot_locs", knot_locs)
 
         if params is None:
-            h_knots = self._init_random_params(D, num_knots, knot_locs, generator, dataset_stats=dataset_stats)
+            h_knots = self._init_random_params(D, knot_locs, generator, dataset_stats=dataset_stats)
             tail_delta_init = default_tail_delta
         else:
             h_knots = params.h_knots
@@ -1544,7 +1541,6 @@ class SplineKernelModule(_TabulatedKernelModule):
     def _init_random_params(
         self,
         D: int,
-        num_knots: int,
         knot_locs: torch.Tensor,
         generator: torch.Generator,
         dataset_stats: Optional[DatasetStats] = None,
@@ -1828,7 +1824,7 @@ class PiecewiseConstantKernelModule(_TabulatedKernelModule):
         self.register_buffer("bin_widths", bin_widths)  # (K,) widths of regular bins
 
         if params is None:
-            h_knots = self._init_random_params(D, num_knots, knot_locs, bin_widths, generator, dataset_stats)
+            h_knots = self._init_random_params(D, knot_locs, bin_widths, generator, dataset_stats)
             tail_delta_init = default_tail_delta
         else:
             h_knots = params.h_knots
@@ -1842,7 +1838,6 @@ class PiecewiseConstantKernelModule(_TabulatedKernelModule):
     def _init_random_params(
         self,
         D: int,
-        num_knots: int,
         knot_locs: torch.Tensor,
         bin_widths: torch.Tensor,
         generator: torch.Generator,

@@ -215,7 +215,7 @@ class AttNHPEncoder(SequenceEncoder):
         """
         dtype = self.type_emb.weight.dtype
         Bq, Q = query_times.shape
-        B, L = cache["B"], cache["L"]
+        B = cache["B"]
         f = Bq // B
         query_times = query_times.to(dtype)
         query_time_emb = self.temporal_embedding(query_times)  # (B', Q, d_time)

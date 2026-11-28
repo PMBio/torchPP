@@ -129,7 +129,7 @@ def align_delta(x: np.ndarray, y: np.ndarray, delta: float, p: int = 1) -> Tuple
     """Align two sorted float32 time arrays; blanks are ``-inf``."""
     global _warned_no_numba
     if numba is None and not _warned_no_numba:
-        warnings.warn("numba not installed: EdiTPP alignment runs in pure Python and is slow.")
+        warnings.warn("numba not installed: EdiTPP alignment runs in pure Python and is slow.", stacklevel=2)
         _warned_no_numba = True
     x = np.ascontiguousarray(x, dtype=np.float32)
     y = np.ascontiguousarray(y, dtype=np.float32)
@@ -427,10 +427,7 @@ class EditTPP(GenerativeTPP):
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
     ):
-        if num_event_types != 1:
-            raise ValueError("EditTPP models unmarked sequences (num_event_types=1).")
-        if terminating:
-            raise ValueError("EditTPP does not support terminating mode.")
+        self._check_generative_config("EditTPP", terminating=terminating, num_event_types=num_event_types)
         super().__init__(D=1, seed=seed, terminating=False, time_scale=time_scale, token_roles=token_roles)
         self.T = float(T)
         self.delta = float(delta) * self.T

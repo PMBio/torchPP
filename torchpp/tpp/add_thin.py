@@ -127,10 +127,7 @@ class AddThin(GenerativeTPP):
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
     ):
-        if num_event_types != 1:
-            raise ValueError("AddThin models unmarked sequences (num_event_types=1).")
-        if terminating:
-            raise ValueError("AddThin does not support terminating mode.")
+        self._check_generative_config("AddThin", terminating=terminating, num_event_types=num_event_types)
         super().__init__(D=1, seed=seed, terminating=False, time_scale=time_scale, token_roles=token_roles)
         self.T = float(max_time)
         self.n_max = int(n_max)

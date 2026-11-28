@@ -257,7 +257,6 @@ def _omegaconf_to_dataclass(cfg: DictConfig, dataclass_cls: Type[T]) -> T:
     filled and :class:`ConfigError` for values of the wrong type.
     """
     import dataclasses
-    from omegaconf import MISSING as OC_MISSING
 
     raw: dict = OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True)  # type: ignore[assignment]
 

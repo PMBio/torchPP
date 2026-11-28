@@ -260,7 +260,7 @@ The evaluation harness uses this to force a high-precision scheme. Predictive qu
 random one.
 
 To invert a numerical CI (for sampling and quantile prediction), the base class builds an
-[`IntensityGrid`](../torchpp/utils/math.py) once and inverts it by linear interpolation in O(1)
+[`IntensityGrid`](../torchpp/utils/intensity_grid.py) once and inverts it by linear interpolation in O(1)
 per query. This avoids repeating the numerical integration inside a Newton loop.
 
 ## Hawkes composition

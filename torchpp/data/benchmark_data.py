@@ -36,7 +36,7 @@ mean inter-event time).
 """
 
 from pathlib import Path
-from typing import ClassVar, List, Optional, cast
+from typing import ClassVar, Optional, cast
 
 import torch
 

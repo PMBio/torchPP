@@ -51,7 +51,7 @@ for any query time, including within simultaneous event blocks.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Mapping, Optional, Sequence
+from typing import Mapping, Optional
 
 import torch
 
@@ -59,7 +59,7 @@ from ..utils.cache_scope import cache_scope, cached
 from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles, single_batch
 from .base_tpp import CIConfig, DensityBasedTPP, IntensityBasedTPP, SamplingConfig
 from .objectives import ObjectiveSpec
-from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
+from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, ODEEncoder
 from ..modules.nn.attnhp import AttNHPEncoder
 from ..modules.nn.s2p2 import S2P2Encoder, S2P2Head
 from ..modules.nn.anhn import ANHNEncoder, ANHNHead

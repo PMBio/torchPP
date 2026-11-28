@@ -22,9 +22,8 @@ the generative family (:class:`~torchpp.tpp.base_tpp.GenerativeTPP`).
 
 from __future__ import annotations
 
-import copy
 import math
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -324,10 +323,12 @@ class EventFlow(GenerativeTPP):
         token_roles: Optional[TokenRoles] = None,
         time_scale: Optional[float] = None,
     ):
-        if num_event_types != 1:
-            raise ValueError("EventFlow is unmarked (num_event_types = 1).")
-        if terminating:
-            raise ValueError("EventFlow does not support terminating mode.")
+        self._check_generative_config(
+            "EventFlow",
+            terminating=terminating,
+            num_event_types=num_event_types,
+            unmarked_message="EventFlow is unmarked (num_event_types = 1).",
+        )
         if count_decode not in COUNT_DECODES:
             raise ValueError(f"count_decode must be one of {COUNT_DECODES}, got {count_decode!r}")
         if count_pool not in COUNT_POOLS:

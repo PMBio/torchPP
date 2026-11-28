@@ -189,8 +189,7 @@ class UFMTPP(GenerativeTPP):
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
     ):
-        if terminating:
-            raise ValueError("UFMTPP does not support terminating mode.")
+        self._check_generative_config("UFMTPP", terminating=terminating)
         if steps < 1:
             raise ValueError(f"steps must be at least 1, got {steps}.")
         if n_forecast < 1 or min_context < 1:

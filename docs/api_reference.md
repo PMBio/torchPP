@@ -362,7 +362,8 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 - `numerical_integration(func, t_start, t_end, ts, method='trapezoidal', num_points=100, ...)`,
   `trapezoidal_integration(...)`, `monte_carlo_trapezoidal_integration(...)`, `monte_carlo_integration(...)`.
 - `IntensityGrid` (`build`, `build_until`, `extend`, `total_ci`, `ci_at_t`, `intensity_at_t`):
-  intensities on a time grid with trapezoidal prefix sums.
+  intensities on a time grid with trapezoidal prefix sums (defined in `torchpp/utils/intensity_grid.py`,
+  re-exported from `torchpp.utils.math`).
 - `invert_CI(...)`, `bracket_monotone(...)`, `invert_monotone_newton(...)`: bracketed
   Newton inversion of the cumulative intensity.
 - `baseline_spline_knot_locs(T, K, schedule='uniform', power=2.0)`,

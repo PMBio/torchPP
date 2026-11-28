@@ -56,7 +56,6 @@ The helpers ``Points``, ``pack``, ``thin``, ``superpose``, ``hpp``, ``cosine_bet
 
 from __future__ import annotations
 
-import math
 from typing import List, NamedTuple, Optional, Sequence, Tuple, Union
 
 import torch
@@ -224,10 +223,7 @@ class PointSetDiffusion(GenerativeTPP):
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
     ):
-        if num_event_types != 1:
-            raise ValueError("PointSetDiffusion models unmarked sequences (num_event_types=1).")
-        if terminating:
-            raise ValueError("PointSetDiffusion does not support terminating mode.")
+        self._check_generative_config("PointSetDiffusion", terminating=terminating, num_event_types=num_event_types)
         if not mean_count > 0:
             raise ValueError(f"mean_count must be positive, got {mean_count}.")
         if backbone not in ("transformer", "mamba", "local_attention"):

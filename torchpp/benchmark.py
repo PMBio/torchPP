@@ -279,7 +279,7 @@ def _one_run(model: ModelEntry, ds: DatasetEntry, splits, seed: int, settings: D
     try:
         per_sequence = dict(zip(("ll_seq", "n_seq"), _per_sequence_ll(fitted.model, test, eval_device)))
     except Exception as exc:  # the run stays ok, without a sidecar
-        warnings.warn(f"per-sequence log-likelihood failed for {model.name} seed {seed}: {exc}")
+        warnings.warn(f"per-sequence log-likelihood failed for {model.name} seed {seed}: {exc}", stacklevel=2)
         per_sequence = None
     numeric = {k: float(v) for k, v in metrics.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
     numeric.update(gof_metrics)
@@ -337,7 +337,7 @@ def _gof_metrics(model, test: Sequence, value: Any, *, label: str) -> Dict[str, 
         out = {new: float(rescaling[old]) for old, new in _GOF_RESCALING_KEYS.items()}
         out.update({new: float(marks[old]) for old, new in _GOF_MARK_KEYS.items()})
     except Exception as exc:  # the run stays ok, without gof keys
-        warnings.warn(f"goodness-of-fit evaluation failed for {label}: {exc}")
+        warnings.warn(f"goodness-of-fit evaluation failed for {label}: {exc}", stacklevel=2)
         return {}
     return out
 
@@ -504,7 +504,7 @@ def run_benchmark(
                         splits = _load_splits(ds, root)
                     space = tune_cfg["space"] or default_space(model.model_type)
                     found = _tune_entry(model, ds, splits, shared_training, space=space,
-                                        num_trials=tune_cfg["num_trials"], seed=tune_cfg["seed"], eval_cfg=eval_cfg,
+                                        num_trials=tune_cfg["num_trials"], seed=tune_cfg["seed"],
                                         out=out if resume else None, device=device, metric="val_ll",
                                         code_version=code_version, verbose=verbose)
                     model = _apply_config(model, found.best_config)
@@ -550,7 +550,7 @@ def run_benchmark(
                         try:
                             _write_per_sequence(out, record, per_sequence)
                         except OSError as exc:
-                            warnings.warn(f"could not write per-sequence results of {model.name} seed {seed}: {exc}")
+                            warnings.warn(f"could not write per-sequence results of {model.name} seed {seed}: {exc}", stacklevel=2)
                 except Exception as exc:  # recorded, not fatal
                     record.update(status="failed", error=f"{type(exc).__name__}: {exc}",
                                   traceback=traceback.format_exc(limit=5))
@@ -947,7 +947,7 @@ def _fit_trial(model: ModelEntry, splits, seed: int, settings: Dict[str, Any], d
 
 
 def _tune_entry(model: ModelEntry, ds: DatasetEntry, splits, shared_training: Mapping[str, Any], *,
-                space: Mapping[str, Tuple], num_trials: int, seed: int, eval_cfg: Mapping[str, Any],
+                space: Mapping[str, Tuple], num_trials: int, seed: int,
                 out: Optional[Path], device, metric: str, code_version: str, verbose: bool = False) -> TuneResult:
     if metric != "val_ll":
         raise ValueError(f"metric must be 'val_ll', got {metric!r}.")
@@ -1055,7 +1055,7 @@ def tune(
     space = _validate_space(space if space is not None else default_space(model_entry.model_type))
     out = Path(out_dir) if out_dir is not None else None
     return _tune_entry(model_entry, ds, _load_splits(ds, get_data_root()), dict(training or {}), space=space,
-                       num_trials=num_trials, seed=seed, eval_cfg=dict(eval or {}), out=out, device=device,
+                       num_trials=num_trials, seed=seed, out=out, device=device,
                        metric=metric, code_version=_code_version())
 
 

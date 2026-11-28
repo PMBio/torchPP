@@ -21,7 +21,6 @@ import warnings
 from pathlib import Path
 from typing import Any
 
-import torch
 
 from torchpp.modules.covariates import CovariateEncoder
 from torchpp.tpp.base_tpp import DensityBasedTPP, GenerativeTPP, IntensityBasedTPP

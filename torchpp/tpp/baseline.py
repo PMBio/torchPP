@@ -9,7 +9,7 @@ history-dependent models and the baseline part of the Hawkes models.
 
 from abc import ABC
 from dataclasses import dataclass
-from typing import Optional, Sequence, Tuple
+from typing import Optional, Tuple
 import torch
 
 from ..utils.cache_scope import drop_since, step_mark

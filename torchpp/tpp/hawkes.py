@@ -8,7 +8,7 @@ The concrete classes pair one baseline (constant, log-linear, spline, piecewise)
 (exponential, spline, piecewise, MLP); ``baseline_values``, ``kernel_values`` and
 ``branching_matrix`` read a fitted model in native units.
 """
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Optional, Tuple
 import warnings
 
 import torch

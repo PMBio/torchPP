@@ -8,7 +8,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
-import torch
 
 from torchpp.tpp.base_tpp import CIConfig, IntensityBasedTPP, SamplingConfig, TemporalPointProcess
 from torchpp.training._schema import check_overrides

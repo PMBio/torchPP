@@ -43,7 +43,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Type
+from typing import Any, Callable, Dict, Type
 
 _TORCHPPDATA_ENV = "TORCHPPDATA"
 _DEFAULT_DATA_ROOT = Path.home() / "data" / "torchpp"
