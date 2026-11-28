@@ -31,6 +31,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from torchpp.modules.time_encoding import NyquistEmbedding as _NyquistEmbedding
 from torchpp.tpp.base_tpp import GenerativeTPP
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
 
@@ -236,21 +237,11 @@ def _kappa_coef(name: str, s: Tensor) -> Tensor:
 
 
 # ---------------------------------------------------------------------------------- the network
-class NyquistEmbedding(nn.Module):
+class NyquistEmbedding(_NyquistEmbedding):
     """Sine/cosine embedding of ``t in [0, 1]``; frequencies from 1/8 to Nyquist / (2 phi)."""
 
     def __init__(self, size: int, expected_rate: int = 100):
-        super().__init__()
-        k = size // 2
-        golden = (1 + np.sqrt(5)) / 2
-        freqs = np.geomspace(1 / 8, expected_rate / 2 / (2 * golden), num=k)
-        self.register_buffer("scale", torch.tensor(np.repeat(2 * np.pi * freqs, 2), dtype=torch.float32),
-                             persistent=False)
-        self.register_buffer("bias", torch.tensor(np.tile([0, np.pi / 2], k), dtype=torch.float32),
-                             persistent=False)
-
-    def forward(self, t: Tensor) -> Tensor:
-        return torch.addcmul(self.bias, self.scale, t[..., None]).sin()
+        super().__init__(size, max_rate=expected_rate, period=1.0)
 
 
 def _mlp(d_in: int, d_out: int, d_hidden: int, n_hidden: int = 1) -> nn.Sequential:

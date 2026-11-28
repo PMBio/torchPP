@@ -229,6 +229,10 @@ class CovariateBaseline(BaselineIntensityModule):
     def constrained(self) -> bool:
         return getattr(self.base, "constrained", True)
 
+    @property
+    def smooth_in_time(self) -> bool:
+        return self.base.smooth_in_time
+
     def log_factor(self, ts: BatchedMVEventData) -> torch.Tensor:
         """``x . beta`` per sequence and type.  ``(B, D)``."""
         B = ts.time_points.shape[0]

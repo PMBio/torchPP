@@ -4,6 +4,25 @@
 
 **Added**
 
+- `torchpp.evaluation`: the evaluation code (`next_event`, `single_pass`, `goodness_of_fit`,
+  `ll_decomposition`, `forecast`, `graph_recovery`, `contiguous_split`, `stats`, and
+  `protocols.{horizon,unmarked,fixed_count}`) as its own package above the models.
+  `torchpp.utils` keeps the foundation modules. The previous `torchpp.utils.<module>` paths are
+  aliases of the same module objects and keep working. Every public evaluation function and
+  class listed on the API pages is importable from `torchpp`.
+- `torchpp.data.registry` holds the dataset registry (`torchpp.training.dataset_registry` is an
+  alias), so importing `torchpp.data` no longer imports the trainer. Every subpackage can be
+  imported first; a test pins the allowed import directions.
+- Building blocks shared across models: `torchpp.modules.time_encoding` (sinusoidal and
+  Nyquist time encodings), `torchpp.modules.point_sets` (the point-set primitives of AddThin,
+  also used by Point Set Diffusion) and one linear scan for S2P2 and Mamba.
+  `torchpp.training.registry.build_encoder` builds any encoder from its config.
+- Capabilities come from the components: heads and intensity modules declare whether they are
+  smooth in time and whether their parameters are left-limit states, so a hand-built
+  `NeuralTPP(encoder, head)` or `HawkesProcess(baseline, kernel)` behaves like the registered
+  model with the same parts (`score_matching` refuses piecewise-constant parts; a CT-LSTM, ODE
+  or S2P2 head gets the left-state interval hook). `BaselineTPP(baseline=...)` builds a Poisson
+  process from any baseline module. `MambaHawkesProcess` and `LocalTHPProcess` are exported.
 - Linear-cost history encoders in `torchpp.modules.nn.backbones`: `MambaBackbone` (selective
   state-space layers in pure PyTorch with a chunked, checkpointed parallel scan) and
   `LocalAttentionBackbone` (blocked sliding-window attention, memory O(L·w)), each causal or
@@ -16,7 +35,7 @@
   `l1`, `group` (per source or per target) or `nuclear` penalty on the excitation matrix per
   scored event (AdamW and L-BFGS; saved in checkpoints; `arch.structure_penalty` for
   `const_exp_hawkes` and `lowrank_exp_hawkes`).
-  `torchpp.utils.graph_recovery.graph_recovery_metrics` scores an estimated interaction
+  `torchpp.evaluation.graph_recovery.graph_recovery_metrics` scores an estimated interaction
   matrix (AUROC, AUPRC, best and thresholded F1, support Hamming distance, relative
   Frobenius error).
 - Training objectives for intensity-based models: `model.set_objective(...)` or
@@ -220,6 +239,8 @@
 
 **Changed** (may need changes in your code)
 
+- `graph_recovery.auroc` and `auprc` take `(labels, scores)`, the order of
+  `forecast.auroc`; both use one implementation, which raises on NaN scores.
 - `prepare_batch`, `clear_batch`, `fix_context` and `prime_for_likelihood` are removed; use
   `model.conditioned_on(ts)`. Caching is keyed by the batch object, the grad mode, the training
   flag and parameter/tensor versions, never by tensor content.

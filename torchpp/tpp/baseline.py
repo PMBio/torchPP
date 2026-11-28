@@ -55,6 +55,54 @@ class BaselineTPP(IntensityBasedTPP, ABC):
 
     baseline: BaselineIntensityModule
 
+    def __init__(
+        self,
+        D: Optional[int] = None,
+        *,
+        baseline: Optional[BaselineIntensityModule] = None,
+        seed: Optional[int] = None,
+        terminating: bool = False,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        """
+        Args:
+            D: Number of event types; taken from ``baseline`` when omitted.
+            baseline: A baseline intensity module to use directly (composition without a named
+                subclass); the named subclasses build their own module and leave this ``None``.
+            seed: Random seed, as in :class:`~torchpp.tpp.base_tpp.IntensityBasedTPP`.
+            terminating: As in :class:`~torchpp.tpp.base_tpp.IntensityBasedTPP`.
+            time_scale: As in :class:`~torchpp.tpp.base_tpp.IntensityBasedTPP`.
+            token_roles: As in :class:`~torchpp.tpp.base_tpp.IntensityBasedTPP`.
+            ci_config: As in :class:`~torchpp.tpp.base_tpp.IntensityBasedTPP`.
+            sampling_config: As in :class:`~torchpp.tpp.base_tpp.IntensityBasedTPP`.
+        """
+        if D is None:
+            if baseline is None:
+                raise ValueError("Either D or baseline must be provided.")
+            D = baseline.D
+        if baseline is not None and baseline.D != D:
+            raise ValueError(f"baseline has D={baseline.D}, expected D={D}.")
+        super().__init__(
+            D,
+            seed=seed,
+            terminating=terminating,
+            time_scale=time_scale,
+            token_roles=token_roles,
+            ci_config=ci_config,
+            sampling_config=sampling_config,
+        )
+        if baseline is not None:
+            self.baseline = baseline
+
+    @property
+    def _smooth_in_time(self) -> bool:
+        """Read from the baseline module."""
+        baseline = self._modules.get("baseline")
+        return True if baseline is None else baseline.smooth_in_time
+
 
     def baseline_values(self, t) -> torch.Tensor:
         """Intensity ``μ_d(t)`` at native times ``t`` ``(Q,)``, in native units, before termination.  ``(Q, D)``."""
@@ -421,6 +469,71 @@ class LogLinearPoissonProcess(BaselineTPP):
 
 
 
+class _KnotPoissonProcess(BaselineTPP):
+    """Poisson process whose intensity is tabulated on knots (:class:`SplinePoissonProcess`, :class:`PiecewisePoissonProcess`).
+
+    ``self.baseline`` is a spline or piecewise-constant baseline module with ``knot_locs`` and
+    ``get_heights``; ``_interp`` is its interpolant class, used for the closed-form inverse of the
+    marginal cumulative intensity.
+    """
+
+    _interp: type
+
+    def _get_heights(self) -> Tuple[torch.Tensor, ...]:
+        """Non-negative knot heights in internal time units, ``((D, num_knots),)``."""
+        return self.baseline.get_heights()
+
+    def _event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """Intensity of the observed event type at each position.  Shape: (B, L).
+
+        For the non-terminating case the module uses a batched flatten+view path
+        (efficient since intensity is history-independent).  The terminating case
+        uses the base-class default (``_sequence_intensities`` → gather); a repeated
+        type is impossible and is handled by the likelihood's terminating gate.
+        """
+        if self.terminating:
+            return super()._event_intensities(ts)
+        return self.baseline.event_intensities(ts)
+
+    # ------------------------------------------------------------------
+    # CI inversion — kept on the TPP because it depends on termination state
+    # ------------------------------------------------------------------
+
+    def _inverse_marginal_cumulative_intensity(
+        self,
+        u: torch.Tensor,
+        ts: BatchedMVEventData,
+    ) -> torch.Tensor:
+        """Invert the marginal CI to find t such that Λ(t) = u.
+
+        For terminating processes delegates to the base-class numerical root
+        finder (termination breakpoints make this non-trivial analytically).
+        For non-terminating processes collapses the knots across dimensions
+        and uses the closed-form inverse of the interpolant.
+
+        Args:
+            u: Target marginal CI values. Shape: (B,)
+            ts: Historical events. Shape: (B, L)
+
+        Returns:
+            Absolute time t such that Λ_marginal(t) = u. Shape: (B,)
+        """
+        if u.shape[0] != ts.time_points.shape[0]:
+            raise ValueError("u must have one entry per sequence.")
+
+        if self.terminating:
+            return super()._inverse_marginal_cumulative_intensity(u, ts)
+
+        (h,) = self._get_heights()  # (D, K)
+        h_marginal = self._zero_context_cols(h.T).T.sum(dim=0, keepdim=True)  # (1, K) — over predictable types
+        t_next = self._interp.inverse_integral(
+            self.baseline.knot_locs,
+            h_marginal,
+            u.unsqueeze(1),  # (B, 1)
+        )  # (B, 1)
+        return t_next.squeeze(1)  # (B,)
+
+
 @dataclass
 class SplineProcessParams:
     h_knots: torch.Tensor  # Shape: (D, num_knots)
@@ -429,12 +542,14 @@ class SplineProcessParams:
     delta_ts: torch.Tensor
 
 
-class SplinePoissonProcess(BaselineTPP):
+class SplinePoissonProcess(_KnotPoissonProcess):
     """Inhomogeneous Poisson process with piecewise-linear (linear spline) intensity.
 
     Delegates all intensity math to a :class:`SplineBaselineModule`. The TPP
     layer retains the analytical CI inversion, which depends on termination state.
     """
+
+    _interp = LinearSpline
 
     def __init__(
         self,
@@ -489,67 +604,8 @@ class SplinePoissonProcess(BaselineTPP):
         )
         self.num_knots = self.baseline.num_knots
 
-    # ------------------------------------------------------------------
-    # Accessors and overrides
-    # ------------------------------------------------------------------
 
-    def _get_heights(self) -> Tuple[torch.Tensor, ...]:
-        """Non-negative knot heights in internal time units, ``((D, num_knots),)``."""
-        return self.baseline.get_heights()
-
-    def _event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Intensity of the observed event type at each position.  Shape: (B, L).
-
-        For the non-terminating case the module uses a batched flatten+view path
-        (efficient since intensity is history-independent).  The terminating case
-        uses the base-class default (``_sequence_intensities`` → gather); a repeated
-        type is impossible and is handled by the likelihood's terminating gate.
-        """
-        if self.terminating:
-            # Fall back to base-class default: _sequence_intensities → gather.
-            return super()._event_intensities(ts)
-        return self.baseline.event_intensities(ts)
-
-    # ------------------------------------------------------------------
-    # CI inversion — kept on the TPP because it depends on termination state
-    # ------------------------------------------------------------------
-
-    def _inverse_marginal_cumulative_intensity(
-        self,
-        u: torch.Tensor,
-        ts: BatchedMVEventData,
-    ) -> torch.Tensor:
-        """Invert the marginal CI to find t such that Λ(t) = u.
-
-        For terminating processes delegates to the base-class numerical root
-        finder (termination breakpoints make this non-trivial analytically).
-        For non-terminating processes collapses the spline across dimensions
-        and uses the closed-form spline inverse.
-
-        Args:
-            u: Target marginal CI values. Shape: (B,)
-            ts: Historical events. Shape: (B, L)
-
-        Returns:
-            Absolute time t such that Λ_marginal(t) = u. Shape: (B,)
-        """
-        if u.shape[0] != ts.time_points.shape[0]:
-            raise ValueError("u must have one entry per sequence.")
-
-        if self.terminating:
-            return super()._inverse_marginal_cumulative_intensity(u, ts)
-
-        (h,) = self._get_heights()  # (D, K)
-        h_marginal = self._zero_context_cols(h.T).T.sum(dim=0, keepdim=True)  # (1, K) — over predictable types
-        t_next = LinearSpline.inverse_integral(
-            self.baseline.knot_locs,
-            h_marginal,
-            u.unsqueeze(1),  # (B, 1)
-        )  # (B, 1)
-        return t_next.squeeze(1)  # (B,)
-
-
-class PiecewisePoissonProcess(BaselineTPP):
+class PiecewisePoissonProcess(_KnotPoissonProcess):
     """Inhomogeneous Poisson process with piecewise-constant intensity.
 
     Between consecutive knots the intensity is constant (equal to the left
@@ -562,7 +618,7 @@ class PiecewisePoissonProcess(BaselineTPP):
     Delegates all intensity math to a :class:`PiecewiseConstantBaselineModule`.
     """
 
-    _smooth_in_time = False
+    _interp = PiecewiseConstant
 
     def __init__(
         self,
@@ -618,63 +674,6 @@ class PiecewisePoissonProcess(BaselineTPP):
             dataset_stats=dataset_stats,
         )
         self.num_knots = self.baseline.num_knots
-
-    # ------------------------------------------------------------------
-    # Accessors and overrides
-    # ------------------------------------------------------------------
-
-    def _get_heights(self) -> Tuple[torch.Tensor, ...]:
-        """Non-negative bin heights in internal time units, ``((D, num_knots),)``."""
-        return self.baseline.get_heights()
-
-    def _event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Intensity of the observed event type at each position.  Shape: (B, L).
-
-        For the non-terminating case the module uses a batched flatten+view path.
-        The terminating case uses the base-class default (``_sequence_intensities``
-        → gather); a repeated type is impossible and is handled by the likelihood's
-        terminating gate.
-        """
-        if self.terminating:
-            return super()._event_intensities(ts)
-        return self.baseline.event_intensities(ts)
-
-    # ------------------------------------------------------------------
-    # CI inversion — kept on the TPP because it depends on termination state
-    # ------------------------------------------------------------------
-
-    def _inverse_marginal_cumulative_intensity(
-        self,
-        u: torch.Tensor,
-        ts: BatchedMVEventData,
-    ) -> torch.Tensor:
-        """Invert the marginal CI: find t such that Λ_marginal(t) = u.
-
-        For terminating processes delegates to the base-class numerical root
-        finder.  For non-terminating processes collapses bins across dimensions
-        and uses the closed-form piecewise-constant inverse.
-
-        Args:
-            u: Target marginal CI values. Shape: (B,)
-            ts: Historical events. Shape: (B, L)
-
-        Returns:
-            Absolute time t such that Λ_marginal(t) = u. Shape: (B,)
-        """
-        if u.shape[0] != ts.time_points.shape[0]:
-            raise ValueError("u must have one entry per sequence.")
-
-        if self.terminating:
-            return super()._inverse_marginal_cumulative_intensity(u, ts)
-
-        (h,) = self._get_heights()  # (D, K)
-        h_marginal = self._zero_context_cols(h.T).T.sum(dim=0, keepdim=True)  # (1, K) — over predictable types
-        t_next = PiecewiseConstant.inverse_integral(
-            self.baseline.knot_locs,
-            h_marginal,
-            u.unsqueeze(1),  # (B, 1)
-        )  # (B, 1)
-        return t_next.squeeze(1)  # (B,)
 
 
 class CovariatePoissonProcess(BaselineTPP):

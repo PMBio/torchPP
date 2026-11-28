@@ -291,9 +291,8 @@ def test_score_matching_rejects_context_types_and_piecewise_models():
     model.set_objective("score_matching")
     with pytest.raises(ValueError, match="context or ignored"):
         model.loss(_one_seq([0.4, 1.1], 3.0))
-    from torchpp.tpp.baseline import PiecewisePoissonProcess
-
-    assert PiecewisePoissonProcess._smooth_in_time is False
+    piecewise = create_model("piecewise_poisson", D=2, terminating=False, seed=0)
+    assert piecewise._smooth_in_time is False
 
 
 def test_score_matching_time_term_is_in_native_units():

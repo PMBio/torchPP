@@ -142,17 +142,138 @@ def _neural_name(head: str, with_bins: bool = False):
     return name
 
 
+def _gru_encoder(enc, D, has_origin, covariates=None):
+    return GRUEncoder(
+        num_event_types=D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout,
+        has_origin=has_origin, covariates=covariates,
+    )
+
+
+def _transformer_encoder(enc, D, has_origin, covariates=None):
+    if covariates is not None:
+        raise ValueError("The transformer encoder takes no covariates.")
+    return TransformerEncoder(_transformer_config(enc, D), has_origin=has_origin)
+
+
+def _density_family_encoder(enc, D, has_origin, covariates=None):
+    """``arch.encoder.type`` ``'gru'`` or ``'transformer'`` of the density models."""
+    builders = {"gru": _gru_encoder, "transformer": _transformer_encoder}
+    if enc.type not in builders:
+        raise ValueError(f"Unknown encoder type '{enc.type}' (expected one of {sorted(builders)}).")
+    return builders[enc.type](enc, D, has_origin, covariates)
+
+
+def _ct_lstm_encoder(enc, D, has_origin, covariates=None):
+    return ContTimeLSTMEncoder(num_event_types=D, hidden_dim=enc.hidden_dim, has_origin=has_origin)
+
+
+def _ode_encoder(enc, D, has_origin, covariates=None):
+    return ODEEncoder(
+        num_event_types=D,
+        hidden_dim=enc.hidden_dim,
+        func_hidden=enc.func_hidden,
+        func_layers=enc.func_layers,
+        max_step=enc.max_step,
+        max_steps=enc.max_steps,
+        has_origin=has_origin,
+    )
+
+
+def _s2p2_encoder(enc, D, has_origin, covariates=None):
+    return S2P2Encoder(
+        num_event_types=D,
+        hidden_dim=enc.hidden_dim,
+        state_dim=enc.state_dim,
+        n_layers=enc.n_layers,
+        input_dependent=enc.input_dependent,
+        act_func=enc.act_func,
+        dropout=enc.dropout,
+        pre_norm=enc.pre_norm,
+        post_norm=enc.post_norm,
+        has_origin=has_origin,
+    )
+
+
+def _mamba_encoder(enc, D, has_origin, covariates=None):
+    return MambaEncoder(
+        num_event_types=D, n_embd=enc.n_embd, n_layers=enc.n_layers, d_state=enc.d_state, d_conv=enc.d_conv,
+        expand=enc.expand, delta_mode=enc.delta_mode, zoh=enc.zoh, delta_floor=enc.delta_floor, dropout=enc.dropout,
+        has_origin=has_origin,
+    )
+
+
+def _local_attention_encoder(enc, D, has_origin, covariates=None):
+    return LocalAttentionEncoder(
+        num_event_types=D, n_embd=enc.n_embd, n_layers=enc.n_layers, n_heads=enc.n_heads, window=enc.window,
+        dropout=enc.dropout, has_origin=has_origin,
+    )
+
+
+def _anhn_encoder(enc, D, has_origin, covariates=None):
+    return ANHNEncoder(num_event_types=D, hidden_dim=enc.hidden_dim)  # no origin column
+
+
+def _attnhp_encoder(enc, D, has_origin, covariates=None):
+    return AttNHPEncoder(
+        num_event_types=D,
+        d_model=enc.n_embd,
+        d_time=enc.time_emb_dim,
+        n_layers=enc.n_layers,
+        n_head=enc.n_heads,
+        dropout=enc.dropout,
+        use_norm=enc.use_layer_norm,
+        has_origin=has_origin,
+    )
+
+
+#: Encoder constructor by encoder config class (looked up along the config's MRO).
+_ENCODER_BUILDERS: dict[type, Callable] = {
+    A.IntensityFreeEncoderConfig: _density_family_encoder,
+    A.GRUEncoderConfig: _gru_encoder,
+    A.CTLSTMEncoderConfig: _ct_lstm_encoder,
+    A.ODEEncoderConfig: _ode_encoder,
+    A.S2P2EncoderConfig: _s2p2_encoder,
+    A.MambaEncoderConfig: _mamba_encoder,
+    A.LocalAttentionEncoderConfig: _local_attention_encoder,
+    A.ANHNEncoderConfig: _anhn_encoder,
+    A.AttNHPEncoderConfig: _attnhp_encoder,
+    A.TransformerEncoderConfig: _transformer_encoder,
+}
+
+
+#: Encoder config classes whose encoder accepts ``covariates``; every other builder rejects them.
+_COVARIATE_ENCODERS = (A.GRUEncoderConfig, A.IntensityFreeEncoderConfig)
+
+
+def build_encoder(enc, D: int, has_origin: bool, *, covariates: Optional[CovariateEncoder] = None):
+    """Sequence encoder of an arch's encoder config (``arch.encoder``).
+
+    Args:
+        enc: An encoder config of :mod:`torchpp.training.arch`; its class selects the encoder.
+        D: Number of event types.
+        has_origin: Whether the model has an origin column (ignored by encoders without one).
+        covariates: Covariate encoder, for the GRU encoder only.
+
+    Returns:
+        The constructed :class:`~torchpp.modules.nn.encoder.SequenceEncoder`, with its weights drawn
+        from the global RNG at this point (call inside ``seeded_init``).
+    """
+    for klass in type(enc).__mro__:
+        if klass in _ENCODER_BUILDERS:
+            if covariates is not None and klass not in _COVARIATE_ENCODERS:
+                raise ValueError(f"{klass.__name__} builds an encoder that takes no covariates.")
+            return _ENCODER_BUILDERS[klass](enc, D, has_origin, covariates)
+    raise ValueError(
+        f"No encoder is registered for {type(enc).__name__} (expected one of "
+        f"{sorted(k.__name__ for k in _ENCODER_BUILDERS)})."
+    )
+
+
 def _density_encoder(arch, c, model_type):
     enc = arch.encoder
-    if enc.type == "transformer":
-        encoder = TransformerEncoder(_transformer_config(enc, c.D), has_origin=c.has_origin)
-    elif enc.type == "gru":
-        encoder = GRUEncoder(
-            num_event_types=c.D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout, has_origin=c.has_origin
-        )
-    else:
+    if enc.type not in ("gru", "transformer"):
         raise ValueError(f"Unknown arch.encoder.type '{enc.type}' for {model_type} (expected 'gru' or 'transformer').")
-    return encoder
+    return build_encoder(enc, c.D, c.has_origin)
 
 
 def _intensity_free(arch, c):
@@ -166,87 +287,43 @@ def _quantile_tpp(arch, c):
 
 
 def _nhp(arch, c):
-    encoder = ContTimeLSTMEncoder(num_event_types=c.D, hidden_dim=arch.encoder.hidden_dim, has_origin=c.has_origin)
-    return NHPProcess(encoder, **c.kw)
+    return NHPProcess(build_encoder(arch.encoder, c.D, c.has_origin), **c.kw)
 
 
 def _odetpp(arch, c):
-    enc = arch.encoder
-    encoder = ODEEncoder(
-        num_event_types=c.D,
-        hidden_dim=enc.hidden_dim,
-        func_hidden=enc.func_hidden,
-        func_layers=enc.func_layers,
-        max_step=enc.max_step,
-        max_steps=enc.max_steps,
-        has_origin=c.has_origin,
-    )
+    encoder = build_encoder(arch.encoder, c.D, c.has_origin)
     return ODETPPProcess(encoder, readout=arch.head.readout, readout_hidden=arch.head.readout_hidden, **c.kw)
 
 
 def _s2p2(arch, c):
-    enc = arch.encoder
-    encoder = S2P2Encoder(
-        num_event_types=c.D,
-        hidden_dim=enc.hidden_dim,
-        state_dim=enc.state_dim,
-        n_layers=enc.n_layers,
-        input_dependent=enc.input_dependent,
-        act_func=enc.act_func,
-        dropout=enc.dropout,
-        pre_norm=enc.pre_norm,
-        post_norm=enc.post_norm,
-        has_origin=c.has_origin,
-    )
-    return S2P2Process(encoder, bias=arch.head.bias, **c.kw)
+    return S2P2Process(build_encoder(arch.encoder, c.D, c.has_origin), bias=arch.head.bias, **c.kw)
 
 
 def _mamba_hawkes(arch, c):
-    enc = arch.encoder
-    encoder = MambaEncoder(
-        num_event_types=c.D, n_embd=enc.n_embd, n_layers=enc.n_layers, d_state=enc.d_state, d_conv=enc.d_conv,
-        expand=enc.expand, delta_mode=enc.delta_mode, zoh=enc.zoh, delta_floor=enc.delta_floor, dropout=enc.dropout,
-        has_origin=c.has_origin,
-    )
-    return MambaHawkesProcess(encoder, **c.kw)
+    return MambaHawkesProcess(build_encoder(arch.encoder, c.D, c.has_origin), **c.kw)
 
 
 def _local_thp(arch, c):
-    enc = arch.encoder
-    encoder = LocalAttentionEncoder(
-        num_event_types=c.D, n_embd=enc.n_embd, n_layers=enc.n_layers, n_heads=enc.n_heads, window=enc.window,
-        dropout=enc.dropout, has_origin=c.has_origin,
-    )
-    return LocalTHPProcess(encoder, **c.kw)
+    return LocalTHPProcess(build_encoder(arch.encoder, c.D, c.has_origin), **c.kw)
 
 
 def _anhn(arch, c):
-    encoder = ANHNEncoder(num_event_types=c.D, hidden_dim=arch.encoder.hidden_dim)
+    encoder = build_encoder(arch.encoder, c.D, c.has_origin)
     return ANHNProcess(encoder, n_heads=arch.head.n_heads, dropout=arch.head.dropout, **c.kw)
 
 
 def _fullynn(arch, c):
-    enc = arch.encoder
-    encoder = GRUEncoder(
-        num_event_types=c.D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout, has_origin=c.has_origin
-    )
+    encoder = build_encoder(arch.encoder, c.D, c.has_origin)
     return FullyNNProcess(encoder, n_hidden=arch.head.n_hidden, **c.kw)
 
 
 def _rmtpp(arch, c):
-    enc = arch.encoder
-    encoder = GRUEncoder(
-        num_event_types=c.D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout, has_origin=c.has_origin
-    )
+    encoder = build_encoder(arch.encoder, c.D, c.has_origin)
     return RMTPPProcess(encoder, w_init=arch.head.w_init, **c.kw)
 
 
 def _cov_gru(arch, c) -> GRUEncoder:
-    enc = arch.encoder
-    return GRUEncoder(
-        num_event_types=c.D, n_embd=enc.n_embd, num_layers=enc.n_layers, dropout=enc.dropout,
-        has_origin=c.has_origin, covariates=_covariate_encoder(arch, c),
-    )
+    return build_encoder(arch.encoder, c.D, c.has_origin, covariates=_covariate_encoder(arch, c))
 
 
 def _cov_rmtpp(arch, c):
@@ -260,18 +337,7 @@ def _cov_intensity_free(arch, c):
 
 
 def _attnhp(arch, c):
-    enc = arch.encoder
-    encoder = AttNHPEncoder(
-        num_event_types=c.D,
-        d_model=enc.n_embd,
-        d_time=enc.time_emb_dim,
-        n_layers=enc.n_layers,
-        n_head=enc.n_heads,
-        dropout=enc.dropout,
-        use_norm=enc.use_layer_norm,
-        has_origin=c.has_origin,
-    )
-    return AttNHPProcess(encoder, **c.kw)
+    return AttNHPProcess(build_encoder(arch.encoder, c.D, c.has_origin), **c.kw)
 
 
 def _baseline_kw(arch, c) -> dict:

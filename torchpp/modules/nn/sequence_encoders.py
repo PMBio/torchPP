@@ -12,13 +12,13 @@ column is prepended as position 0 (the before-any-event state, like :class:`~tor
 
 from __future__ import annotations
 
-import math
 
 import torch
 import torch.nn as nn
 
 from torchpp.modules.nn.backbones import LocalAttentionBackbone, MambaBackbone
 from torchpp.modules.nn.encoder import SequenceEncoder, _inter_event_deltas
+from torchpp.modules.time_encoding import interleave_sin_cos, sinusoidal_div_term
 from torchpp.utils.event_data import BatchedMVEventData
 
 
@@ -29,12 +29,12 @@ class _SinusoidalTime(nn.Module):
         super().__init__()
         if n_embd % 2 != 0:
             raise ValueError(f"n_embd must be even, got {n_embd}.")
-        self.register_buffer("div_term", torch.exp(torch.arange(0, n_embd, 2) * (-math.log(max_wavelen) / n_embd)))
+        self.register_buffer("div_term", sinusoidal_div_term(n_embd, max_wavelen))
         self.linear = nn.Linear(n_embd, n_embd, bias=False)
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         angle = t.unsqueeze(-1).to(self.linear.weight.dtype) * self.div_term.to(self.linear.weight.dtype)
-        return self.linear(torch.stack([angle.sin(), angle.cos()], dim=-1).flatten(-2))
+        return self.linear(interleave_sin_cos(angle))
 
 
 def _with_origin(out: torch.Tensor, has_origin: bool) -> torch.Tensor:

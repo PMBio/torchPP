@@ -46,12 +46,19 @@ class SequenceEncoder(nn.Module, ABC):
     embeddings of shape ``(B, L, n_embd)``, or ``(B, L + 1, n_embd)`` when the encoder prepends
     an origin token (then :attr:`prepends_origin` is ``True``).
 
+    Origin protocol: an encoder built with ``has_origin=True`` handles the model's origin
+    (``<bos>``) token. :attr:`prepends_origin` says whether the origin is an extra output column
+    (the default for encoders that take ``has_origin``) or is consumed inside the encoder, as in
+    :class:`~torchpp.modules.nn.attnhp.AttNHPEncoder` (``has_origin=True``, ``prepends_origin=False``).
+    Encoders without an origin column keep both ``False``.
+
     Args:
         n_embd: Dimensionality of the output context embedding.
         num_event_types: Number of distinct event types the encoder handles.
     """
 
     _tpp_recorded = True  # constructor arguments are recorded for checkpoints
+    has_origin: bool = False
     prepends_origin: bool = False
     # True if the output at position k depends only on the events at positions <= k and on
     # events with the same time as event k. Evaluation then encodes each sequence once for all

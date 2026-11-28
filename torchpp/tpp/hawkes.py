@@ -91,6 +91,11 @@ def _link_name(link) -> Optional[str]:
     return getattr(link, "__name__", "custom")
 
 
+def _kernel_seed(seed: Optional[int]) -> Optional[int]:
+    """Seed of the kernel module: one after the baseline's, so the two draw different weights."""
+    return seed + 1 if seed is not None else None
+
+
 class HawkesProcess(IntensityBasedTPP):
     """Hawkes process built from a baseline module and a kernel module.
 
@@ -193,6 +198,12 @@ class HawkesProcess(IntensityBasedTPP):
         without a closed-form integral need ``t_max`` (native units).
         """
         return _inspection.branching_matrix(self, rate_scale=self.is_additive, t_max=t_max)
+
+    @property
+    def _smooth_in_time(self) -> bool:
+        """Smooth only if both the baseline and the kernel module are."""
+        baseline, kernel = self._modules.get("baseline"), self._modules.get("kernel")
+        return all(m is None or m.smooth_in_time for m in (baseline, kernel))
 
     def transform_params(self) -> Tuple[torch.Tensor, ...]:
         """Constrained parameters ``(*baseline_params, *kernel_params)``."""
@@ -384,7 +395,7 @@ class ConstBaselineExpKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
         kernel = ExpKernelModule(D, kernel_params, kernel_seed, dataset_stats=dataset_stats)
 
@@ -433,7 +444,7 @@ class LogLinearBaselineExpKernelHawkesProcess(HawkesProcess):
             terminating: If True, each event type can only occur once
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = LogLinearBaselineModule(baseline_params, D, seed, dataset_stats=dataset_stats)
         kernel = ExpKernelModule(D, kernel_params, kernel_seed, dataset_stats=dataset_stats)
 
@@ -456,8 +467,6 @@ class PiecewiseBaselineExpKernelHawkesProcess(HawkesProcess):
     More flexible than constant baseline; simpler than spline (no slopes).
     """
 
-    _smooth_in_time = False
-
     def __init__(
         self,
         D: int,
@@ -474,7 +483,7 @@ class PiecewiseBaselineExpKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = PiecewiseConstantBaselineModule(
             D, num_knots=baseline_num_knots, delta_t=baseline_delta_t, params=baseline_params, seed=seed, dataset_stats=dataset_stats
         )
@@ -528,7 +537,7 @@ class SplineBaselineExpKernelHawkesProcess(HawkesProcess):
             terminating: If True, each event type can only occur once
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D, num_knots=baseline_num_knots, delta_t=baseline_delta_t, params=baseline_params, seed=seed, dataset_stats=dataset_stats
         )
@@ -557,8 +566,6 @@ class ConstBaselinePiecewiseKernelHawkesProcess(HawkesProcess):
     Cumulative intensity is computed analytically.
     """
 
-    _smooth_in_time = False
-
     def __init__(
         self,
         D: int,
@@ -575,7 +582,7 @@ class ConstBaselinePiecewiseKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
         kernel = PiecewiseConstantKernelModule(
             D,
@@ -639,7 +646,7 @@ class ConstBaselineSplineKernelHawkesProcess(HawkesProcess):
             terminating: If True, each event type can only occur once
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
         kernel = SplineKernelModule(
             D,
@@ -706,7 +713,7 @@ class SplineBaselineSplineKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
@@ -782,7 +789,7 @@ class InhibitiveConstBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
             dataset_stats: Optional empirical statistics for data-driven init.
         """
         link = _link_arg(link, clamping_fn)
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(
             D,
             baseline_params,
@@ -853,7 +860,7 @@ class InhibitiveSplineBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
             dataset_stats: Optional empirical statistics for data-driven init.
         """
         link = _link_arg(link, clamping_fn)
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
@@ -929,7 +936,7 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
             dataset_stats: Optional empirical statistics for data-driven init.
         """
         link = _link_arg(link, clamping_fn)
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
@@ -1013,7 +1020,7 @@ class InhibitiveSplineBaselineMLPKernelHawkesProcess(InhibitiveHawkesProcess):
         kernel_n_layers: int = 2,
     ):
         link = _link_arg(link, clamping_fn)
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
@@ -1108,7 +1115,7 @@ class InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(InhibitiveHawkesProce
         kernel_n_layers: int = 2,
     ):
         link = _link_arg(link, clamping_fn)
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
@@ -1182,7 +1189,7 @@ class CovConstBaselineExpKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         base = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
         kernel = ExpKernelModule(D, kernel_params, kernel_seed, dataset_stats=dataset_stats)
         super().__init__(
@@ -1238,7 +1245,7 @@ class LowRankExpKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
         kernel = LowRankExpKernelModule(D, rank, kernel_params, kernel_seed, dataset_stats=dataset_stats)
         super().__init__(

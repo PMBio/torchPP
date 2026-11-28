@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from torchpp.utils.event_data import BatchedMVEventData
 from torchpp.modules.nn.encoder import SequenceEncoder
+from torchpp.modules.time_encoding import interleave_sin_cos, sinusoidal_div_term
 
 
 class TimeEmbedding(nn.Module):
@@ -20,8 +21,7 @@ class TimeEmbedding(nn.Module):
         super().__init__()
         if n_embd % 2 != 0:
             raise ValueError(f"n_embd must be even, got {n_embd}.")
-        div_term = torch.exp(torch.arange(0, n_embd, 2) * (-math.log(max_wavelen) / n_embd))
-        self.register_buffer("div_term", div_term)
+        self.register_buffer("div_term", sinusoidal_div_term(n_embd, max_wavelen))
         self.n_embd = n_embd
         self.linear = torch.nn.Linear(n_embd, n_embd, bias=False)
 
@@ -30,9 +30,7 @@ class TimeEmbedding(nn.Module):
     def forward(self, x: torch.Tensor):
         """Embed event times ``x`` of shape ``(B, L)``."""
         t = x / self.norm_factor
-        y = torch.zeros(x.shape[0], x.shape[1], self.n_embd, device=x.device)
-        y[..., 0::2] = torch.sin(t * self.div_term)
-        y[..., 1::2] = torch.cos(t * self.div_term)
+        y = interleave_sin_cos(t * self.div_term, dtype=torch.get_default_dtype())
         y = self.linear(y)
 
         return y

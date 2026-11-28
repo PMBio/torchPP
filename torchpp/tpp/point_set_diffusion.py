@@ -64,9 +64,19 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from .add_thin import MixtureIntensity, NyquistFrequencyEmbedding, Points, _seeded, cosine_betas, hpp, pack, superpose, thin
 from .base_tpp import GenerativeTPP
 from ..modules.nn.backbones import LocalAttentionBackbone, MambaBackbone
+from ..modules.point_sets import (
+    MixtureIntensity,
+    NyquistFrequencyEmbedding,
+    Points,
+    _seeded,
+    cosine_betas,
+    hpp,
+    pack,
+    superpose,
+    thin,
+)
 from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
 
 

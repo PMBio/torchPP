@@ -28,8 +28,15 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from torchpp.modules.nn.backbones import linear_scan
 from torchpp.modules.nn.encoder import _CT_LSTM_STATE_BOUND, _inter_event_deltas, SequenceEncoder
-from torchpp.modules.nn.heads import _CTLSTM_INTENSITY_MAX, _interval_trapezoid, IntensityHead, ScaledSoftplus
+from torchpp.modules.nn.heads import (
+    _CTLSTM_INTENSITY_MAX,
+    _EncoderBoundHead,
+    _interval_trapezoid,
+    IntensityHead,
+    ScaledSoftplus,
+)
 from torchpp.utils.event_data import BatchedMVEventData
 
 
@@ -67,15 +74,7 @@ def _scan_decay(decay: torch.Tensor, drive: torch.Tensor, x0: torch.Tensor) -> t
 
     ``decay``, ``drive``: ``(B, N, P)`` complex, ``x0``: ``(B, P)``; returns ``(B, N, P)``.
     """
-    a, b = decay, drive
-    b = torch.cat([(a[:, :1] * x0.unsqueeze(1) + b[:, :1]), b[:, 1:]], dim=1)
-    n = a.shape[1]
-    k = 1
-    while k < n:
-        b = torch.cat([b[:, :k], a[:, k:] * b[:, :-k] + b[:, k:]], dim=1)
-        a = torch.cat([a[:, :k], a[:, k:] * a[:, :-k]], dim=1)
-        k *= 2
-    return b
+    return linear_scan(decay, drive, x0)
 
 
 class S2P2Layer(nn.Module):
@@ -278,7 +277,7 @@ class S2P2Encoder(SequenceEncoder):
         return u
 
 
-class S2P2Head(IntensityHead):
+class S2P2Head(_EncoderBoundHead, IntensityHead):
     """Read the S2P2 intensity off the evolved state: ``lambda(tau) = softplus_beta(W u(tau))``.
 
     The parameters are the encoder's right-limit states. The stack is the encoder's
@@ -292,15 +291,12 @@ class S2P2Head(IntensityHead):
         bias: Bias of the readout.
     """
 
+    params_are_left_state = True
+
     def __init__(self, n_in: int, hidden_dim: int, num_event_types: int, bias: bool = True):
         super().__init__(n_in, num_event_types)
         self.linear = nn.Linear(hidden_dim, num_event_types, bias=bias)
         self.softplus = ScaledSoftplus(num_event_types)
-
-    def bind(self, encoder: S2P2Encoder) -> "S2P2Head":
-        """Attach the encoder whose stack evolves the state; returns ``self``."""
-        self.__dict__["_encoder"] = encoder
-        return self
 
     def forward(self, h: torch.Tensor) -> torch.Tensor:
         return h

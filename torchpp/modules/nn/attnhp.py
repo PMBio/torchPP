@@ -23,6 +23,7 @@ import torch.nn as nn
 
 from torchpp.utils.event_data import BatchedMVEventData, bos_time
 from .encoder import SequenceEncoder
+from torchpp.modules.time_encoding import interleave_sin_cos, sinusoidal_div_term
 
 
 def _attention(query, key, value, mask, dropout=None):
@@ -111,8 +112,7 @@ class AttNHPEncoder(SequenceEncoder):
         self.has_origin = bool(has_origin)
         self.prepends_origin = False
         self.type_emb = nn.Embedding(num_event_types + 1, d_model)
-        div_term = torch.exp(torch.arange(0, d_time, 2) * -(math.log(10000.0) / d_time)).reshape(1, 1, -1)
-        self.register_buffer("div_term", div_term)
+        self.register_buffer("div_term", sinusoidal_div_term(d_time).reshape(1, 1, -1))
         self.heads = nn.ModuleList(
             [
                 nn.ModuleList(
@@ -137,11 +137,7 @@ class AttNHPEncoder(SequenceEncoder):
         """Sinusoidal temporal embedding. ``time`` (B, S) -> (B, S, d_time)."""
         dtype = self.type_emb.weight.dtype
         time = time.to(dtype)
-        pe = torch.zeros(*time.shape, self.d_time, device=time.device, dtype=dtype)
-        arg = time.unsqueeze(-1) * self.div_term.to(dtype)
-        pe[..., 0::2] = torch.sin(arg)
-        pe[..., 1::2] = torch.cos(arg)
-        return pe
+        return interleave_sin_cos(time.unsqueeze(-1) * self.div_term.to(dtype), dtype=dtype)
 
     def forward(self, ts: BatchedMVEventData) -> torch.Tensor:
         B, L = ts.time_points.shape

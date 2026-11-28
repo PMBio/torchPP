@@ -22,12 +22,13 @@ width equals the head's ``n_in``. ``intensity`` and ``integral`` must be finite 
 
 from __future__ import annotations
 
-import math
 from typing import Optional
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from torchpp.modules.time_encoding import sinusoidal_div_term, sinusoidal_features
 
 from torchpp.modules.nn.encoder import ContTimeLSTMCell
 from torchpp.utils.init_record import records_init
@@ -71,6 +72,11 @@ class IntensityHead(nn.Module):
     # Whether zero parameters (the "no event yet" column of an encoder without an origin) give a
     # usable intensity. Heads whose parameters are the rates themselves give lambda = 0 there.
     zero_params_have_intensity: bool = True
+    # False for intensities that are piecewise constant in time (``score_matching`` refuses them).
+    smooth_in_time: bool = True
+    # True when the parameters are the state right after the left event of an interval and
+    # ``intensity(params, tau)`` evolves that state to the query (decay / flow heads).
+    params_are_left_state: bool = False
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -329,6 +335,7 @@ class PiecewiseConstantHead(_KnotHead):
     """Step function in ``tau``: height ``h_k`` on ``[x_k, x_{k+1})``."""
 
     _interp = PiecewiseConstant
+    smooth_in_time = False
 
 
 class THPHead(IntensityHead):
@@ -403,8 +410,7 @@ class MLPHead(IntensityHead):
         if time_emb_dim % 2 != 0:
             raise ValueError(f"time_emb_dim must be even, got {time_emb_dim}.")
         self.time_emb_dim = time_emb_dim
-        div_term = torch.exp(torch.arange(0, time_emb_dim, 2) * (-math.log(10000.0) / time_emb_dim))
-        self.register_buffer("div_term", div_term)
+        self.register_buffer("div_term", sinusoidal_div_term(time_emb_dim))
         layers: list[nn.Module] = []
         for i in range(n_layers):
             layers += [nn.Linear(n_in + time_emb_dim if i == 0 else n_hidden, n_hidden), nn.GELU()]
@@ -417,11 +423,7 @@ class MLPHead(IntensityHead):
 
     def time_encode(self, tau: torch.Tensor) -> torch.Tensor:
         """Sinusoidal encoding ``(...) -> (..., time_emb_dim)``."""
-        t = tau.unsqueeze(-1)
-        enc = torch.zeros(*tau.shape, self.time_emb_dim, device=tau.device, dtype=tau.dtype)
-        enc[..., 0::2] = torch.sin(t * self.div_term)
-        enc[..., 1::2] = torch.cos(t * self.div_term)
-        return enc
+        return sinusoidal_features(tau.unsqueeze(-1), self.div_term, dtype=tau.dtype)
 
     def intensity(self, params: torch.Tensor, tau: torch.Tensor) -> torch.Tensor:
         x = torch.cat([params, self.time_encode(tau.to(params.dtype))], dim=-1)
@@ -437,6 +439,8 @@ class CTLSTMHead(IntensityHead):
     The parameters are the right-limit state ``(c, c_bar, delta, o)`` after each event
     (width ``4 H``); ``lambda(tau) = softplus_beta(W h(tau))`` with ``h(tau)`` the decayed state.
     """
+
+    params_are_left_state = True
 
     def __init__(self, hidden_dim: int, num_event_types: int):
         super().__init__(4 * hidden_dim, num_event_types)
@@ -457,7 +461,19 @@ class CTLSTMHead(IntensityHead):
         return _interval_trapezoid()
 
 
-class ODEHead(IntensityHead):
+class _EncoderBoundHead:
+    """Mixin of heads that evaluate through their encoder (a flow or a state evolution).
+
+    The encoder is kept outside ``_modules``, so its weights appear once in a state dict.
+    """
+
+    def bind(self, encoder):
+        """Attach the encoder that defines the evolution; returns ``self``."""
+        self.__dict__["_encoder"] = encoder
+        return self
+
+
+class ODEHead(_EncoderBoundHead, IntensityHead):
     """Neural-ODE head: flow the post-event state to the query time, then read out the rates.
 
     The parameters are the right-limit state ``h`` after each event (width ``hidden_dim``);
@@ -473,6 +489,8 @@ class ODEHead(IntensityHead):
         readout_hidden: Hidden width of the ``"mlp"`` readout.
     """
 
+    params_are_left_state = True
+
     def __init__(self, hidden_dim: int, num_event_types: int, readout: str = "linear", readout_hidden: int = 64):
         super().__init__(hidden_dim, num_event_types)
         if readout == "linear":
@@ -484,11 +502,6 @@ class ODEHead(IntensityHead):
         else:
             raise ValueError(f"readout must be 'linear' or 'mlp', got '{readout}'.")
         self.softplus = ScaledSoftplus(num_event_types)
-
-    def bind(self, encoder) -> "ODEHead":
-        """Attach the encoder whose ``evolve`` defines the flow; returns ``self``."""
-        self.__dict__["_encoder"] = encoder
-        return self
 
     def forward(self, h: torch.Tensor) -> torch.Tensor:
         return h

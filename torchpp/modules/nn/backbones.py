@@ -101,8 +101,11 @@ def selective_scan_reference(
     return y if D is None else y + u * D
 
 
-def _scan_linear(a: torch.Tensor, b: torch.Tensor, h0: torch.Tensor) -> torch.Tensor:
-    """States of ``h_l = a_l h_{l-1} + b_l`` from ``h_{-1} = h0`` by a log-step scan; ``a, b: (b, n, d, N)``, ``h0: (b, d, N)``."""
+def linear_scan(a: torch.Tensor, b: torch.Tensor, h0: torch.Tensor) -> torch.Tensor:
+    """States of ``h_l = a_l h_{l-1} + b_l`` from ``h_{-1} = h0`` by a log-step scan.
+
+    ``a, b``: ``(batch, n, *state)``, ``h0``: ``(batch, *state)``; real or complex. Returns ``(batch, n, *state)``.
+    """
     b = torch.cat([a[:, :1] * h0.unsqueeze(1) + b[:, :1], b[:, 1:]], dim=1)
     n = a.shape[1]
     k = 1
@@ -116,7 +119,7 @@ def _scan_linear(a: torch.Tensor, b: torch.Tensor, h0: torch.Tensor) -> torch.Te
 def _scan_chunk(u, delta, A, B, C, h, zoh):
     """One chunk of the parallel scan: ``(y, last state)``."""
     dA, dBu = _discretise(u, delta, A, B, zoh)
-    hs = _scan_linear(dA, dBu, h)  # (b, n, d, N)
+    hs = linear_scan(dA, dBu, h)  # (b, n, d, N)
     return (hs * C.unsqueeze(2)).sum(-1), hs[:, -1]
 
 
