@@ -95,6 +95,18 @@ arch:
     T_factor: 1.25
 ```
 
+A model preset and the Python defaults can differ. `create_model("nhp", D)` and
+`train.py -c model/nhp` use different numbers of numerical integration points (100 versus 20), and
+the spline-baseline presets use `baseline.T_factor: 1.25` where the dataclass default is 1.0. In
+total 17 of the model presets set an `arch` value that differs from the arch dataclass default
+(`T_factor`, `head.num_bins`, `ci.n_points`, `ci.chunk_size`). Results from the command line and from
+the Python API are comparable only when the arch fields are set explicitly. A test
+(`tests/unit/test_preset_defaults_pinned.py`) lists the differences, so a new one has to be added on
+purpose.
+
+String-valued fields with a fixed set of values (`training.optimizer`, `training.scheduler_type`,
+`batching.truncation_strategy`) are checked when the config is loaded and again when `fit` starts.
+
 `data/<name>.yaml` sets `dataset_type` and the `dataset:` dict that the loader for that type
 expects. The registered loaders and their schemas are in
 [`torchpp/data/registry.py`](../torchpp/data/registry.py).

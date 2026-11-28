@@ -18,11 +18,11 @@ A field the selected model does not have raises a ``ValueError`` that lists the 
 from __future__ import annotations
 
 import dataclasses
-import warnings
-import difflib
 import typing
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Union
+
+from torchpp.training._schema import ConfigError, check_type, did_you_mean, rename_deprecated_key
 
 
 # ---------------------------------------------------------------------------
@@ -609,95 +609,6 @@ class EditTPPArchConfig(ArchConfig):
     eval_seed: int = 0
 
 
-# ---------------------------------------------------------------------------
-# Building and validating
-# ---------------------------------------------------------------------------
-
-
-def field_names(cls: type, prefix: str = "") -> list[str]:
-    """Dotted names of every leaf field of an arch config class."""
-    hints = typing.get_type_hints(cls)
-    names = []
-    for f in dataclasses.fields(cls):
-        if dataclasses.is_dataclass(hints[f.name]):
-            names.extend(field_names(hints[f.name], f"{prefix}{f.name}."))
-        else:
-            names.append(f"{prefix}{f.name}")
-    return names
-
-
-def _section_build(cls: type, values: dict, path: str, model_type: str) -> Any:
-    from torchpp.training.config_utils import ConfigError, _check_type
-
-    hints = typing.get_type_hints(cls)
-    known = {f.name: f for f in dataclasses.fields(cls)}
-    kwargs = {}
-    for key, value in values.items():
-        if key not in known:
-            dotted = f"{path}{key}"
-            valid = field_names(cls, path)
-            close = difflib.get_close_matches(dotted, valid, n=1, cutoff=0.75)
-            hint = f" Did you mean '{close[0]}'?" if close else ""
-            raise ValueError(
-                f"model_type '{model_type}' has no architecture field '{dotted}'.{hint} "
-                f"Valid fields: {', '.join(valid)}."
-            )
-        ann = hints[key]
-        if dataclasses.is_dataclass(ann):
-            if dataclasses.is_dataclass(value):
-                value = dataclasses.asdict(value)
-            if not isinstance(value, dict):
-                raise ValueError(f"'{path}{key}' must be a mapping of {ann.__name__} fields, got {value!r}.")
-            kwargs[key] = _section_build(ann, value, f"{path}{key}.", model_type)
-        else:
-            try:
-                _check_type(value, ann, f"{path}{key}")
-            except ConfigError as exc:
-                raise ValueError(str(exc)) from exc
-            kwargs[key] = dict(value) if isinstance(value, dict) else value
-    return cls(**kwargs)
-
-
-def build_arch(model_type: str, values: Union[None, dict, ArchConfig] = None, prefix: str = "arch.") -> ArchConfig:
-    """The architecture config of ``model_type`` from a (nested) dict, a config, or None (defaults).
-
-    Raises:
-        ValueError: A field the model does not have, or a value of the wrong type.
-    """
-    from torchpp.training.registry import MODEL_REGISTRY, resolve_model_type
-
-    model_type = resolve_model_type(model_type)
-    cls = MODEL_REGISTRY[model_type].config_cls
-    if values is None:
-        return cls()
-    if dataclasses.is_dataclass(values):
-        if type(values) is cls:
-            return values
-        values = dataclasses.asdict(values)
-    values = dict(values)
-    if "clamping_fn" in values and "link" in {f.name for f in dataclasses.fields(cls)}:
-        warnings.warn(f"`{prefix}clamping_fn` is deprecated; use `{prefix}link`.", DeprecationWarning, stacklevel=2)
-        values.setdefault("link", values.pop("clamping_fn"))
-    return _section_build(cls, values, prefix, model_type)
-
-
-def merge_arch(model_type: str, arch: ArchConfig, overrides: dict) -> ArchConfig:
-    """``arch`` with (nested) ``overrides`` applied, validated like :func:`build_arch`."""
-
-    def merge(base: dict, new: dict) -> dict:
-        out = dict(base)
-        for key, value in new.items():
-            out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
-        return out
-
-    return build_arch(model_type, merge(dataclasses.asdict(arch), overrides))
-
-
-def arch_dict(arch: ArchConfig) -> dict:
-    """Plain nested dict of an arch config (for checkpoints and printing)."""
-    return dataclasses.asdict(arch)
-
-
 @dataclass
 class UFMTPPArchConfig(ArchConfig):
     """UFM-TPP (generative, marked, fixed-count forecasting). ``iet_scale`` defaults to the training data."""
@@ -722,3 +633,88 @@ class UFMTPPArchConfig(ArchConfig):
     position_embedding: bool = False
     """Embed the index of the future event (a deviation from the paper)."""
     min_context: int = 1
+
+
+# ---------------------------------------------------------------------------
+# Building and validating
+# ---------------------------------------------------------------------------
+
+
+def field_names(cls: type, prefix: str = "") -> list[str]:
+    """Dotted names of every leaf field of an arch config class."""
+    hints = typing.get_type_hints(cls)
+    names = []
+    for f in dataclasses.fields(cls):
+        if dataclasses.is_dataclass(hints[f.name]):
+            names.extend(field_names(hints[f.name], f"{prefix}{f.name}."))
+        else:
+            names.append(f"{prefix}{f.name}")
+    return names
+
+
+def _section_build(cls: type, values: dict, path: str, model_type: str) -> Any:
+    hints = typing.get_type_hints(cls)
+    known = {f.name: f for f in dataclasses.fields(cls)}
+    kwargs = {}
+    for key, value in values.items():
+        if key not in known:
+            dotted = f"{path}{key}"
+            valid = field_names(cls, path)
+            hint = did_you_mean(dotted, valid, cutoff=0.75)
+            raise ValueError(
+                f"model_type '{model_type}' has no architecture field '{dotted}'.{hint} "
+                f"Valid fields: {', '.join(valid)}."
+            )
+        ann = hints[key]
+        if dataclasses.is_dataclass(ann):
+            if dataclasses.is_dataclass(value):
+                value = dataclasses.asdict(value)
+            if not isinstance(value, dict):
+                raise ValueError(f"'{path}{key}' must be a mapping of {ann.__name__} fields, got {value!r}.")
+            kwargs[key] = _section_build(ann, value, f"{path}{key}.", model_type)
+        else:
+            try:
+                check_type(value, ann, f"{path}{key}")
+            except ConfigError as exc:
+                raise ValueError(str(exc)) from exc
+            kwargs[key] = dict(value) if isinstance(value, dict) else value
+    return cls(**kwargs)
+
+
+def build_arch(model_type: str, values: Union[None, dict, ArchConfig] = None, prefix: str = "arch.") -> ArchConfig:
+    """The architecture config of ``model_type`` from a (nested) dict, a config, or None (defaults).
+
+    Raises:
+        ValueError: A field the model does not have, or a value of the wrong type.
+    """
+    from torchpp.training.registry import MODEL_REGISTRY, resolve_model_type
+
+    model_type = resolve_model_type(model_type)
+    cls = MODEL_REGISTRY[model_type].config_cls
+    if values is None:
+        return cls()
+    if dataclasses.is_dataclass(values):
+        if type(values) is cls:
+            return values
+        values = dataclasses.asdict(values)
+    values = dict(values)
+    if "clamping_fn" in values and "link" in {f.name for f in dataclasses.fields(cls)}:
+        rename_deprecated_key(values, "clamping_fn", "link", prefix=prefix, stacklevel=2)
+    return _section_build(cls, values, prefix, model_type)
+
+
+def merge_arch(model_type: str, arch: ArchConfig, overrides: dict) -> ArchConfig:
+    """``arch`` with (nested) ``overrides`` applied, validated like :func:`build_arch`."""
+
+    def merge(base: dict, new: dict) -> dict:
+        out = dict(base)
+        for key, value in new.items():
+            out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+        return out
+
+    return build_arch(model_type, merge(dataclasses.asdict(arch), overrides))
+
+
+def arch_dict(arch: ArchConfig) -> dict:
+    """Plain nested dict of an arch config (for checkpoints and printing)."""
+    return dataclasses.asdict(arch)

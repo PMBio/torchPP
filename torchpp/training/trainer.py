@@ -35,7 +35,7 @@ from torchpp.utils.validation import is_validating, set_validation
 from omegaconf import MISSING
 
 from torchpp.training.arch import ArchConfig
-from torchpp.training.config import BatchingConfig, FitConfig, TrainingConfig
+from torchpp.training.config import BatchingConfig, FitConfig, TrainingConfig, check_choices
 from torchpp.training.training_helpers import make_collate_fns, make_train_val_dataloaders
 from torchpp.utils.compile_utils import unwrap_compiled
 
@@ -105,27 +105,32 @@ def _save_checkpoint(path: Path, **state: Any) -> None:
         torch.save(state, tmp)
         os.replace(tmp, path)
     except Exception as e:  # noqa: BLE001 — checkpointing must never kill training
-        print(f"  WARNING: checkpoint write to {path} failed ({e}); continuing without it.")
+        warnings.warn(f"checkpoint write to {path} failed ({e}); continuing without it.", RuntimeWarning, stacklevel=2)
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
 
 
-def _load_checkpoint(path: Path, model, optim, scheduler, device) -> Optional[dict]:
-    """Restore model/optimiser/scheduler in place from ``path``; return the bookkeeping
-    state (global_step, epoch, best_val_ll, …), or ``None`` if no checkpoint exists."""
+def _load_checkpoint(path: Path, model, optim, scheduler, device, optimizer: str = "adamw") -> Optional[dict]:
+    """Restore model/optimiser (and scheduler, if given) in place from ``path``; return the bookkeeping
+    state (global_step, epoch, best_val_ll, …), or ``None`` if no checkpoint exists.
+
+    ``optimizer`` is the optimiser tag the loop runs with; a checkpoint written by another one is refused.
+    """
     if not path.exists():
         return None
     ckpt = torch.load(path, map_location=device)
-    if ckpt.get("optimizer", "adamw") != "adamw":
-        raise ValueError(f"{path} was written by the {ckpt['optimizer']!r} optimiser; cannot resume it with 'adamw'.")
+    written_by = ckpt.get("optimizer", "adamw")
+    if written_by != optimizer:
+        raise ValueError(f"{path} was written by the {written_by!r} optimiser; cannot resume it with {optimizer!r}.")
     _unwrap(model).load_state_dict(ckpt["model"])
     saved, active = ckpt.get("objective", "mle"), getattr(_unwrap(model), "objective", "mle")
     if saved != active:
-        warnings.warn(f"{path} was written under objective {saved!r}; resuming under {active!r}.")
+        warnings.warn(f"{path} was written under objective {saved!r}; resuming under {active!r}.", stacklevel=2)
     optim.load_state_dict(ckpt["optim"])
-    scheduler.load_state_dict(ckpt["scheduler"])
+    if scheduler is not None:
+        scheduler.load_state_dict(ckpt["scheduler"])
     if ckpt.get("rng_cpu") is not None:
         torch.set_rng_state(ckpt["rng_cpu"].cpu())
     if device.type == "cuda" and ckpt.get("rng_cuda") is not None:
@@ -241,6 +246,177 @@ def make_scheduler(optim: torch.optim.Optimizer, training) -> torch.optim.lr_sch
 
 
 # ---------------------------------------------------------------------------
+# Shared loop machinery
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _LoopOptions:
+    """Options of one optimisation loop that are independent of the optimiser (see :func:`fit`).
+
+    ``check_train_stream`` / ``check_val_stream``: the data could not be checked up front (a
+    dataloader or iterable dataset), so the value checks stay on during the first epoch of the
+    training data and the first validation pass.
+    """
+
+    wandb_run: Any = None
+    profiler: Any = None
+    checkpoint_path: Optional[Path] = None
+    resume: bool = False
+    checkpoint_freq: int = 0
+    verbose: bool = True
+    validate_every_step: bool = False
+    check_train_stream: bool = False
+    check_val_stream: bool = False
+
+    def log(self, *args, **kwargs) -> None:
+        if self.verbose:
+            print(*args, **kwargs)
+
+
+class _LoopState:
+    """Bookkeeping shared by the AdamW and L-BFGS loops: counters, validation, early stopping, resume and finish.
+
+    A loop owns its optimiser step. This object owns everything around it, so validation, early-stopping
+    and checkpoint semantics exist once. ``optimizer`` (``"adamw"`` or ``"lbfgs"``) selects the layout of the
+    resume checkpoint and the optimiser tag it accepts.
+    """
+
+    def __init__(self, model, config: FitConfig, opts: _LoopOptions, test_events: Optional[DataLoader], optimizer: str):
+        self.model, self.t, self.opts, self.test_events, self.optimizer = model, config.training, opts, test_events, optimizer
+        self.device = config.device
+        self.validating = is_validating()
+        self.lbl, self.stem, self.sign = _quantity(model)
+        self.likelihoods: list[float] = []
+        self.test_likelihoods: list[float] = []
+        self.global_step = 0
+        self.epoch = 0
+        self.best_val_ll: float = float("-inf")
+        self.best_model_state = None
+        self.early_stop_counter = 0
+        self.early_stopping_triggered = False
+
+    def resume(self, optim, scheduler=None) -> None:
+        """Continue from ``opts.checkpoint_path`` when ``opts.resume`` is set and the file exists."""
+        opts, log = self.opts, self.opts.log
+        if not (opts.resume and opts.checkpoint_path is not None):
+            return
+        ckpt = _load_checkpoint(
+            opts.checkpoint_path, self.model, optim, scheduler, torch.device(self.device), optimizer=self.optimizer
+        )
+        if ckpt is None:
+            log(f"\n  save.resume=true but no checkpoint at {opts.checkpoint_path}; starting fresh.")
+            return
+        self.global_step = ckpt["global_step"]
+        if self.optimizer == "adamw":
+            self.epoch = ckpt["epoch"]
+        self.best_val_ll = ckpt["best_val_ll"]
+        self.best_model_state = ckpt["best_model_state"]
+        self.early_stop_counter = ckpt["early_stop_counter"]
+        self.likelihoods = ckpt.get("likelihoods", [])
+        self.test_likelihoods = ckpt.get("test_likelihoods", [])
+        log(f"\n  Resumed from {opts.checkpoint_path} at step {self.global_step} "
+            f"(best val {self.lbl} = {self.sign * self.best_val_ll:.6f}).")
+
+    def log_train(self, last_ll: float) -> None:
+        """Send the per-step training quantity to W&B."""
+        if self.opts.wandb_run is not None and wandb is not None:
+            wandb.log({f"train/{self.stem}": self.sign * last_ll}, step=self.global_step)
+
+    def validate(self) -> None:
+        """One validation pass: log, W&B, best-weights copy and the early-stopping transition."""
+        t, log, lbl, sign = self.t, self.opts.log, self.lbl, self.sign
+        if self.opts.check_val_stream:  # the first validation pass checks the streamed data
+            set_validation(self.validating)
+            self.opts.check_val_stream = False
+        current_val_ll, n_nonfinite_val = _aggregate_val_ll(self.model, self.test_events, self.device)
+        if n_nonfinite_val > 0:
+            warnings.warn(
+                f"{n_nonfinite_val} non-finite val contribution(s) at step "
+                f"{self.global_step}; excluded from the val {lbl}.",
+                RuntimeWarning,
+                stacklevel=5 + (self.optimizer == "lbfgs"),  # the caller of fit()
+            )
+        log(f" Step {self.global_step}, Val {lbl} (per event): {sign * current_val_ll}")
+        self.test_likelihoods.append(current_val_ll)
+        if self.opts.wandb_run is not None and wandb is not None:
+            wandb.log({f"val/{self.stem}": sign * current_val_ll}, step=self.global_step)
+
+        self.best_val_ll, improved, self.early_stop_counter, triggered = _early_stopping_step(
+            current_val_ll,
+            self.best_val_ll,
+            self.early_stop_counter,
+            t.early_stopping_min_delta,
+            t.early_stopping_patience,
+        )
+        if improved:
+            self.best_model_state = {k: v.cpu().clone() for k, v in _unwrap(self.model).state_dict().items()}
+            log(f"   → New best val {lbl}: {sign * self.best_val_ll:.6f}  (best weights kept in memory)")
+        elif not math.isfinite(current_val_ll):
+            log(f"   → Non-finite val {lbl}; uninformative eval (best-val and patience unchanged).")
+        elif t.early_stopping_patience > 0:
+            log(f"   → No improvement ({self.early_stop_counter}/{t.early_stopping_patience})")
+        if triggered:
+            log(f"\nEarly stopping triggered at step {self.global_step} (patience={t.early_stopping_patience}).")
+            self.early_stopping_triggered = True
+
+    def end_of_step(self, optim, scheduler=None) -> None:
+        """Count the step, advance the profiler and write the periodic resume checkpoint."""
+        self.global_step += 1
+        if self.opts.profiler is not None:
+            self.opts.profiler.step()
+        self._maybe_checkpoint(optim, scheduler)
+
+    def _maybe_checkpoint(self, optim, scheduler) -> None:
+        o = self.opts
+        if o.checkpoint_freq > 0 and o.checkpoint_path is not None and self.global_step % o.checkpoint_freq == 0:
+            self.write_checkpoint(optim, scheduler)
+
+    def write_checkpoint(self, optim, scheduler=None) -> None:
+        """Write the resume checkpoint. Layouts: AdamW adds scheduler, epoch and RNG state; L-BFGS tags the optimiser."""
+        base = _unwrap(self.model)
+        adamw = self.optimizer == "adamw"
+        state: dict[str, Any] = {} if adamw else {"optimizer": self.optimizer}
+        state["model"] = base.state_dict()
+        state["optim"] = optim.state_dict()
+        if adamw:
+            state["scheduler"] = scheduler.state_dict()
+        state["global_step"] = self.global_step
+        if adamw:
+            state["epoch"] = self.epoch
+        state.update(
+            best_val_ll=self.best_val_ll,
+            best_model_state=self.best_model_state,
+            early_stop_counter=self.early_stop_counter,
+            likelihoods=self.likelihoods,
+            test_likelihoods=self.test_likelihoods,
+            objective=getattr(base, "objective", "mle"),
+        )
+        if adamw:
+            state["rng_cpu"] = torch.get_rng_state()
+            state["rng_cuda"] = torch.cuda.get_rng_state_all() if torch.device(self.device).type == "cuda" else None
+        _save_checkpoint(self.opts.checkpoint_path, **state)
+
+    def finish(self) -> FitResult:
+        """Drop the resume checkpoint, restore the best weights and build the :class:`FitResult`."""
+        o = self.opts
+        # A clean exit (finished or early-stopped) drops the resume checkpoint, so launching the
+        # finished job again does not continue it. A wall-clock kill leaves it for resume.
+        if o.checkpoint_freq > 0 and o.checkpoint_path is not None and o.checkpoint_path.exists():
+            o.checkpoint_path.unlink()
+        if self.best_model_state is not None:
+            _unwrap(self.model).load_state_dict(self.best_model_state)
+            o.log(f"\nRestored best model (val {self.lbl} = {self.sign * self.best_val_ll:.6f}).")
+        return FitResult(
+            model=self.model,
+            best_val_ll=self.best_val_ll if math.isfinite(self.best_val_ll) else None,
+            train_ll=self.likelihoods,
+            val_ll=self.test_likelihoods,
+            steps=self.global_step,
+        )
+
+
+# ---------------------------------------------------------------------------
 # Training loop
 # ---------------------------------------------------------------------------
 
@@ -250,41 +426,15 @@ def _train_loop(
     events_batch: DataLoader,
     config: FitConfig,
     test_events: Optional[DataLoader] = None,
-    wandb_run=None,
-    profiler=None,
-    checkpoint_path: Optional[Path] = None,
-    resume: bool = False,
-    checkpoint_freq: int = 0,
-    verbose: bool = True,
-    validate_every_step: bool = False,
-    check_train_stream: bool = False,
-    check_val_stream: bool = False,
+    *,
+    opts: _LoopOptions,
 ) -> FitResult:
-    """Optimisation loop behind :func:`fit` (data already in dataloaders).
-
-    ``check_train_stream`` / ``check_val_stream``: the data could not be checked up front (a
-    dataloader or iterable dataset), so the value checks stay on during the first epoch of the
-    training data and the first validation pass.
-    """
+    """Optimisation loop behind :func:`fit` (data already in dataloaders); ``opts`` as in :class:`_LoopOptions`."""
     if config.training.optimizer == "lbfgs":
-        return _lbfgs_loop(
-            model,
-            events_batch,
-            config,
-            test_events=test_events,
-            wandb_run=wandb_run,
-            profiler=profiler,
-            checkpoint_path=checkpoint_path,
-            resume=resume,
-            checkpoint_freq=checkpoint_freq,
-            verbose=verbose,
-            validate_every_step=validate_every_step,
-            check_train_stream=check_train_stream,
-            check_val_stream=check_val_stream,
-        )
+        return _lbfgs_loop(model, events_batch, config, test_events=test_events, opts=opts)
     if config.training.optimizer != "adamw":
         raise ValueError(f"Unknown optimizer {config.training.optimizer!r}; expected 'adamw' or 'lbfgs'.")
-    log = print if verbose else (lambda *args, **kwargs: None)
+    log = opts.log
     device = config.device
     model = model.to(device=device)
     model.train()
@@ -295,74 +445,34 @@ def _train_loop(
     )
     scheduler = make_scheduler(optim, config.training)
 
-    lbl, stem, sign = _quantity(model)
-    likelihoods: list[float] = []
-    test_likelihoods: list[float] = []
+    st = _LoopState(model, config, opts, test_events, "adamw")
+    lbl, sign = st.lbl, st.sign
     last_ll = 0.0
     ll_window: deque[float] = deque(maxlen=_LL_MA_WINDOW)
-    global_step = 0
-    epoch = 0
-
-    best_val_ll: float = float("-inf")
-    best_model_state = None
-    early_stop_counter: int = 0
-    early_stopping_triggered: bool = False
-
-    if resume and checkpoint_path is not None:
-        ckpt = _load_checkpoint(checkpoint_path, model, optim, scheduler, torch.device(device))
-        if ckpt is not None:
-            global_step = ckpt["global_step"]
-            epoch = ckpt["epoch"]
-            best_val_ll = ckpt["best_val_ll"]
-            best_model_state = ckpt["best_model_state"]
-            early_stop_counter = ckpt["early_stop_counter"]
-            likelihoods = ckpt.get("likelihoods", [])
-            test_likelihoods = ckpt.get("test_likelihoods", [])
-            log(f"\n  Resumed from {checkpoint_path} at step {global_step} "
-                  f"(best val {lbl} = {sign * best_val_ll:.6f}).")
-        else:
-            log(f"\n  save.resume=true but no checkpoint at {checkpoint_path}; starting fresh.")
+    st.resume(optim, scheduler)
 
     accumulate_gradients = config.batching.accumulate_gradients
     log(f"\n  Fixed gradient accumulation: {accumulate_gradients} steps")
 
-    def _write_checkpoint() -> None:
-        _save_checkpoint(
-            checkpoint_path,
-            model=_unwrap(model).state_dict(),
-            optim=optim.state_dict(),
-            scheduler=scheduler.state_dict(),
-            global_step=global_step,
-            epoch=epoch,
-            best_val_ll=best_val_ll,
-            best_model_state=best_model_state,
-            early_stop_counter=early_stop_counter,
-            likelihoods=likelihoods,
-            test_likelihoods=test_likelihoods,
-            objective=getattr(_unwrap(model), "objective", "mle"),
-            rng_cpu=torch.get_rng_state(),
-            rng_cuda=torch.cuda.get_rng_state_all() if torch.device(device).type == "cuda" else None,
-        )
-
-    progress_bar = tqdm(total=config.training.num_steps, initial=global_step, disable=not verbose)
+    progress_bar = tqdm(total=config.training.num_steps, initial=st.global_step, disable=not opts.verbose)
     # The dataloader is not fast-forwarded on resume: it restarts from a fresh shuffle.
     data_iter = iter(events_batch)
 
     # fit() checks the data once up front; per-step value checks run only when asked
     # (they force host syncs).
-    validating = is_validating()
-    while global_step < config.training.num_steps:
+    validating = st.validating
+    while st.global_step < config.training.num_steps:
         optim.zero_grad()
         accumulated_ll = 0.0
         accumulated_events = 0
 
-        set_validation(validating and (validate_every_step or (check_train_stream and epoch == 0)))
+        set_validation(validating and (opts.validate_every_step or (opts.check_train_stream and st.epoch == 0)))
         for _ in range(accumulate_gradients):
             try:
                 batch = next(data_iter)
             except StopIteration:
-                epoch += 1
-                log(f"Starting epoch {epoch}...")
+                st.epoch += 1
+                log(f"Starting epoch {st.epoch}...")
                 data_iter = iter(events_batch)
                 batch = next(data_iter)
 
@@ -391,90 +501,33 @@ def _train_loop(
         grads = [torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None]
         grad_ok = not grads or bool(torch.stack(grads).all())  # one host sync
         if not grad_ok:
-            print(f"  WARNING: NaN/Inf gradient at step {global_step}, skipping optimizer step.")
+            warnings.warn(
+                f"NaN/Inf gradient at step {st.global_step}, skipping optimizer step.", RuntimeWarning, stacklevel=4
+            )
             optim.zero_grad()
         else:
             optim.step()
         scheduler.step()
 
         last_ll = accumulated_ll / max(accumulated_events, 1)
-        likelihoods.append(last_ll)
+        st.likelihoods.append(last_ll)
         ll_window.append(last_ll)
         ll_ma = sum(ll_window) / len(ll_window)
-
-        if wandb_run is not None and wandb is not None:
-            wandb.log({f"train/{stem}": sign * last_ll}, step=global_step)
+        st.log_train(last_ll)
 
         if test_events is not None and (
-            global_step % config.training.eval_freq == 0 or global_step == config.training.num_steps - 1
+            st.global_step % config.training.eval_freq == 0 or st.global_step == config.training.num_steps - 1
         ):
-            if check_val_stream:  # the first validation pass checks the streamed data
-                set_validation(validating)
-                check_val_stream = False
-            current_val_ll, n_nonfinite_val = _aggregate_val_ll(model, test_events, device)
-            if n_nonfinite_val > 0:
-                print(
-                    f"  WARNING: {n_nonfinite_val} non-finite val contribution(s) at step "
-                    f"{global_step}; excluded from the val {lbl}."
-                )
-            log(f" Step {global_step}, Val {lbl} (per event): {sign * current_val_ll}")
-            test_likelihoods.append(current_val_ll)
+            st.validate()
 
-            if wandb_run is not None and wandb is not None:
-                wandb.log({f"val/{stem}": sign * current_val_ll}, step=global_step)
-
-            best_val_ll, improved, early_stop_counter, triggered = _early_stopping_step(
-                current_val_ll,
-                best_val_ll,
-                early_stop_counter,
-                config.training.early_stopping_min_delta,
-                config.training.early_stopping_patience,
-            )
-            if improved:
-                best_model_state = {k: v.cpu().clone() for k, v in _unwrap(model).state_dict().items()}
-                log(f"   → New best val {lbl}: {sign * best_val_ll:.6f}  (best weights kept in memory)")
-            elif not math.isfinite(current_val_ll):
-                log(f"   → Non-finite val {lbl}; uninformative eval (best-val and patience unchanged).")
-            elif config.training.early_stopping_patience > 0:
-                log(f"   → No improvement ({early_stop_counter}/{config.training.early_stopping_patience})")
-            if triggered:
-                log(
-                    f"\nEarly stopping triggered at step {global_step} "
-                    f"(patience={config.training.early_stopping_patience})."
-                )
-                early_stopping_triggered = True
-
-        global_step += 1
-        progress_bar.set_postfix(epoch=epoch, **{f"{lbl}_ma50": f"{sign * ll_ma:.4f}"}, refresh=True)
+        progress_bar.set_postfix(epoch=st.epoch, **{f"{lbl}_ma50": f"{sign * ll_ma:.4f}"}, refresh=True)
         progress_bar.update(1)
-
-        if profiler is not None:
-            profiler.step()
-
-        if checkpoint_freq > 0 and checkpoint_path is not None and global_step % checkpoint_freq == 0:
-            _write_checkpoint()
-
-        if early_stopping_triggered:
+        st.end_of_step(optim, scheduler)
+        if st.early_stopping_triggered:
             break
 
     progress_bar.close()
-
-    # A clean exit (finished or early-stopped) drops the resume checkpoint, so launching the
-    # finished job again does not continue it. A wall-clock kill leaves it for resume.
-    if checkpoint_freq > 0 and checkpoint_path is not None and checkpoint_path.exists():
-        checkpoint_path.unlink()
-
-    if best_model_state is not None:
-        _unwrap(model).load_state_dict(best_model_state)
-        log(f"\nRestored best model (val {lbl} = {sign * best_val_ll:.6f}).")
-
-    return FitResult(
-        model=model,
-        best_val_ll=best_val_ll if math.isfinite(best_val_ll) else None,
-        train_ll=likelihoods,
-        val_ll=test_likelihoods,
-        steps=global_step,
-    )
+    return st.finish()
 
 
 # ---------------------------------------------------------------------------
@@ -521,7 +574,7 @@ def _check_lbfgs_model(model: TemporalPointProcess, config: FitConfig) -> None:
     if config.batching.max_sequence_length is not None and config.batching.truncation_strategy == "random":
         raise ValueError("optimizer='lbfgs' needs a deterministic objective; random truncation is not allowed.")
     if any(isinstance(m, torch.nn.Dropout) and m.p > 0 for m in model.modules()):
-        warnings.warn("optimizer='lbfgs' with dropout: the objective is stochastic and the line search may fail.")
+        warnings.warn("optimizer='lbfgs' with dropout: the objective is stochastic and the line search may fail.", stacklevel=6)
     t, b = config.training, config.batching
     ignored = []
     if t.scheduler_type != "none":
@@ -533,7 +586,7 @@ def _check_lbfgs_model(model: TemporalPointProcess, config: FitConfig) -> None:
     if b.accumulate_gradients != 1:
         ignored.append(f"accumulate_gradients={b.accumulate_gradients}")
     if ignored:
-        warnings.warn(f"optimizer='lbfgs' ignores: {', '.join(ignored)}.")
+        warnings.warn(f"optimizer='lbfgs' ignores: {', '.join(ignored)}.", stacklevel=6)
 
 
 def _lbfgs_loop(
@@ -541,15 +594,8 @@ def _lbfgs_loop(
     events_batch: DataLoader,
     config: FitConfig,
     test_events: Optional[DataLoader] = None,
-    wandb_run=None,
-    profiler=None,
-    checkpoint_path: Optional[Path] = None,
-    resume: bool = False,
-    checkpoint_freq: int = 0,
-    verbose: bool = True,
-    validate_every_step: bool = False,
-    check_train_stream: bool = False,
-    check_val_stream: bool = False,
+    *,
+    opts: _LoopOptions,
 ) -> FitResult:
     """Full-batch L-BFGS counterpart of the AdamW loop (``training.optimizer="lbfgs"``).
 
@@ -560,7 +606,7 @@ def _lbfgs_loop(
     loop. A non-finite objective is returned as a finite penalty so the line search backtracks. The loop
     ends early once L-BFGS makes no further progress (gradient or change below tolerance).
     """
-    log = print if verbose else (lambda *args, **kwargs: None)
+    log = opts.log
     device = config.device
     model = model.to(device=device)
     _check_lbfgs_model(_unwrap(model), config)
@@ -578,36 +624,12 @@ def _lbfgs_loop(
     )
     loader = _lbfgs_train_loader(events_batch)
 
-    lbl, stem, sign = _quantity(model)
-    likelihoods: list[float] = []
-    test_likelihoods: list[float] = []
-    global_step = 0
-    best_val_ll: float = float("-inf")
-    best_model_state = None
-    early_stop_counter = 0
-    early_stopping_triggered = False
+    st = _LoopState(model, config, opts, test_events, "lbfgs")
+    lbl, sign = st.lbl, st.sign
+    st.resume(optim)
 
-    if resume and checkpoint_path is not None and checkpoint_path.exists():
-        ckpt = torch.load(checkpoint_path, map_location=device)
-        if ckpt.get("optimizer", "adamw") != "lbfgs":
-            raise ValueError(
-                f"{checkpoint_path} was written by the {ckpt.get('optimizer', 'adamw')!r} optimiser; "
-                "cannot resume it with 'lbfgs'."
-            )
-        _unwrap(model).load_state_dict(ckpt["model"])
-        optim.load_state_dict(ckpt["optim"])
-        global_step = ckpt["global_step"]
-        best_val_ll = ckpt["best_val_ll"]
-        best_model_state = ckpt["best_model_state"]
-        early_stop_counter = ckpt["early_stop_counter"]
-        likelihoods = ckpt.get("likelihoods", [])
-        test_likelihoods = ckpt.get("test_likelihoods", [])
-        log(f"\n  Resumed from {checkpoint_path} at step {global_step} (best val {lbl} = {sign * best_val_ll:.6f}).")
-    elif resume and checkpoint_path is not None:
-        log(f"\n  save.resume=true but no checkpoint at {checkpoint_path}; starting fresh.")
-
-    validating = is_validating()
-    set_validation(validating and (validate_every_step or check_train_stream))
+    validating = st.validating
+    set_validation(validating and (opts.validate_every_step or opts.check_train_stream))
     with torch.no_grad():
         n_batches = 0
         total_events = 0.0
@@ -654,94 +676,36 @@ def _lbfgs_loop(
     def func_evals() -> int:
         return optim.state[params[0]].get("func_evals", 0) if params else 0
 
-    def _write_checkpoint() -> None:
-        _save_checkpoint(
-            checkpoint_path,
-            optimizer="lbfgs",
-            model=_unwrap(model).state_dict(),
-            optim=optim.state_dict(),
-            global_step=global_step,
-            best_val_ll=best_val_ll,
-            best_model_state=best_model_state,
-            early_stop_counter=early_stop_counter,
-            likelihoods=likelihoods,
-            test_likelihoods=test_likelihoods,
-            objective=getattr(_unwrap(model), "objective", "mle"),
-        )
-
-    progress_bar = tqdm(total=t.num_steps, initial=global_step, disable=not verbose)
-    while global_step < t.num_steps:
+    progress_bar = tqdm(total=t.num_steps, initial=st.global_step, disable=not opts.verbose)
+    while st.global_step < t.num_steps:
         evals_before = func_evals()
         optim.step(closure)
-        set_validation(validating and validate_every_step)
+        set_validation(validating and opts.validate_every_step)
 
         last_ll = train_ll()
-        likelihoods.append(last_ll)
-        if wandb_run is not None and wandb is not None:
-            wandb.log({f"train/{stem}": sign * last_ll}, step=global_step)
+        st.likelihoods.append(last_ll)
+        st.log_train(last_ll)
 
         if state["nonfinite"] > 0 and func_evals() - evals_before <= 1:
             raise RuntimeError("L-BFGS objective is non-finite at the current parameters.")
         converged = func_evals() - evals_before <= 1  # one evaluation only: gradient below tolerance
 
         if test_events is not None and (
-            global_step % t.eval_freq == 0 or global_step == t.num_steps - 1 or converged
+            st.global_step % t.eval_freq == 0 or st.global_step == t.num_steps - 1 or converged
         ):
-            if check_val_stream:
-                set_validation(validating)
-                check_val_stream = False
-            current_val_ll, n_nonfinite_val = _aggregate_val_ll(model, test_events, device)
-            if n_nonfinite_val > 0:
-                print(
-                    f"  WARNING: {n_nonfinite_val} non-finite val contribution(s) at step "
-                    f"{global_step}; excluded from the val {lbl}."
-                )
-            log(f" Step {global_step}, Val {lbl} (per event): {sign * current_val_ll}")
-            test_likelihoods.append(current_val_ll)
-            if wandb_run is not None and wandb is not None:
-                wandb.log({f"val/{stem}": sign * current_val_ll}, step=global_step)
+            st.validate()
 
-            best_val_ll, improved, early_stop_counter, triggered = _early_stopping_step(
-                current_val_ll, best_val_ll, early_stop_counter, t.early_stopping_min_delta, t.early_stopping_patience
-            )
-            if improved:
-                best_model_state = {k: v.cpu().clone() for k, v in _unwrap(model).state_dict().items()}
-                log(f"   → New best val {lbl}: {sign * best_val_ll:.6f}  (best weights kept in memory)")
-            elif not math.isfinite(current_val_ll):
-                log(f"   → Non-finite val {lbl}; uninformative eval (best-val and patience unchanged).")
-            elif t.early_stopping_patience > 0:
-                log(f"   → No improvement ({early_stop_counter}/{t.early_stopping_patience})")
-            if triggered:
-                log(f"\nEarly stopping triggered at step {global_step} (patience={t.early_stopping_patience}).")
-                early_stopping_triggered = True
-
-        global_step += 1
         progress_bar.set_postfix(**{lbl: f"{sign * last_ll:.6f}"}, refresh=True)
         progress_bar.update(1)
-        if profiler is not None:
-            profiler.step()
-        if checkpoint_freq > 0 and checkpoint_path is not None and global_step % checkpoint_freq == 0:
-            _write_checkpoint()
+        st.end_of_step(optim)
         if converged:
-            log(f"\nL-BFGS converged at step {global_step}.")
+            log(f"\nL-BFGS converged at step {st.global_step}.")
             break
-        if early_stopping_triggered:
+        if st.early_stopping_triggered:
             break
 
     progress_bar.close()
-    if checkpoint_freq > 0 and checkpoint_path is not None and checkpoint_path.exists():
-        checkpoint_path.unlink()
-    if best_model_state is not None:
-        _unwrap(model).load_state_dict(best_model_state)
-        log(f"\nRestored best model (val {lbl} = {sign * best_val_ll:.6f}).")
-
-    return FitResult(
-        model=model,
-        best_val_ll=best_val_ll if math.isfinite(best_val_ll) else None,
-        train_ll=likelihoods,
-        val_ll=test_likelihoods,
-        steps=global_step,
-    )
+    return st.finish()
 
 
 def default_fit_config(
@@ -910,6 +874,7 @@ def fit(
     """
     config = copy.deepcopy(config) if config is not None else default_fit_config()
     _check_required(config)
+    check_choices(config)
     if device is not None:
         config.device = device
     if config.device == "auto":
@@ -1007,15 +972,17 @@ def _fit_impl(
             loader_train,
             config,
             test_events=loader_val,
-            wandb_run=wandb_run,
-            profiler=profiler,
-            checkpoint_path=Path(checkpoint_path) if checkpoint_path is not None else None,
-            resume=resume,
-            checkpoint_freq=checkpoint_freq,
-            verbose=verbose,
-            validate_every_step=validate_every_step,
-            check_train_stream=validating and stream_train,
-            check_val_stream=validating and stream_val,
+            opts=_LoopOptions(
+                wandb_run=wandb_run,
+                profiler=profiler,
+                checkpoint_path=Path(checkpoint_path) if checkpoint_path is not None else None,
+                resume=resume,
+                checkpoint_freq=checkpoint_freq,
+                verbose=verbose,
+                validate_every_step=validate_every_step,
+                check_train_stream=validating and stream_train,
+                check_val_stream=validating and stream_val,
+            ),
         )
     finally:
         set_validation(validating)

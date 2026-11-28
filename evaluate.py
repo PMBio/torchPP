@@ -34,7 +34,8 @@ from torchpp.training.config_utils import _split_argv, load_config, print_config
 from torchpp.training.dataset_registry import get_data_root
 from torchpp.training.model_factory import create_model
 from torchpp.training.training_helpers import load_test_dataset, print_test_split_note, eval_split_report
-from torchpp.utils.evaluation import evaluate_tpp, format_metrics
+from torchpp.evaluation.next_event import format_metrics
+from torchpp.experiment import eval_options, evaluate_split
 
 
 def _cli_keys(argv: list[str]) -> set[str]:
@@ -134,16 +135,7 @@ def run(argv: list[str]) -> None:
     print_test_split_note(test_report)
 
     print("\nEvaluating model on test set…")
-    metrics = evaluate_tpp(
-        model=model,
-        sequences=test_dataset,
-        device=config.device,
-        eval_batch_size=config.eval.eval_batch_size,
-        compute_marginals=config.eval.compute_marginal_type,
-        integrate_marginal_via_grid=config.eval.integrate_marginal_via_grid,
-        grid_points_per_unit_time=config.eval.grid_points_per_unit_time,
-        verbose=True,
-    )
+    metrics = evaluate_split(model, test_dataset, device=config.device, verbose=True, **eval_options(config.eval))
 
     print("\n" + "=" * 60)
     print("Test Evaluation Results:")

@@ -106,6 +106,14 @@ def _likelihood(model, sequences: Sequence[MVEventData]) -> float:
     return total
 
 
+def _record_iteration(model, sequences, history: List[float], it: int, tol: float, verbose: bool) -> bool:
+    """Append the likelihood after EM iteration ``it`` to ``history``; ``True`` once the gain is within ``tol``."""
+    history.append(_likelihood(model, sequences))
+    if verbose:
+        print(f"em iter {it}: ll = {history[-1]:.6f}")
+    return history[-1] - history[-2] <= tol * (abs(history[-1]) + 1.0)
+
+
 def _beta_update(beta, P, S, w_by_type, grid_n: int = 41, rounds: int = 6):
     """Maximise ``P log b - P log C(b) - b S`` per ``(d, k)`` (the profile of the expected complete-data
     log-likelihood over ``alpha = P / C(b)``) by shrinking log-grids around the incumbent."""
@@ -228,11 +236,8 @@ def _fit_basis_kernel(model, sequences, *, spline: bool, num_iters: int, tol: fl
         N = N.view(D, D, K + 1)[..., :K]
         h = torch.where(expo[None] > 0, N / expo[None].clamp_min(1e-300), h).clamp_min(_ALPHA_FLOOR)
         write_back()
-        history.append(_likelihood(model, sequences))
         iterations = it
-        if verbose:
-            print(f"em iter {it}: ll = {history[-1]:.6f}")
-        if history[-1] - history[-2] <= tol * (abs(history[-1]) + 1.0):
+        if _record_iteration(model, sequences, history, it, tol, verbose):
             converged = True
             break
     return {"history": history, "iterations": iterations, "converged": converged}
@@ -377,11 +382,8 @@ def fit_hawkes_em(
         comp = torch.stack([(-torch.expm1(-beta[:, k, None] * w_by_type[k])).sum(-1) for k in range(D)], dim=1)
         alpha = torch.where(comp > 0, P / comp.clamp_min(1e-300), alpha).clamp_min(_ALPHA_FLOOR)
         write_back()
-        history.append(_likelihood(model, sequences))
         iterations = it
-        if verbose:
-            print(f"em iter {it}: ll = {history[-1]:.6f}")
-        if history[-1] - history[-2] <= tol * (abs(history[-1]) + 1.0):
+        if _record_iteration(model, sequences, history, it, tol, verbose):
             converged = True
             break
     return {"history": history, "iterations": iterations, "converged": converged}

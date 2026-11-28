@@ -56,7 +56,6 @@ that declare their keys all raise a :class:`ConfigError`.
 from __future__ import annotations
 
 import dataclasses
-import warnings
 import random
 import os
 import sys
@@ -66,16 +65,14 @@ from typing import Any, Optional, Sequence, Type, TypeVar
 
 from omegaconf import DictConfig, OmegaConf
 
+from torchpp.training._schema import ConfigError, check_overrides, check_type as _check_type, did_you_mean, rename_deprecated_key
+
 T = TypeVar("T")
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-
-class ConfigError(ValueError):
-    """Invalid command line or configuration."""
 
 
 def _split_argv(argv: Sequence[str]) -> tuple[list[str], list[str], bool, bool]:
@@ -138,54 +135,17 @@ def _usage(configs_dir: Path, description: Optional[str] = None) -> str:
 def _check_keys(cfg: Any, dataclass_cls: type, prefix: str = "") -> None:
     """Raise for keys that are not fields of *dataclass_cls* (recursively)."""
     import dataclasses
-    import difflib
 
     hints = typing.get_type_hints(dataclass_cls)
     names = [f.name for f in dataclasses.fields(dataclass_cls)]
     for key in cfg:
         if key not in names:
-            close = difflib.get_close_matches(str(key), names, n=1)
-            hint = f" Did you mean '{prefix}{close[0]}'?" if close else ""
             where = f"section '{prefix[:-1]}'" if prefix else "the top level"
-            raise ConfigError(f"Unknown key '{prefix}{key}' in {where}.{hint}")
+            raise ConfigError(f"Unknown key '{prefix}{key}' in {where}.{did_you_mean(key, names, prefix=prefix)}")
         sub = hints.get(key)
         value = cfg[key]
         if dataclasses.is_dataclass(sub) and isinstance(value, DictConfig):
             _check_keys(value, sub, f"{prefix}{key}.")
-
-
-def _check_type(value: Any, annotation: Any, key: str) -> None:
-    """Raise when a scalar config value does not match its annotation."""
-    origin = typing.get_origin(annotation)
-    args = typing.get_args(annotation)
-    if origin is typing.Union:
-        if value is None and type(None) in args:
-            return
-        options = [a for a in args if a is not type(None)]
-        errors = []
-        for a in options:
-            try:
-                _check_type(value, a, key)
-                return
-            except ConfigError as e:
-                errors.append(e)
-        raise errors[0]
-    if origin is typing.Literal:
-        if value not in args:
-            raise ConfigError(f"'{key}' must be one of {list(args)}, got {value!r}.")
-        return
-    if annotation is bool:
-        ok = isinstance(value, bool)
-    elif annotation is int:
-        ok = isinstance(value, int) and not isinstance(value, bool)
-    elif annotation is float:
-        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
-    elif annotation is str:
-        ok = isinstance(value, str)
-    else:
-        return  # containers and other types are not checked here
-    if not ok:
-        raise ConfigError(f"'{key}' must be {annotation.__name__}, got {value!r}.")
 
 
 def _resolve_config_path(raw: str, configs_dir: Path) -> Path:
@@ -208,11 +168,8 @@ def _resolve_config_path(raw: str, configs_dir: Path) -> Path:
     for p in candidates:
         if p.is_file():
             return p
-    import difflib
-
     known = sorted(str(f.relative_to(configs_dir).with_suffix("")) for f in configs_dir.rglob("*.y*ml")) if configs_dir.is_dir() else []
-    close = difflib.get_close_matches(raw, known, n=1)
-    hint = f" Did you mean '{close[0]}'?" if close else " See --help for the presets."
+    hint = did_you_mean(raw, known) or " See --help for the presets."
     raise FileNotFoundError(f"Preset '{raw}' not found under {configs_dir}.{hint}")
 
 
@@ -225,10 +182,7 @@ def _rename_deprecated_keys(layer: DictConfig) -> None:
     for section, old, new in _DEPRECATED_KEYS:
         sub = layer.get(section) if isinstance(layer, DictConfig) else None
         if isinstance(sub, DictConfig) and old in sub:
-            warnings.warn(f"`{section}.{old}` is deprecated; use `{section}.{new}`.", DeprecationWarning, stacklevel=3)
-            value = sub.pop(old)
-            if new not in sub:
-                sub[new] = value
+            rename_deprecated_key(sub, old, new, prefix=f"{section}.", stacklevel=3)
 
 
 def _load_yaml_with_defaults(yaml_path: Path, configs_dir: Path) -> DictConfig:
@@ -277,13 +231,10 @@ def _dataclass_to_omegaconf(dataclass_cls: type) -> DictConfig:
 
     result: dict = {}
     for f in dataclasses.fields(dataclass_cls):
-        from omegaconf import MISSING as _MISSING
-
-        if f.default is _MISSING and f.default_factory is dataclasses.MISSING:  # type: ignore[misc]
+        if f.default is OC_MISSING and f.default_factory is dataclasses.MISSING:  # type: ignore[misc]
             result[f.name] = OC_MISSING
         elif f.default is not dataclasses.MISSING:
-            from omegaconf import MISSING as _OMISSING
-            if f.default is _OMISSING:
+            if f.default is OC_MISSING:
                 result[f.name] = OC_MISSING
             elif dataclasses.is_dataclass(f.default) or dataclasses.is_dataclass(type(f.default)):
                 result[f.name] = _dataclass_to_omegaconf(type(f.default))
@@ -450,6 +401,9 @@ def load_config(
 
     # Construction also validates: MISSING fields raise here with a clear error.
     cfg = _omegaconf_to_dataclass(base_cfg, model_cls)
+    from torchpp.training.config import check_choices
+
+    check_choices(cfg)
 
     from torchpp.training.registry import resolve_model_type
 
@@ -460,11 +414,10 @@ def load_config(
     if isinstance(arch, dict):
         from torchpp.tpp.base_tpp import CIConfig, SamplingConfig
         from torchpp.training.arch import build_arch
-        from torchpp.training.model_factory import _config_overrides
 
         try:
-            _config_overrides(CIConfig, arch.get("ci") or {}, "arch.ci")
-            _config_overrides(SamplingConfig, arch.get("sampling") or {}, "arch.sampling")
+            check_overrides(CIConfig, arch.get("ci") or {}, "arch.ci")
+            check_overrides(SamplingConfig, arch.get("sampling") or {}, "arch.sampling")
             if has_training and model_type is not None:
                 cfg.arch = build_arch(model_type, arch)  # only this model's fields are accepted
         except ValueError as exc:

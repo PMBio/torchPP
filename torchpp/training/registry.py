@@ -21,6 +21,7 @@ from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEnc
 from torchpp.modules.nn.transformer import TransformerConfig, TransformerEncoder
 from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.base_tpp import GenerativeTPP
 from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.eventflow import EventFlow
 from torchpp.tpp.point_set_diffusion import PointSetDiffusion
@@ -116,6 +117,38 @@ class ModelSpec:
     build: Callable[[Any, BuildContext], Any]
     run_name: Callable[[Any], str]
     experimental: bool = False
+    family: str = ""
+    """Model family: ``"classical"``, ``"neural"`` or ``"generative"``. The benchmark reads it for the default
+    learning rate and the tuning space; a test keeps it equal to the ``training_preset`` of the built-in YAML
+    model presets. ``train.py`` still takes the training preset from the YAML ``training_preset``. Empty:
+    inferred from the model class and its architecture config (see :func:`infer_family`)."""
+
+    def __post_init__(self) -> None:
+        if not self.family:
+            try:
+                family = infer_family(self.cls, self.config_cls)
+            except TypeError:  # an arch config with required fields cannot be instantiated: inspect the class only
+                family = "generative" if issubclass(self.cls, GenerativeTPP) else "classical"
+            object.__setattr__(self, "family", family)
+        elif self.family not in MODEL_FAMILIES:
+            raise ValueError(f"family must be one of {MODEL_FAMILIES}, got {self.family!r}.")
+
+
+MODEL_FAMILIES = ("classical", "neural", "generative")
+
+
+def infer_family(cls: type, config_cls: type) -> str:
+    """``"generative"`` for :class:`~torchpp.tpp.base_tpp.GenerativeTPP` models, ``"neural"`` for models whose
+    architecture config has a neural encoder or an MLP kernel, else ``"classical"``. An arch config that cannot
+    be built without arguments raises ``TypeError``; :class:`ModelSpec` then falls back to ``"classical"``
+    (pass ``family=`` to ``register_model`` for another value)."""
+    if issubclass(cls, GenerativeTPP):
+        return "generative"
+    arch = config_cls()
+    if hasattr(arch, "encoder"):
+        return "neural"
+    kernel = getattr(arch, "kernel", None)
+    return "neural" if kernel is not None and hasattr(kernel, "emb_dim") else "classical"
 
 
 def _transformer_config(enc: A.TransformerEncoderConfig, D: int) -> TransformerConfig:
@@ -786,6 +819,7 @@ def register_model(
     run_name: Optional[Callable[[Any], str]] = None,
     experimental: bool = False,
     aliases: tuple = (),
+    family: Optional[str] = None,
 ):
     """Register a model class under ``model_type`` ``name``; usable as a class decorator.
 
@@ -807,6 +841,10 @@ def register_model(
         run_name: ``run_name(arch) -> str`` for default save paths. Default: ``name``.
         experimental: Mark the model as experimental.
         aliases: Further names accepted for this ``model_type``.
+        family: ``"classical"``, ``"neural"`` or ``"generative"``; the benchmark uses it for the default learning
+            rate and tuning space (``train.py`` takes its training preset from the model YAML). Default: inferred
+            (a generative class is ``"generative"``; an architecture config with an ``encoder`` field or an MLP
+            kernel is ``"neural"``; otherwise ``"classical"``).
 
     Example:
         >>> @register_model("my_poisson", description="Poisson with a custom prior")
@@ -832,6 +870,7 @@ def register_model(
             builder,
             run_name if run_name is not None else (lambda arch: name),
             experimental=experimental,
+            family=family or "",
         )
         VALID_MODEL_TYPES.append(name)
         for alias in aliases:

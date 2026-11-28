@@ -234,7 +234,9 @@ model then works with `create_model`, with `save_model` / `load_model` (construc
 recorded automatically) and with the command line, for example
 `python train.py -c default_fit -c data/taxi model_module=my_pkg.my_tpp model_type=my_tpp
 training_preset=classical`. `model_module` is imported before the config is validated, and a
-model without a preset needs `training_preset`.
+model without a preset needs `training_preset`. `register_model(..., family="neural")` sets the
+family that the benchmark uses for the default learning rate and tuning space; it is inferred when
+omitted (an `encoder` section or an MLP kernel in the arch config means `neural`).
 
 Inside the library, you add one entry to `MODEL_REGISTRY` in
 [`torchpp/training/registry.py`](../torchpp/training/registry.py). The entry contains the class,

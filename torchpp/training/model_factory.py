@@ -11,6 +11,7 @@ from typing import Optional
 import torch
 
 from torchpp.tpp.base_tpp import CIConfig, IntensityBasedTPP, SamplingConfig, TemporalPointProcess
+from torchpp.training._schema import check_overrides
 from torchpp.training.arch import ArchConfig, build_arch
 from torchpp.training.registry import MODEL_REGISTRY, BuildContext, resolve_model_type
 from torchpp.utils.event_data import DatasetStats, TokenRoles
@@ -126,23 +127,9 @@ def create_model(
     return model
 
 
-def _config_overrides(cfg_cls, values: dict, where: str) -> dict:
-    """Validate a dict of ``cfg_cls`` field overrides; unknown keys raise with a suggestion."""
-    import dataclasses
-    import difflib
-
-    known = [f.name for f in dataclasses.fields(cfg_cls)]
-    for key in values:
-        if key not in known:
-            close = difflib.get_close_matches(str(key), known, n=1)
-            hint = f" Did you mean '{close[0]}'?" if close else ""
-            raise ValueError(f"Unknown {where} field '{key}'.{hint}")
-    return dict(values)
-
-
 def _apply_scheme_overrides(model: TemporalPointProcess, arch: ArchConfig, model_type: str) -> None:
     """Apply ``arch.ci``, ``arch.sampling`` and ``arch.structure_penalty`` to a built model."""
-    ci = _config_overrides(CIConfig, getattr(arch, "ci", None) or {}, "arch.ci")
+    ci = check_overrides(CIConfig, getattr(arch, "ci", None) or {}, "arch.ci")
     if isinstance(model, IntensityBasedTPP):
         updates = {"n_points": NUMERICAL_CI_POINTS} if model.ci_config.mode == "numerical" else {}
         updates.update(ci)
@@ -153,6 +140,6 @@ def _apply_scheme_overrides(model: TemporalPointProcess, arch: ArchConfig, model
     penalty = getattr(arch, "structure_penalty", None)
     if penalty:
         model.set_structure_penalty(**penalty)
-    sampling = _config_overrides(SamplingConfig, arch.sampling or {}, "arch.sampling")
+    sampling = check_overrides(SamplingConfig, arch.sampling or {}, "arch.sampling")
     if sampling:
         model.sampling_config = replace(model.sampling_config, **sampling)

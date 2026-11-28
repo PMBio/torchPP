@@ -1,0 +1,137 @@
+"""Shared bookkeeping of the AdamW and L-BFGS loops: resume checkpoint layouts, resume warnings, EM convergence."""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+import torchpp.training.trainer as trainer
+from torchpp.training import create_model, default_fit_config, fit
+from torchpp.training.em import _record_iteration
+from torchpp.utils.event_data import MVEventData
+
+ADAMW_KEYS = [
+    "model", "optim", "scheduler", "global_step", "epoch", "best_val_ll", "best_model_state",
+    "early_stop_counter", "likelihoods", "test_likelihoods", "objective", "rng_cpu", "rng_cuda",
+]
+LBFGS_KEYS = [
+    "optimizer", "model", "optim", "global_step", "best_val_ll", "best_model_state", "early_stop_counter",
+    "likelihoods", "test_likelihoods", "objective",
+]
+
+
+def _seqs(n: int, seed: int = 0) -> list[MVEventData]:
+    g = torch.Generator().manual_seed(seed)
+    out = []
+    for _ in range(n):
+        L = int(torch.randint(3, 12, (1,), generator=g))
+        t = torch.cumsum(torch.rand(L, generator=g, dtype=torch.float64) + 0.05, 0)
+        out.append(MVEventData(t, torch.randint(0, 2, (L,), generator=g), T_obs=float(t[-1]) + 0.5))
+    return out
+
+
+def _config(optimizer: str):
+    kw = dict(optimizer="lbfgs", grad_clip=0.0, learning_rate=1.0) if optimizer == "lbfgs" else dict(learning_rate=0.1)
+    return default_fit_config(num_steps=3, eval_freq=1, batch_size=8, **kw)
+
+
+def _interrupted_checkpoint(tmp_path, optimizer: str):
+    """The resume checkpoint after step 1, written by a run that is then interrupted."""
+    ckpt = tmp_path / f"{optimizer}.ckpt"
+
+    class _Stop(Exception):
+        pass
+
+    real = trainer._save_checkpoint
+
+    def save_then_stop(path, **state):
+        real(path, **state)
+        raise _Stop
+
+    trainer._save_checkpoint = save_then_stop
+    try:
+        with pytest.raises(_Stop):
+            fit(create_model("poisson", D=2, terminating=False, seed=0), _seqs(20), _seqs(8, 1), _config(optimizer),
+                device="cpu", checkpoint_path=ckpt, checkpoint_freq=1)
+    finally:
+        trainer._save_checkpoint = real
+    return ckpt
+
+
+@pytest.mark.parametrize("optimizer, keys", [("adamw", ADAMW_KEYS), ("lbfgs", LBFGS_KEYS)])
+def test_resume_checkpoint_layout_is_pinned(tmp_path, optimizer, keys):
+    ckpt = _interrupted_checkpoint(tmp_path, optimizer)
+    assert list(torch.load(ckpt, weights_only=False)) == keys
+
+
+@pytest.mark.parametrize("optimizer", ["adamw", "lbfgs"])
+def test_resume_warns_when_the_objective_differs(tmp_path, optimizer):
+    ckpt = _interrupted_checkpoint(tmp_path, optimizer)
+    state = torch.load(ckpt, weights_only=False)
+    state["objective"] = "score_matching"
+    torch.save(state, ckpt)
+    with pytest.warns(UserWarning, match="written under objective 'score_matching'; resuming under 'mle'"):
+        fit(create_model("poisson", D=2, terminating=False, seed=0), _seqs(20), _seqs(8, 1), _config(optimizer),
+            device="cpu", checkpoint_path=ckpt, resume=True, checkpoint_freq=1)
+
+
+def test_record_iteration_appends_and_tests_the_gain(capsys):
+    model = create_model("const_exp_hawkes", D=2, terminating=False, seed=0)
+    data = _seqs(5)
+    history = [-1e9]  # a huge gain: not converged
+    assert _record_iteration(model, data, history, 1, 1e-8, verbose=True) is False
+    assert len(history) == 2 and "em iter 1: ll =" in capsys.readouterr().out
+    assert _record_iteration(model, data, history, 2, 1e-8, verbose=False) is True  # unchanged model: no gain
+    assert capsys.readouterr().out == ""
+
+
+# ---------------------------------------------------------------------------
+# Conditions a user should act on are warnings, not prints
+# ---------------------------------------------------------------------------
+
+
+def test_nan_gradient_step_is_a_runtime_warning(capsys):
+    model = create_model("poisson", D=2, terminating=False, seed=0)
+    original = model.loss
+    model.loss = lambda batch: original(batch) * float("nan")
+    with pytest.warns(RuntimeWarning, match="NaN/Inf gradient at step 0, skipping optimizer step"):
+        fit(model, _seqs(10), config=default_fit_config(num_steps=1, batch_size=8), device="cpu")
+    assert "WARNING" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("optimizer", ["adamw", "lbfgs"])
+def test_non_finite_validation_contribution_is_a_runtime_warning(monkeypatch, optimizer):
+    monkeypatch.setattr(trainer, "_aggregate_val_ll", lambda model, loader, device: (-1.0, 2))
+    with pytest.warns(RuntimeWarning, match="2 non-finite val contribution"):
+        fit(create_model("poisson", D=2, terminating=False, seed=0), _seqs(10), _seqs(6, 1), _config(optimizer),
+            device="cpu")
+
+
+def test_failed_checkpoint_write_is_a_runtime_warning(tmp_path):
+    missing = tmp_path / "no_such_dir" / "run.ckpt"
+    with pytest.warns(RuntimeWarning, match="checkpoint write to .* failed"):
+        trainer._save_checkpoint(missing, model={})
+
+
+def test_requested_overwrite_is_a_notice_not_a_warning(tmp_path, capsys, recwarn):
+    from torchpp.training.config import SaveConfig
+    from torchpp.training.training_helpers import resolve_save_path
+
+    target = tmp_path / "m.pth"
+    target.write_text("old")
+    resolve_save_path(SaveConfig(path=str(target), overwrite=True), tmp_path, "run", "ds")
+    assert "exists and will be overwritten" in capsys.readouterr().out
+    assert not [w for w in recwarn if "overwritten" in str(w.message)]
+
+
+def test_fit_warnings_point_at_the_caller_of_fit():
+    model = create_model("poisson", D=2, terminating=False, seed=0)
+    original = model.loss
+    model.loss = lambda batch: original(batch) * float("nan")
+    with pytest.warns(RuntimeWarning, match="NaN/Inf gradient") as rec:
+        fit(model, _seqs(10), config=default_fit_config(num_steps=1, batch_size=8), device="cpu")
+    assert rec[0].filename == __file__
+    with pytest.warns(UserWarning, match="ignores") as rec:
+        fit(create_model("poisson", D=2, terminating=False, seed=0), _seqs(10),
+            config=default_fit_config(num_steps=1, batch_size=8, optimizer="lbfgs", learning_rate=1.0), device="cpu")
+    assert rec[0].filename == __file__

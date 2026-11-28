@@ -191,9 +191,10 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   `model.arch_config` record how the model was built.
 - **`MODEL_REGISTRY`**, **`MODEL_ALIASES`**, **`VALID_MODEL_TYPES`**, `resolve_model_type(name)`
   ([`registry.py`](../torchpp/training/registry.py)): one `ModelSpec` per `model_type`, with
-  the class, description, builder, run-name rule and experimental flag. `hawkes` is an alias of
+  the class, description, builder, run-name rule, experimental flag and training `family`
+  (`classical`, `neural` or `generative`). `hawkes` is an alias of
   `const_exp_hawkes`.
-- **`register_model(name, cls=None, *, build=None, description='', run_name=None, experimental=False, aliases=())`**:
+- **`register_model(name, cls=None, *, build=None, description='', run_name=None, experimental=False, aliases=(), family=None)`**:
   adds your own model to the registry and can also be used as a class decorator. The model then
   works with `create_model`, checkpoints and the command line (`model_module=<module>`).
 - **`fit(model, train, val=None, config=None, *, device=None, wandb_run=None, profiler=None, checkpoint_path=None, resume=False, checkpoint_freq=0, verbose=False, validate_every_step=False, seed=None) -> FitResult`**

@@ -396,8 +396,10 @@ indexing on padded entries. It replaces `-1` with `0`, and the result is then ma
 
 The `torchpp/` library is the core of the repository. Everything else (`configs/`, `scripts/`,
 `train.py`, `evaluate.py`, `tests/`) is tooling around it. The entry points stay thin. They parse
-the config, build the model, load the data, run the training loop and log the results. All
-modeling logic lives in the library, where it can be imported and tested.
+the config and call the run pipeline in `torchpp/experiment.py`, which loads the data, builds the
+model, runs the training loop, saves it, evaluates it and writes the metrics. All
+modeling logic lives in the library, where it can be imported and tested. A sweep driver can call
+`torchpp.experiment.run_fit(config, root)` instead of copying `train.py`.
 
 ```mermaid
 flowchart TB
@@ -409,6 +411,7 @@ flowchart TB
         C1["model/ · data/ · training/ · eval/ · wandb/"]
     end
     subgraph lib["torchpp/ — the library"]
+        EXPERIMENT["experiment.py<br/>run pipeline"]
         TRAINING["training/<br/>config · registry · model_factory · trainer · checkpoint"]
         TPP["tpp/<br/>model classes"]
         MODULES["modules/<br/>intensity + nn building blocks"]
@@ -422,12 +425,13 @@ flowchart TB
     end
     cfg -->|"-c presets, later wins"| TRAIN
     cfg --> EVAL
-    TRAIN --> TRAINING
-    EVAL --> TRAINING
+    TRAIN --> EXPERIMENT
+    EVAL --> EXPERIMENT
+    EXPERIMENT --> TRAINING
+    EXPERIMENT --> EVALUATION
     TRAINING -->|create_model| TPP
     TRAINING -->|load_split| DATA
     EVALUATION --> TPP
-    TRAINING --> EVALUATION
     TPP --> MODULES
     TPP --> UTILS
     DATA --> DATASETS
@@ -439,7 +443,8 @@ flowchart TB
 Within the library, `utils/` is the foundation and has no module-level dependencies on the other subpackages (its
 compatibility alias modules, below, resolve to `evaluation/` only when imported).
 `data/` and `modules/` build on it, `tpp/` on `modules/`, `evaluation/` on `tpp/`, and `training/`
-sits on top and connects everything to the config. A test (`tests/unit/test_import_layering.py`)
+connects everything to the config. `experiment.py` and `benchmark.py` sit above `training/` and
+`evaluation/`: the run pipeline and the benchmark use both, and `training/` imports no evaluation code. A test (`tests/unit/test_import_layering.py`)
 pins these directions for module-level imports. A new metric that scores a model belongs in
 `evaluation/`; code that `tpp/` or `modules/` needs belongs in `utils/`. The paths
 `torchpp.utils.evaluation` and `torchpp.training.dataset_registry` are aliases of
@@ -453,7 +458,6 @@ flowchart LR
     data["data/"]
     utils["utils/"]
     evaluation["evaluation/"]
-    training --> evaluation
     training --> tpp
     training --> data
     evaluation --> tpp
@@ -525,4 +529,5 @@ sequenceDiagram
 | Evaluation metrics | [`torchpp/evaluation/next_event.py`](../torchpp/evaluation/next_event.py) |
 | Datasets, event-table I/O | [`torchpp/data/`](../torchpp/data/) |
 | Benchmark runner | [`torchpp/benchmark.py`](../torchpp/benchmark.py) |
+| Run pipeline (`train.py`) | [`torchpp/experiment.py`](../torchpp/experiment.py) |
 | Config schema, factory | [`torchpp/training/`](../torchpp/training/) |

@@ -134,6 +134,7 @@ nav:
       - MEDS: api/meds.md
       - Benchmark: api/benchmark.md
       - Training: api/training.md
+      - Run pipeline: api/experiment.md
 
 validation:
   omitted_files: warn
