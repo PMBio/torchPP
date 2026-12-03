@@ -398,9 +398,9 @@ def simulate_mv_hawkes(
     Args:
         num_sequences: Number of sequences, each starting empty at time 0.
         T: Observation window ``[0, T]`` in native units; ``T_obs = T``.
-        G: Branching matrix ``(D, D)`` ``[target, source]`` with spectral radius below 1
+        G: Non-negative branching matrix ``(D, D)`` ``[target, source]`` with spectral radius below 1
             (default: :data:`MV_HAWKES_G`).
-        mu: Immigrant rates ``(D,)`` (default 0.1 per type).
+        mu: Non-negative immigrant rates ``(D,)`` (default 0.1 per type).
         beta: Decay rate of the kernel ``G * beta * exp(-beta t)``.
         seed: Seed of ``numpy.random.default_rng``.
     """
@@ -409,6 +409,8 @@ def simulate_mv_hawkes(
     D = len(mu)
     if G.shape != (D, D) or max(abs(np.linalg.eigvals(G))) >= 1:
         raise ValueError("G must be (D, D) with spectral radius below 1")
+    if (G < 0).any() or (mu < 0).any():
+        raise ValueError("G and mu must be non-negative")
     rng = np.random.default_rng(seed)
     seqs = []
     for _ in range(num_sequences):

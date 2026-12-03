@@ -19,6 +19,7 @@ from torchpp.data import (
     split_sequences,
 )
 from torchpp.training.dataset_registry import load_split
+from torchpp.utils.event_data import MVEventData
 
 pd = pytest.importorskip("pandas")
 
@@ -245,3 +246,30 @@ def test_event_table_rejects_mixed_labels_groups_and_two_fractions(tmp_path):
     _write_table(path)
     with pytest.raises(ValueError, match="three values"):
         load_split("event_table", {**grouped, "fractions": [0.8, 0.2]}, tmp_path, "train")
+
+
+def test_empty_t_obs_cell_means_the_last_event():
+    nan = float("nan")
+    df = pd.DataFrame(
+        {"seq_id": [1, 1, 2, 2], "time": [0.0, 1.0, 0.0, 2.0], "type": [0, 1, 0, 0], "T": [5.0, 5.0, nan, nan]}
+    )
+    seqs, _ = sequences_from_dataframe(df, t_obs="T")
+    assert [None if s.T_obs is None else float(s.T_obs) for s in seqs] == [5.0, None]
+
+    rows = [{"seq_id": 1, "time": 1.0, "type": 0, "T": None}, {"seq_id": 1, "time": 2.0, "type": 0, "T": None}]
+    (seq,), _ = sequences_from_records(rows, t_obs="T")
+    assert seq.T_obs is None
+
+
+def test_dataframe_round_trip_keeps_missing_t_obs():
+    a = MVEventData(torch.tensor([1.0, 2.0]), torch.tensor([0, 1]), T_obs=3.0)
+    b = MVEventData(torch.tensor([1.0]), torch.tensor([0]))
+    for seqs in ([a, b], [b]):
+        back, _ = sequences_from_dataframe(sequences_to_dataframe(seqs), t_obs="T_obs", types=[0, 1])
+        assert [s.T_obs for s in back] == [s.T_obs for s in seqs]
+
+
+def test_non_finite_t_obs_is_rejected():
+    rows = [{"seq_id": 1, "time": 1.0, "type": 0, "T": float("inf")}]
+    with pytest.raises(ValueError, match="non-finite"):
+        sequences_from_records(rows, t_obs="T")

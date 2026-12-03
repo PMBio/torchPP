@@ -198,3 +198,12 @@ def test_dataset_stats_covariate_moments_ignore_nan():
     assert torch.equal(r.covariate_mean["age"], s.covariate_mean["age"])
     back = _dataset_stats_from_state(_dataset_stats_to_state(s))
     assert torch.equal(back.covariate_std["age"], s.covariate_std["age"])
+
+
+def test_missing_category_is_the_all_zero_row_in_both_codings():
+    x = {"g": torch.tensor([[0.0], [float("nan")], [2.0]], dtype=DT)}
+    field = [CovariateField("g", "categorical", num_categories=3)]
+    ref = CovariateEncoder(field, missing="zero", categorical_coding="reference")(x, 3, "cpu", DT)
+    hot = CovariateEncoder(field, missing="zero", categorical_coding="onehot")(x, 3, "cpu", DT)
+    assert ref.tolist() == [[0, 0], [0, 0], [0, 1]]  # the missing row equals level 0
+    assert hot.tolist() == [[1, 0, 0], [0, 0, 0], [0, 0, 1]]  # no level is active

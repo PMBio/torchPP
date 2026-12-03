@@ -94,6 +94,16 @@ def test_unmarked_split_protocol(tmp_path):
         datasets.load("taxi", root=tmp_path, split_protocol="editpp")
 
 
+def test_missing_requested_protocol_raises_not_found(tmp_path):
+    write_fixture(datasets.info("unmarked_taxi"), tmp_path)
+    import shutil
+
+    shutil.rmtree(tmp_path / "unmarked" / "taxi" / "editpp")
+    assert len(datasets.load("unmarked_taxi", root=tmp_path)) == 4
+    with pytest.raises(datasets.DatasetNotFoundError, match="editpp"):
+        datasets.load("unmarked_taxi", root=tmp_path, split_protocol="editpp")
+
+
 @pytest.mark.parametrize("name", ["taxi", "unmarked_taxi"])
 def test_missing_files_error_has_command(name, tmp_path):
     with pytest.raises(datasets.DatasetNotFoundError) as e:

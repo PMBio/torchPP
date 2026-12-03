@@ -111,3 +111,41 @@ def test_reassigned_field_and_buffer_change_are_not_served_stale(model_type):
         fresh_reassigned = _ll(model, batch)
     assert torch.equal(reassigned, fresh_reassigned)
     assert torch.equal(rescaled, fresh_rescaled)
+
+
+def test_replaced_covariate_tensor_stays_alive_while_the_scope_is_open():
+    import gc
+    import weakref
+
+    seq = MVEventData(torch.tensor([0.5, 1.0]), torch.tensor([0, 1]), covariates={"x": torch.tensor([0.0])})
+    scope = cs.CacheScope()
+    owner = torch.nn.Linear(1, 1)
+    old = weakref.ref(seq.covariates["x"])
+    scope.get_or_compute(owner, "tag", seq, lambda: 1)
+    seq.covariates["x"] = torch.tensor([3.0])
+    gc.collect()
+    assert old() is not None  # a freed tensor could hand its id to the next one and match a stale key
+
+
+def test_covariate_sweep_inside_conditioned_on_matches_uncached_values():
+    from tests.helpers import _BUILDERS
+
+    model = _BUILDERS["cov_rmtpp"](3, 0, False).eval()
+    gen = torch.Generator().manual_seed(0)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(0.3 * torch.randn(p.shape, generator=gen, dtype=p.dtype))
+    seq = MVEventData(
+        torch.tensor([0.5, 1.0, 2.0]), torch.tensor([0, 1, 2]), covariates={"x": torch.tensor([0.0]), "g": torch.tensor([1.0])}
+    )
+    tt = torch.tensor([2.5])
+    values = [0.0, 3.0, -3.0, 5.0]
+    with torch.no_grad():
+        ref = {}
+        for v in values:
+            seq.covariates["x"] = torch.tensor([v])
+            ref[v] = model.intensity(tt, seq).sum().item()
+        with model.conditioned_on(seq):
+            for v in values * 10:
+                seq.covariates["x"] = torch.tensor([v])
+                assert model.intensity(tt, seq).sum().item() == pytest.approx(ref[v], abs=1e-6)

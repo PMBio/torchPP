@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import math
 import warnings
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
@@ -277,12 +278,14 @@ def laplace_posterior(
     """
     if on_indefinite not in ("raise", "clip"):
         raise ValueError("on_indefinite must be 'raise' or 'clip'")
+    if not (prior_precision >= 0 and math.isfinite(float(prior_precision))):
+        raise ValueError(f"prior_precision must be finite and >= 0, got {prior_precision}.")
     m = copy.deepcopy(model).double()
-    device = next(m.parameters()).device
     named = [(n, p) for n, p in m.named_parameters() if p.requires_grad]
     P = sum(p.numel() for _, p in named)
     if P == 0:
         raise ValueError("model has no trainable parameters")
+    device = named[0][1].device
     if P > max_parameters:
         raise ValueError(
             f"{P} trainable parameters exceed max_parameters={max_parameters}; the dense Hessian is "

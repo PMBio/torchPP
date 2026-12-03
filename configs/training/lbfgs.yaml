@@ -1,8 +1,9 @@
-# Full-batch L-BFGS for models with a closed-form cumulative intensity (Poisson and Hawkes families).
+# Full-batch L-BFGS for models with a closed-form cumulative intensity or density (Poisson and Hawkes
+# families, rmtpp, fullynn, neural_spline, intensity_free, ...).
 # Stack after the model preset: python train.py -c default_fit -c model/const_exp_hawkes -c data/taxi -c training/lbfgs
 # One step is one outer L-BFGS step of up to lbfgs_max_iter iterations, each a full pass over the
 # training data; the scheduler, grad_clip, weight_decay and accumulate_gradients are not used.
-# Numerically integrated models (neural and MC-integrated) are refused.
+# Models that integrate their intensity numerically (thp, nhp, neural_mlp, inhibitive Hawkes, ...) are refused.
 training:
   optimizer: lbfgs
   num_steps: 50

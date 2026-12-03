@@ -295,3 +295,8 @@ def test_unrecognised_split_label_is_logged(tmp_path, caplog):
     with caplog.at_level("WARNING"):
         read_meds(root, split="train")
     assert "validation" in caplog.text
+
+
+def test_directory_without_parquet_files_gives_a_file_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_split("meds", {"root": str(tmp_path)}, "/", "train")

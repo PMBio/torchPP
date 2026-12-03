@@ -39,10 +39,11 @@ keys are applied on top.
 configs/
 ├── default_fit.yaml   # base training stack (batching, eval on the first 1000 test sequences)
 ├── default_eval.yaml  # base evaluation stack
-├── demo.yaml          # every field with its default and a one-line comment
-├── model/             # one YAML per model_type (41 files); each names its training family
+├── demo.yaml          # every field with a typical value and a one-line comment
+├── model/             # one YAML per model_type (44 files); each names its training family
 ├── data/              # the seven benchmark datasets (taxi, stackoverflow, retweet, amazon,
-│                      #   taobao, earthquake, volcano) and the 13 unmarked_* ones
+│                      #   taobao, earthquake, volcano) and the 13 unmarked_* ones,
+│                      #   the synthetic_* ground-truth processes and a meds_example template
 ├── training/          # classical | neural | generative (picked by the model preset) | smoke (10 steps) | lbfgs
 ├── eval/              # fast (200 test sequences) | full (all)
 └── wandb/             # disabled (default) | offline | online
@@ -58,7 +59,8 @@ Each model preset names the training defaults of its family with `training_prese
 | `training/neural` | neural TPPs and the MLP-kernel Hawkes models | 0.01 (weight decay 1e-4) | same |
 
 `training/lbfgs` switches the optimizer to full-batch L-BFGS (`training.optimizer: lbfgs`) for models
-with a closed-form cumulative intensity (Poisson and Hawkes families); stack it after the model
+with a closed-form cumulative intensity or density (the Poisson and Hawkes families, `rmtpp`, `fullynn`,
+`neural_spline`, `intensity_free`, ...); stack it after the model
 preset, e.g. `-c default_fit -c model/const_exp_hawkes -c data/synthetic_mv_hawkes -c training/lbfgs`.
 `training.num_steps` then counts outer L-BFGS steps, each up to `training.lbfgs_max_iter` (20)
 iterations with a strong-Wolfe line search, and each iteration evaluates the whole training set, so
@@ -69,8 +71,8 @@ best-weights restore work per step as with AdamW. A resume checkpoint records it
 cannot be resumed with the other one.
 
 So `-c default_fit -c model/thp -c data/taxi` trains THP with the neural defaults, and no third
-preset is needed. `training/smoke` changes only the length and schedule and keeps the learning
-rate of the family. Any other schedule takes a few `training.*=` overrides (see
+preset is needed. `training/smoke` changes the length and schedule, keeps the learning
+rate of the family, and also caps the splits (500 train, 100 validation and 10 test sequences). Any other schedule takes a few `training.*=` overrides (see
 `configs/demo.yaml`).
 
 The precedence, from lowest to highest, is:

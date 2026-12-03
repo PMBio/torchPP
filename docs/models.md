@@ -182,7 +182,7 @@ arch:
       - {name: age, kind: numeric}
       - {name: sex, kind: categorical, num_categories: 2}
     standardize: true   # mean and std from the training data (DatasetStats)
-    missing: error      # or zero: NaN -> the mean (numeric) or the reference level (categorical)
+    missing: error      # or zero: NaN -> the mean (numeric) or the all-zero row (categorical: the reference level; under onehot coding no level)
 ```
 
 In Python, build a `CovariateEncoder([CovariateField("age"), CovariateField("sex", "categorical",

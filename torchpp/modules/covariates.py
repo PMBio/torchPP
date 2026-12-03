@@ -66,7 +66,8 @@ class CovariateEncoder(nn.Module):
         fields: The covariates to use, in column order.
         standardize: Standardise numeric covariates with the stored mean and std.
         missing: ``"error"`` raises on NaN entries; ``"zero"`` replaces a missing numeric entry
-            by 0 after standardisation (the mean) and a missing category by the reference level.
+            by 0 after standardisation (the mean) and a missing category by the all-zero row (the
+            reference level under ``"reference"`` coding, no level under ``"onehot"`` coding).
         categorical_coding: ``"reference"`` or ``"onehot"``.
     """
 
@@ -198,7 +199,7 @@ class CovariateEncoder(nn.Module):
         if bool(((code < 0) | (code >= f.num_categories)).any()):
             raise ValueError(f"Categorical covariate '{f.name}' has a code outside 0..{f.num_categories - 1}.")
         onehot = torch.nn.functional.one_hot(code, f.num_categories).to(dtype)
-        onehot = onehot * (~nan).unsqueeze(-1).to(dtype)  # a missing level is the reference level
+        onehot = onehot * (~nan).unsqueeze(-1).to(dtype)  # a missing level is the all-zero row
         return onehot[:, 1:] if self.categorical_coding == "reference" else onehot
 
 

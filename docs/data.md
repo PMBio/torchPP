@@ -241,12 +241,12 @@ Most data comes as a table with one row per event. `torchpp.data` converts such 
 |---|---|
 | `sequences_from_dataframe(df, sequence=, time=, type=, t_obs=None, types=None, time_offset=None, dtype=float64)` | one `MVEventData` per sequence (events sorted by time, ties keep row order) and the type vocabulary; `types[k]` is the label of event type `k` |
 | `sequences_from_records(rows, ...)` | the same from plain Python dicts, without pandas |
-| `sequences_to_dataframe(seqs, types)` | the inverse |
+| `sequences_to_dataframe(seqs, types)` | the inverse; with the default `types=None` the vocabulary is the types that occur, so integer codes that are already indices need `types=range(D)` when a type is absent |
 | `split_sequences(seqs, fractions, seed=, group_by=None)` | reproducible split; `group_by` keeps groups (e.g. subjects) in one part |
 | `save_sequences(path, seqs)` / `load_sequences(path)` | a split as plain tensors (loadable with `torch.load(weights_only=True)`, no pickled classes) |
 
 `t_obs` is a column name or a dict `{seq_id: T_obs}` with an entry for every sequence (`None` =
-the last event); `time_offset="sequence_start"` shifts each sequence (and its `T_obs`) so it
+the last event; an empty cell in the column means the same); `time_offset="sequence_start"` shifts each sequence (and its `T_obs`) so it
 starts at 0. A `T_obs` before the last event is an error; events before time 0 (with
 `time_offset=None`) give a warning, since models treat 0 as the start of observation. Each
 sequence keeps its id as `seq.seq_id`. `split_sequences` returns one part per
@@ -315,8 +315,10 @@ event type (time 0 stays at birth, since the offset uses raw events).
 Memory: the rows of the requested split are held in memory as numpy arrays (about 30 bytes per row for all codes,
 plus sorting indices; budget roughly 50 bytes per row), and a `split=None` read holds every subject.
 `dataset_type: meds` reads each shard once for the three splits and keeps the sequences of one dataset at a time
-(`torchpp.data.meds.clear_meds_cache()` releases them). Splits other than `train` / `tuning` / `held_out` and
-subjects missing from the split file are not read (a log warning says so).
+(`torchpp.data.meds.clear_meds_cache()` releases them). Subjects whose split label is not `train` / `tuning` /
+`held_out` are not read, and a log warning names the label. Subjects missing from the split file are not
+read either, without a message; only a `split=None` read keeps them (they are never `train`, and a warning
+gives their number).
 
 Leakage: the vocabulary (and the static-code list) is computed from the train subjects only. `tuning` and
 `held_out` reads require `vocabulary=`, so their codes never define it; unknown codes are dropped and counted.

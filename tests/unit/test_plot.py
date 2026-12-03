@@ -150,3 +150,24 @@ def test_plot_forecast(hawkes, data):
     assert plot.plot_forecast(hawkes, data.sequences[0], t_cut=20.0, horizon=10.0, num_samples=2, ax=ax2) is ax2
     with pytest.raises(ValueError):
         plot.plot_forecast(hawkes, data.sequences[0], t_cut=20.0, horizon=-1.0)
+
+
+def test_plot_intensity_without_t_obs_uses_the_last_event(hawkes):
+    from torchpp.utils.event_data import MVEventData
+
+    seq = MVEventData(torch.tensor([0.5, 1.0, 2.0], dtype=F64), torch.tensor([0, 1, 0]))
+    assert seq.T_obs is None
+    ax = plot.plot_intensity(hawkes, seq, num_points=50)
+    assert ax.get_xlim()[1] == pytest.approx(2.0)
+    with pytest.raises(ValueError, match="t_max"):
+        plot.plot_intensity(hawkes, MVEventData(torch.zeros(0, dtype=F64), torch.zeros(0, dtype=torch.long)))
+
+
+def test_plot_kernels_default_lag_for_signed_alpha():
+    m = tpp.create_model("inhibitive_const_exp_hawkes", 2, seed=0)
+    with torch.no_grad():
+        m.kernel.alpha.copy_(torch.tensor([[0.5, -0.9], [0.2, -0.4]]))
+    assert (m.kernel.transform_params()[0] < 0).any()
+    lag = plot._default_max_lag(m)
+    assert 0 < lag < 1e4
+    assert plot.plot_kernels(m, num_points=20).get_xlim()[1] == pytest.approx(lag)

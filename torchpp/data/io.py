@@ -43,6 +43,14 @@ def _check_precision(max_abs_time: float, dtype: torch.dtype) -> None:
         )
 
 
+def _cell_t_obs(value) -> Optional[float]:
+    """A T_obs table cell as a float; an empty cell (``None`` or NaN) means the last event."""
+    if value is None:
+        return None
+    value = float(value)
+    return None if math.isnan(value) else value
+
+
 def _resolve_t_obs(t_obs, seq_id, frame_t_obs: Optional[float]) -> Optional[float]:
     if t_obs is None:
         return None
@@ -89,6 +97,8 @@ def _build_sequences(
         start = t[0] if (time_offset == "sequence_start" and t) else 0.0
         t = [x - start for x in t]
         T = None if t_obs is None else float(t_obs) - start
+        if T is not None and not math.isfinite(T):
+            raise ValueError(f"Sequence {seq_id!r} has a non-finite T_obs ({t_obs}).")
         if T is not None and t and T < t[-1]:
             raise ValueError(f"Sequence {seq_id!r} has T_obs={t_obs} before its last event ({t[-1] + start}).")
         if t:
@@ -131,9 +141,12 @@ def sequences_from_records(
         time: Key of the event time.
         type: Key of the event type.
         t_obs: End of observation per sequence: ``None`` (the last event), a key of the rows
-            (the value is read from the sequence's rows; all must agree), or a mapping
+            (the value is read from the sequence's rows; all must agree; an empty cell means the
+            last event), or a mapping
             ``{seq_id: T_obs}``.
-        types: Vocabulary in index order. Default: the sorted distinct types.
+        types: Vocabulary in index order. Default: the sorted distinct types, so a type that
+            occurs in no sequence is absent and later types shift down; pass ``types=range(D)``
+            for integer codes that are already indices.
         time_offset: ``"sequence_start"`` shifts each sequence so its first event is at 0
             (also shifts ``T_obs``). ``None`` keeps the times.
         dtype: Dtype of the times.
@@ -150,7 +163,7 @@ def sequences_from_records(
         grouped[sid][0].append(row[time])
         grouped[sid][1].append(row[type])
         if isinstance(t_obs, str):
-            value = float(row[t_obs])
+            value = _cell_t_obs(row[t_obs])
             if tobs_col.setdefault(sid, value) != value:
                 raise ValueError(f"Sequence {sid!r} has more than one value in column {t_obs!r}.")
     _check_t_obs_mapping(t_obs, grouped)
@@ -192,7 +205,7 @@ def sequences_from_dataframe(
             values = g[t_obs].unique()
             if len(values) != 1:
                 raise ValueError(f"Sequence {sid!r} has more than one value in column {t_obs!r}.")
-            frame_t_obs = float(values[0])
+            frame_t_obs = _cell_t_obs(values[0])
         groups.append((sid, g[time].tolist(), g[type].tolist(), _resolve_t_obs(t_obs, sid, frame_t_obs)))
     return _build_sequences(groups, types=types, time_offset=time_offset, dtype=dtype)
 

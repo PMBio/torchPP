@@ -476,7 +476,10 @@ class MedsDataset(TPPDataset):
             path = Path(root) / path
         if not path.is_dir():
             raise FileNotFoundError(f"MEDS directory not found: {path}")
-        stamp = max(p.stat().st_mtime_ns for p in [*path.glob("data/**/*.parquet"), *path.glob("metadata/*.parquet")])
+        stamp = max(
+            (p.stat().st_mtime_ns for p in [*path.glob("data/**/*.parquet"), *path.glob("metadata/*.parquet")]),
+            default=0,
+        )  # an empty directory reaches the file errors of the reader below
         key = (str(path), stamp, repr(sorted((k, v if not isinstance(v, list) else tuple(v)) for k, v in cfg.items())))
         if key not in _CACHE:
             _CACHE.clear()  # one dataset at a time keeps the memory bounded

@@ -114,9 +114,10 @@ git clone https://github.com/PMBio/torchPP.git torchpp && cd torchpp
 uv sync --all-extras   # or: pip install -e ".[all]"
 ```
 
-The core install needs only PyTorch and a few small packages. There are three optional extras.
+The core install needs only PyTorch and a few small packages. There are four optional extras.
 `wandb` adds experiment logging, `examples` adds matplotlib and JupyterLab for the notebooks, and
-`data` adds Hugging Face `datasets` for the benchmark download script. `all` installs all three.
+`data` adds Hugging Face `datasets` for the benchmark download script, and `protocols` adds SciPy for the
+unmarked-benchmark metrics (`torchpp.evaluation.protocols.unmarked`). `all` installs all four.
 The development tools (pytest) are installed with `uv sync --group dev` or
 `pip install pytest pytest-xdist`. TorchPP requires Python ≥ 3.11 and is tested with PyTorch 2.9.
 
@@ -215,7 +216,7 @@ The configuration is a composable stack of YAML presets (`-c preset`, later pres
 dotted `key=value` overrides. `--print` shows the merged configuration without training, and
 `--help` lists the presets. `default_fit` is the base. A model preset adds the training defaults
 of its model family, and a data preset (`-c data/<name>`) selects the dataset.
-`configs/demo.yaml` lists every field with its default. The details are in
+`configs/demo.yaml` lists every field with a typical value. The details are in
 [docs/configs.md](docs/configs.md). Weights & Biases logging is off by default and is turned on
 with `-c wandb/offline` or `-c wandb/online`.
 

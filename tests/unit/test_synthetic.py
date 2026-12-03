@@ -264,3 +264,10 @@ def test_score_contiguous_split_is_deterministic_and_restores_mode():
     vals = [score_contiguous_split(model, data, 40) for _ in range(3)]
     assert vals[0] == vals[1] == vals[2]
     assert model.training
+
+
+def test_simulate_mv_hawkes_rejects_negative_inputs():
+    with pytest.raises(ValueError, match="non-negative"):
+        simulate_mv_hawkes(num_sequences=1, T=1.0, G=[[0.5, -0.1], [0.0, 0.2]], mu=[0.3, 0.3], seed=0)
+    with pytest.raises(ValueError, match="non-negative"):
+        simulate_mv_hawkes(num_sequences=1, T=5.0, G=np.zeros((2, 2)), mu=[-0.1, 0.3], seed=0)

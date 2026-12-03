@@ -144,7 +144,8 @@ def plot_intensity(
         model: An intensity-based model (:class:`~torchpp.tpp.base_tpp.IntensityBasedTPP`).
             Density-based and generative models raise ``TypeError``.
         sequence: One sequence in native time units.
-        t_max: End of the plotted window, native units. Default: ``T_obs`` of the sequence.
+        t_max: End of the plotted window, native units. Default: ``T_obs`` of the sequence, or its last
+            event time when ``T_obs`` is ``None``.
         types: Event types to draw; default all of the model's types.
         num_points: Grid points over ``[0, t_max]``.
         time_unit: Name of the native time unit for the axis label.
@@ -154,7 +155,12 @@ def plot_intensity(
         The ``Axes``. Intensities are in events per native time unit.
     """
     _require_intensity_model(model, "plot_intensity")
-    t_end = float(sequence.T_obs) if t_max is None else float(t_max)
+    if t_max is not None:
+        t_end = float(t_max)
+    elif sequence.T_obs is not None:
+        t_end = float(sequence.T_obs)
+    else:  # T_obs=None means the last event time
+        t_end = float(sequence.time_points.max()) if sequence.time_points.numel() else 0.0
     if not t_end > 0:
         raise ValueError("t_max must be positive (the sequence has no extent; pass t_max).")
     D = int(model.D)
@@ -416,7 +422,8 @@ def _default_max_lag(model) -> float:
     params = kernel.transform_params()
     if type(kernel).__name__ == "ExpKernelModule" and len(params) == 2:
         alpha, beta = _np(params[0]), _np(params[1])
-        mean_decay = float((alpha / beta).sum() / max(alpha.sum(), 1e-300))  # weighted by branching mass
+        weight = np.abs(alpha)  # inhibitive kernels have signed alpha
+        mean_decay = float((weight / beta).sum() / max(weight.sum(), 1e-300))  # weighted by branching mass
         return 6.0 * mean_decay * s
     bp = kernel.breakpoints()
     if bp is not None:

@@ -196,12 +196,13 @@ def _download_unmarked(name: str, root: Path) -> None:
     )
 
 
-def _files(i: DatasetInfo, root: Path, split: str) -> List[Path]:
+def _files(i: DatasetInfo, root: Path, split: str, split_protocol: Optional[str] = None) -> List[Path]:
     file_split = _FILE_SPLIT[split]
     if i.family == "benchmark":
         return [root / "benchmarks" / i.config["dataset"]["dataset_name"] / f"{file_split}.pt"]
     d = root / "unmarked" / i.config["dataset"]["dataset_name"]
-    return [d / i.config["dataset"]["split_protocol"] / f"{file_split}.pt", d / "metadata.pt"]
+    protocol = split_protocol or i.config["dataset"]["split_protocol"]
+    return [d / protocol / f"{file_split}.pt", d / "metadata.pt"]
 
 
 def _command(i: DatasetInfo, root: Path) -> str:
@@ -253,7 +254,7 @@ def load(
     root_path = Path(root).expanduser() if root is not None else get_data_root()
 
     if i.family != "synthetic":
-        missing = [p for p in _files(i, root_path, split) if not p.exists()]
+        missing = [p for p in _files(i, root_path, split, cfg.get("split_protocol")) if not p.exists()]
         if missing:
             if not download:
                 raise DatasetNotFoundError(

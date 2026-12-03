@@ -172,3 +172,19 @@ def test_float32_event_times_are_cast_to_float64():
     f32 = [MVEventData(s.time_points.float(), s.event_types, T_obs=s.T_obs) for s in seqs]
     post = laplace_posterior(model, f32, newton_tol=1e9)
     assert post._batches[0].time_points.dtype == torch.float64
+
+
+@pytest.mark.parametrize("bad", [-0.5, float("nan"), float("inf")])
+def test_invalid_prior_precision_is_rejected(bad):
+    seqs = _poisson_data()
+    model, _, _ = _poisson_at_mle(seqs)
+    with pytest.raises(ValueError, match="prior_precision"):
+        laplace_posterior(model, seqs, prior_precision=bad)
+
+
+def test_module_without_parameters_gives_the_no_trainable_parameters_error():
+    class Empty(torch.nn.Module):
+        pass
+
+    with pytest.raises(ValueError, match="no trainable parameters"):
+        laplace_posterior(Empty(), [])

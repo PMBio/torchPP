@@ -62,8 +62,13 @@ class CacheScope:
         if hit is not None and hit[0] is owner and hit[1] is obj:
             return hit[2]
         value = compute()
-        # The field tensors are kept alive with the entry, so their ids in the key stay unique.
-        self._store[key] = (owner, obj, value, tuple(getattr(obj, n, None) for n in _FIELDS))
+        # The field tensors and the covariate tensors are kept alive with the entry, so their ids in the
+        # key stay unique even after one of them is replaced.
+        held = tuple(getattr(obj, n, None) for n in _FIELDS)
+        covariates = getattr(obj, "covariates", None)
+        if hasattr(covariates, "values"):
+            held += tuple(covariates.values())
+        self._store[key] = (owner, obj, value, held)
         return value
 
 
