@@ -90,3 +90,14 @@ def test_docs_page_is_current():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.PAGE.read_text() == model_cards_markdown()
+
+
+def test_marked_generative_model_is_counted_at_the_card_d(cards):
+    ufm, thin = cards["ufm_tpp"], cards["add_thin"]
+    assert ufm["num_parameters_D"] == 3 and thin["num_parameters_D"] == 1
+    assert ufm["num_parameters"] == 44164
+
+
+def test_mlp_kernel_hawkes_cards_are_neural_like_the_registry(cards):
+    for name in ("inhibitive_spline_mlp_hawkes", "inhibitive_spline_mlpspline_hawkes"):
+        assert cards[name]["family"] == MODEL_REGISTRY[name].family == "neural"

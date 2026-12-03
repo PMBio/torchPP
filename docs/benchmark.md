@@ -67,8 +67,8 @@ trains on the GPU.
 |---|---|
 | `runs.jsonl` | One record per run: model, dataset, seed, status, all test metrics, fit and evaluation time, parameter count, best validation LL, the full run configuration and its hash. |
 | `per_sequence/<run_id>.json` | Per-sequence test log-likelihood (`ll_seq`, native units) and scored-event counts (`n_seq`) of one run, in test-split order; written when `out_dir` is set. |
-| `summary.csv` | One row per model × dataset (× settings, if one model name ran with different settings): mean and sd of every metric over the successful seeds, counts of successful and failed runs. |
-| `summary.md` | One table per main metric (`ll_per_event`, `joint_ll`, `marginal_time_ll`, `cond_type_ll`, `cond_top1_accuracy`): models × datasets, mean ± sd and the number of seeds. |
+| `summary.csv` | One row per model × dataset (× settings, if one model name ran with different settings): mean and sd of every metric over the successful seeds, counts of successful and failed runs, and `<metric>_n`, the finite values behind each mean. |
+| `summary.md` | One table per main metric (`ll_per_event`, `joint_ll`, `marginal_time_ll`, `cond_type_ll`, `cond_top1_accuracy`): models × datasets, mean ± sd and the number of finite values behind it (`n=`; below the number of seeds when a seed diverged or lacks the metric). |
 
 Both summaries cover every run in the directory that was computed by the current code, also runs from
 earlier calls, so a benchmark built up over several calls (more seeds, more models) gets one table.
@@ -119,9 +119,9 @@ r["seed_diffs"]      # per-seed differences for the seeds both models have
 
 Each model's per-sequence log-likelihood is averaged over its seeds first (`n_seeds_a`,
 `n_seeds_b`). It raises if the two models differ in test-set length or per-sequence event counts,
-or were evaluated under different protocol ids, and if one model name has several finished runs of
-one seed in the directory (different settings or code versions: use separate output directories or
-model names). A failed per-sequence pass or write gives a warning and no file; the run stays ok.
+or were evaluated under different protocol ids, and if one model name has finished runs with
+different settings, tuning state or code versions in the directory (also when their seeds differ;
+use separate output directories or model names). A failed per-sequence pass or write gives a warning and no file; the run stays ok.
 The interval covers test-sequence sampling only, not the variation over training seeds; look at
 `seed_diffs` for that.
 

@@ -20,8 +20,8 @@ lists each model in the registry, including models added with `register_model`. 
 | `inhibitive_const_exp_hawkes` | classical | `InhibitiveConstBaselineExpKernelHawkesProcess` | exact | numerical | yes | inversion | yes | yes | no | no | 21 | `inhibitive_const_exp_hawkes.yaml` | Inhibitive Hawkes process, constant baseline + exponential kernel |
 | `inhibitive_spline_exp_hawkes` | classical | `InhibitiveSplineBaselineExpKernelHawkesProcess` | exact | numerical | yes | inversion | yes | yes | no | no | 33 | `inhibitive_spline_exp_hawkes.yaml` | Inhibitive Hawkes process, spline baseline + exponential kernel |
 | `inhibitive_spline_spline_hawkes` | classical | `InhibitiveSplineBaselineSplineKernelHawkesProcess` | exact | numerical | yes | inversion | yes | yes | no | no | 52 | `inhibitive_spline_spline_hawkes.yaml` | Inhibitive Hawkes process, spline baseline + spline kernel |
-| `inhibitive_spline_mlp_hawkes` | classical | `InhibitiveSplineBaselineMLPKernelHawkesProcess` | exact | numerical | yes | inversion | yes | yes | no | yes | 8,626 | `inhibitive_spline_mlp_hawkes.yaml` | Inhibitive Hawkes process, spline baseline + MLP kernel (experimental) |
-| `inhibitive_spline_mlpspline_hawkes` | classical | `InhibitiveSplineBaselineMLPSplineKernelHawkesProcess` | exact | numerical | yes | inversion | yes | yes | no | yes | 7,164 | `inhibitive_spline_mlpspline_hawkes.yaml` | Inhibitive Hawkes process, spline baseline + MLP-predicted spline kernel (experimental) |
+| `inhibitive_spline_mlp_hawkes` | neural | `InhibitiveSplineBaselineMLPKernelHawkesProcess` | exact | numerical | yes | inversion | yes | yes | no | yes | 8,626 | `inhibitive_spline_mlp_hawkes.yaml` | Inhibitive Hawkes process, spline baseline + MLP kernel (experimental) |
+| `inhibitive_spline_mlpspline_hawkes` | neural | `InhibitiveSplineBaselineMLPSplineKernelHawkesProcess` | exact | numerical | yes | inversion | yes | yes | no | yes | 7,164 | `inhibitive_spline_mlpspline_hawkes.yaml` | Inhibitive Hawkes process, spline baseline + MLP-predicted spline kernel (experimental) |
 | `neural_poisson` | neural | `NeuralPoissonProcess` | exact | closed form | yes | inversion | yes | yes | no | no | 201,731 | `neural_poisson.yaml` | Neural TPP, constant intensity per interval |
 | `neural_log_linear` | neural | `NeuralLogLinearProcess` | exact | closed form | yes | inversion | yes | yes | no | no | 201,926 | `neural_log_linear.yaml` | Neural TPP, log-linear intensity per interval |
 | `neural_spline` | neural | `NeuralSplineProcess` | exact | closed form | yes | inversion | yes | yes | no | no | 202,316 | `neural_spline.yaml` | Neural TPP, linear-spline intensity per interval |
@@ -49,13 +49,15 @@ lists each model in the registry, including models added with `register_model`. 
 | `eventflow` | generative | `EventFlow` | none | n.a. | no | generative | no | yes | no | yes | 18,127,873\* | `eventflow.yaml` | EventFlow flow matching for unmarked TPPs (Kerrigan et al., 2026; generative, experimental) |
 | `edit_tpp` | generative | `EditTPP` | none | n.a. | no | generative | no | yes | no | yes | 207,235\* | `edit_tpp.yaml` | EdiTPP edit-based flow matching for unmarked TPPs (Lüdke et al., 2026; generative, experimental) |
 | `point_set_diffusion` | generative | `PointSetDiffusion` | none | n.a. | no | generative | no | yes | no | yes | 34,386\* | `point_set_diffusion.yaml` | Point Set Diffusion for unmarked TPPs (Lüdke et al., ICLR 2025; generative, experimental, reimplemented from the paper) |
-| `ufm_tpp` | generative | `UFMTPP` | none | n.a. | no | generative | no | yes | no | yes | 43,906\* | `ufm_tpp.yaml` | UFM-TPP flow matching, marked fixed-count forecasting (Shou, 2025; generative, experimental, reimplemented from the paper) |
+| `ufm_tpp` | generative | `UFMTPP` | none | n.a. | no | generative | no | yes | no | yes | 44,164 | `ufm_tpp.yaml` | UFM-TPP flow matching, marked fixed-count forecasting (Shou, 2025; generative, experimental, reimplemented from the paper) |
 
 ## Legend
 
 - **Family**: `classical` (Poisson and Hawkes processes with an explicit baseline and kernel), `neural`
   (encoder-based intensity models), `density` (inter-event-time density, no intensity), `generative` (whole
-  window at once) or `covariate` (conditions on covariates).
+  window at once) or `covariate` (conditions on covariates). This column describes the model; it is not
+  `ModelSpec.family` (`classical`, `neural` or `generative`), which picks the benchmark's learning rate and tuning
+  space and which also calls models with an encoder or an MLP kernel `neural`.
 - **Likelihood**: `exact` if `likelihood()` is the exact log-likelihood (up to the quadrature error where
   Λ is numerical), `bound` for a Monte-Carlo bound, `none` if the model trains with a simulation loss.
 - **Λ**: how the cumulative intensity is computed by default: `closed form`, `numerical` (quadrature), or
@@ -67,5 +69,5 @@ lists each model in the registry, including models added with `register_model`. 
   `TokenRoles(has_origin=True)`.
 - **Covariates**: whether the model contains a covariate encoder.
 - **Parameters**: number of trainable parameters of the default architecture with `D = 3` event types. An
-  asterisk marks unmarked models, counted at `D = 1` with a window of 10 time units and 20 events.
+  asterisk marks unmarked models (they reject several event types), counted at `D = 1` with a window of 10 time units and 20 events.
 - **Config**: the YAML preset in `configs/model/`.

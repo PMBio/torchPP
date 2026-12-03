@@ -76,6 +76,30 @@ def test_run_fit_can_skip_the_test_evaluation(tmp_path):
     assert outcome.test_metrics is None and json.loads(outcome.metrics_path.read_text())["test"] is None
 
 
+def test_run_fit_leaves_the_callers_config_untouched(tmp_path, monkeypatch):
+    names = []
+    real = experiment.init_wandb_run
+    monkeypatch.setattr(experiment, "init_wandb_run", lambda wandb_cfg, cfg: names.append(wandb_cfg.run_name) or real(wandb_cfg, cfg))
+    cfg = _config(tmp_path, "-c", "model/piecewise_poisson")
+    experiment.run_fit(cfg, tmp_path)
+    assert cfg.wandb.run_name is None
+    cfg.arch.baseline.num_knots = 9
+    cfg.save.path = str(tmp_path / "m2.pth")
+    experiment.run_fit(cfg, tmp_path)
+    assert names[0] != names[1] and "K9" in names[1]
+    assert "K9" in (tmp_path / "m2.yaml").read_text()
+
+
+def test_run_fit_without_a_finite_validation_value_still_writes_metrics(tmp_path, monkeypatch, capsys):
+    import torchpp.training.trainer as trainer
+
+    monkeypatch.setattr(trainer, "_aggregate_val_ll", lambda model, events, device: (float("nan"), 1))
+    outcome = experiment.run_fit(_config(tmp_path), tmp_path)
+    assert outcome.result.best_val_ll is None
+    assert json.loads(outcome.metrics_path.read_text())["best_val_ll"] is None
+    assert "no finite validation value" in capsys.readouterr().out
+
+
 def _imports(path: Path) -> set[str]:
     names = set()
     for node in ast.walk(ast.parse(path.read_text())):

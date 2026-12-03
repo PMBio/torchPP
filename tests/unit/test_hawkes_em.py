@@ -157,3 +157,15 @@ def test_rejects_other_models():
             fit_hawkes_em(other, [])
     with pytest.raises(TypeError):
         fit_hawkes_em(object(), [])
+
+
+@pytest.mark.parametrize("scale", [1.0, 3.7, 0.2])
+@pytest.mark.parametrize("fit_beta", [False, True])
+def test_history_matches_library_likelihood_at_any_time_scale(small, scale, fit_beta):
+    model = _model(beta=1.5)
+    model.time_scale.fill_(scale)
+    out = fit_hawkes_em(model, small.sequences[:10], num_iters=15, tol=0, fit_beta=fit_beta)
+    h = np.array(out["history"])
+    assert np.all(np.diff(h) >= -1e-9 * np.abs(h[:-1]))
+    batch = BatchedMVEventData.from_sequences(small.sequences[:10])
+    assert h[-1] == pytest.approx(float(model.likelihood(batch).sum().detach()), rel=1e-9)

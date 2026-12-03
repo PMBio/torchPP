@@ -199,7 +199,9 @@ def load_model(path: Union[str, Path], device: Union[str, torch.device] = "cpu",
         **arch_overrides: Architecture fields to change at load time, as top-level fields
             or nested sections, e.g. ``ci={"n_points": 500}`` for a finer evaluation
             quadrature. The model is then rebuilt through :func:`create_model`, which needs
-            a registered ``model_type`` and a recorded architecture.
+            a registered ``model_type`` and a recorded architecture. Nested sections merge field
+            by field, including ``structure_penalty`` (``structure_penalty={}`` removes it), and without
+            that override the checkpoint's penalty is kept.
 
     Returns:
         The model in eval mode.
@@ -236,5 +238,6 @@ def load_model(path: Union[str, Path], device: Union[str, torch.device] = "cpu",
         token_roles=_token_roles(ckpt),
         load_path=path,
     )
-    _restore_penalty(model, ckpt)
+    if "structure_penalty" not in arch_overrides:
+        _restore_penalty(model, ckpt)
     return model.to(device).eval()

@@ -210,3 +210,21 @@ def test_protocol_version_changes_the_id(tmp_path, monkeypatch):
     base = _run(tmp_path / "a").runs[0]["eval_protocol"]
     monkeypatch.setattr(benchmark, "EVAL_PROTOCOL_VERSION", benchmark.EVAL_PROTOCOL_VERSION + 1)
     assert _run(tmp_path / "b").runs[0]["eval_protocol"] != base
+
+
+def test_paired_comparison_rejects_runs_of_different_settings_with_disjoint_seeds(tmp_path):
+    n = [2, 3]
+    _fake_dir(tmp_path, {"a": {0: ([-1.0, -2.0], n)}, "b": {0: ([-1.0, -2.0], n)}})
+    lines = []
+    for rec in map(json.loads, (tmp_path / "runs.jsonl").read_text().splitlines()):
+        lines.append(json.dumps({**rec, "config": {"seed": rec["seed"], "lr": 0.1}}))
+    extra = {"run_id": "a7", "model": "a", "dataset": "d", "seed": 7, "status": "ok", "eval_protocol": "p",
+             "config": {"seed": 7, "lr": 0.001}}
+    (tmp_path / "runs.jsonl").write_text("\n".join(lines + [json.dumps(extra)]) + "\n")
+    (tmp_path / "per_sequence" / "a7.json").write_text(json.dumps({**extra, "ll_seq": [0.0, 0.0], "n_seq": n}))
+    with pytest.raises(ValueError, match="different settings"):
+        paired_comparison(tmp_path, model_a="a", model_b="b", dataset="d")
+    # the same settings over disjoint seeds still pair
+    extra["config"]["lr"] = 0.1
+    (tmp_path / "runs.jsonl").write_text("\n".join(lines + [json.dumps(extra)]) + "\n")
+    assert paired_comparison(tmp_path, model_a="a", model_b="b", dataset="d", num_bootstrap=5)["n_seeds_a"] == 2

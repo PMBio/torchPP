@@ -4,7 +4,8 @@
   config (:mod:`torchpp.training.arch`; :func:`build_arch` validates one);
   :func:`register_model` adds your own model to the registry.
 - :func:`fit` trains a model and returns a :class:`FitResult`.
-- :func:`fit_hawkes_em` fits the exponential-kernel Hawkes process by EM.
+- :func:`fit_hawkes_em` fits constant-baseline Hawkes processes (exponential, step or linear-spline
+  kernel) by EM.
 - :func:`save_model` / :func:`load_model` write and read self-describing checkpoints.
 """
 

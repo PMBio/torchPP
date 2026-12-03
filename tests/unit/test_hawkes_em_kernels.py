@@ -230,3 +230,15 @@ def test_rejects_linked_intensity(seqs):
     model.link_fn = torch.nn.functional.softplus
     with pytest.raises(NotImplementedError, match="additive"):
         fit_hawkes_em(model, seqs[:2])
+
+
+@pytest.mark.parametrize("scale", [1.0, 3.7, 0.2])
+@pytest.mark.parametrize("make", [_step_model, _spline_model])
+def test_history_matches_library_likelihood_at_any_time_scale(seqs, make, scale):
+    model = make()
+    model.time_scale.fill_(scale)
+    out = fit_hawkes_em(model, seqs[:6], num_iters=15, tol=0)
+    h = np.array(out["history"])
+    assert np.all(np.diff(h) >= -1e-9 * np.abs(h[:-1]))
+    batch = BatchedMVEventData.from_sequences(seqs[:6])
+    assert h[-1] == pytest.approx(float(model.likelihood(batch).sum().detach()), rel=1e-9)

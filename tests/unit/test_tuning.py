@@ -132,3 +132,18 @@ def test_invalid_tune_options():
 def test_default_space_per_family():
     assert set(default_space("poisson")) == {"training.learning_rate"}
     assert set(default_space("neural_spline")) == {"training.learning_rate", "training.weight_decay"}
+
+
+def test_apply_config_sets_nested_arch_fields_without_mutating_the_entry():
+    entry = bm.ModelEntry("t", "thp", arch={"encoder": {"n_layers": 1}})
+    out = bm._apply_config(entry, {"arch.encoder.dropout": 0.2, "arch.encoder.n_layers": 2, "arch.seed": 3,
+                                   "arch.baseline.num_knots": 7, "training.learning_rate": 0.5})
+    assert out.arch == {"encoder": {"n_layers": 2, "dropout": 0.2}, "seed": 3, "baseline": {"num_knots": 7}}
+    assert entry.arch == {"encoder": {"n_layers": 1}} and out.training == {"learning_rate": 0.5}
+
+
+def test_tune_over_a_nested_arch_field():
+    space = {"arch.baseline.num_knots": ("int", 3, 5)}
+    res = tune("spline_poisson", _loader, space=space, num_trials=2, training=TRAINING)
+    assert [t["status"] for t in res.trials] == ["ok", "ok"]
+    assert all(3 <= t["config"]["arch.baseline.num_knots"] <= 5 for t in res.trials)

@@ -1,7 +1,8 @@
 """Model cards: the properties of every registered ``model_type``, read off a constructed model.
 
 ``model_card`` builds the model at a small default configuration (``D = 3`` event types, ``D = 1`` for
-the unmarked generative family, which also gets a window of 10 time units and 20 events) and reads its properties from the object: the base class, the
+the unmarked generative models, which reject several types; generative models also get a window of 10 time
+units and 20 events) and reads its properties from the object: the base class, the
 cumulative-intensity configuration, the default sampling mode, the parameter count, and whether
 construction succeeds with ``terminating=True`` or with an origin. Nothing is kept in a hand-written
 table, so a model added with :func:`~torchpp.training.registry.register_model` gets a card.
@@ -83,7 +84,7 @@ def _constructs(model_type: str, D: int, **kwargs) -> bool:
     return True
 
 
-def _family(model, cls: type) -> str:
+def _family(model, cls: type, spec_family: str) -> str:
     declared = getattr(cls, "model_family", None)
     if declared is not None:
         return declared
@@ -93,7 +94,7 @@ def _family(model, cls: type) -> str:
         return "generative"
     if issubclass(cls, DensityBasedTPP):
         return "density"
-    return "neural" if cls.__module__.endswith(".neural") else "classical"
+    return "neural" if spec_family == "neural" else "classical"
 
 
 def _likelihood(cls: type) -> str:
@@ -121,7 +122,8 @@ def model_card(model_type: str) -> dict[str, Any]:
     spec = MODEL_REGISTRY[name]
     cls = spec.cls
     generative = issubclass(cls, GenerativeTPP)
-    D = 1 if generative else CARD_D
+    # Models that reject several event types (the unmarked generative ones) are built and counted at D = 1.
+    D = CARD_D if not generative or _constructs(name, CARD_D) else 1
     model = _build(name, D)
 
     intensity_based = isinstance(model, IntensityBasedTPP)
@@ -133,7 +135,7 @@ def model_card(model_type: str) -> dict[str, Any]:
     config = CONFIG_DIR / f"{name}.yaml"
     return {
         "model_type": name,
-        "family": _family(model, cls),
+        "family": _family(model, cls, spec.family),
         "class_name": cls.__name__,
         "class_path": f"{cls.__module__}.{cls.__qualname__}",
         "likelihood": _likelihood(cls),
@@ -175,7 +177,9 @@ def _cell(key: str, card: dict[str, Any]) -> str:
 LEGEND = """\
 - **Family**: `classical` (Poisson and Hawkes processes with an explicit baseline and kernel), `neural`
   (encoder-based intensity models), `density` (inter-event-time density, no intensity), `generative` (whole
-  window at once) or `covariate` (conditions on covariates).
+  window at once) or `covariate` (conditions on covariates). This column describes the model; it is not
+  `ModelSpec.family` (`classical`, `neural` or `generative`), which picks the benchmark's learning rate and tuning
+  space and which also calls models with an encoder or an MLP kernel `neural`.
 - **Likelihood**: `exact` if `likelihood()` is the exact log-likelihood (up to the quadrature error where
   Λ is numerical), `bound` for a Monte-Carlo bound, `none` if the model trains with a simulation loss.
 - **Λ**: how the cumulative intensity is computed by default: `closed form`, `numerical` (quadrature), or
@@ -187,7 +191,7 @@ LEGEND = """\
   `TokenRoles(has_origin=True)`.
 - **Covariates**: whether the model contains a covariate encoder.
 - **Parameters**: number of trainable parameters of the default architecture with `D = 3` event types. An
-  asterisk marks unmarked models, counted at `D = 1` with a window of 10 time units and 20 events.
+  asterisk marks unmarked models (they reject several event types), counted at `D = 1` with a window of 10 time units and 20 events.
 - **Config**: the YAML preset in `configs/model/`."""
 
 

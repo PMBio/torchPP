@@ -33,6 +33,7 @@ from __future__ import annotations
 __all__ = ["BenchmarkResult", "TuneResult", "default_space", "tune", "run_benchmark", "summarize", "summary_markdown", "paired_comparison", "main"]
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -413,13 +414,35 @@ def _write_per_sequence(out: Path, record: Mapping[str, Any], per_sequence: Mapp
     (directory / f"{record['run_id']}.json").write_text(json.dumps(payload))
 
 
+def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
+    """Records of a JSON-lines file; a line that does not parse (a write cut short) is skipped with a warning."""
+    records: List[Dict[str, Any]] = []
+    if path.exists():
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                warnings.warn(f"{path}: skipping line {number}, which is not valid JSON.", stacklevel=3)
+    return records
+
+
+def _append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
+    """Append one record on its own line, also when the file ends in a partially written line."""
+    lead = ""
+    if path.exists() and path.stat().st_size > 0:
+        with path.open("rb") as f:
+            f.seek(-1, 2)
+            lead = "" if f.read(1) == b"\n" else "\n"
+    with path.open("a") as f:
+        f.write(lead + json.dumps(record, default=str) + "\n")
+
+
 def _read_runs(path: Path) -> Dict[str, Dict[str, Any]]:
     runs: Dict[str, Dict[str, Any]] = {}
-    if path.exists():
-        for line in path.read_text().splitlines():
-            if line.strip():
-                record = json.loads(line)
-                runs[record["run_id"]] = record  # the latest record of a run wins
+    for record in _read_jsonl(path):
+        runs[record["run_id"]] = record  # the latest record of a run wins
     return runs
 
 
@@ -556,8 +579,7 @@ def run_benchmark(
                                   traceback=traceback.format_exc(limit=5))
                 records[run_id] = record
                 if runs_path is not None:
-                    with runs_path.open("a") as f:
-                        f.write(json.dumps(record, default=str) + "\n")
+                    _append_jsonl(runs_path, record)
                 if verbose:
                     tail = (f"ll_per_event={record['metrics'].get('ll_per_event', float('nan')):.4f} "
                             f"fit={record['fit_seconds']:.1f}s") if record["status"] == "ok" else record["error"]
@@ -593,7 +615,9 @@ def summarize(runs: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """Mean and sample sd of every metric per (model, dataset, settings) over successful runs.
 
     Runs of one model name with different settings (e.g. two learning rates from two calls) form
-    separate rows; their model label then carries the settings hash.
+    separate rows; their model label then carries the settings hash. Non-finite values and runs
+    that lack a metric are left out of that metric's mean and sd; ``<metric>_n`` counts the values
+    that entered them.
     """
     groups: Dict[Tuple[str, str, str], List[Mapping[str, Any]]] = {}
     for r in runs:
@@ -622,7 +646,7 @@ def summarize(runs: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
                     continue
                 mean = sum(vals) / len(vals)
                 sd = math.sqrt(sum((v - mean) ** 2 for v in vals) / (len(vals) - 1)) if len(vals) > 1 else 0.0
-                row[f"{k}_mean"], row[f"{k}_sd"] = mean, sd
+                row[f"{k}_mean"], row[f"{k}_sd"], row[f"{k}_n"] = mean, sd, len(vals)
         rows.append(row)
     return rows
 
@@ -630,7 +654,7 @@ def summarize(runs: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
 def _fmt(row: Mapping[str, Any], metric: str) -> str:
     if f"{metric}_mean" not in row:
         return "failed" if row.get("n_failed") else "–"
-    n = row.get("n_ok", 0)
+    n = row.get(f"{metric}_n", row.get("n_ok", 0))
     if n < 2:
         return f"{row[f'{metric}_mean']:.4f} (n=1)"
     return f"{row[f'{metric}_mean']:.4f} ± {row[f'{metric}_sd']:.4f} (n={n})"
@@ -644,7 +668,8 @@ def summary_markdown(
 ) -> str:
     """One Markdown table per metric: rows are models, columns are datasets.
 
-    Cells show the mean ± sample sd over seeds and the number of seeds. ``models`` and
+    Cells show the mean ± sample sd over seeds and the number of finite values behind it (which
+    is below the number of seeds when a seed diverged or lacks the metric). ``models`` and
     ``datasets`` fix the row and column order (names); by default the order of ``summary``.
     ``metrics`` defaults to ``SUMMARY_METRICS`` plus the ``GOF_METRICS`` present in ``summary``.
     """
@@ -699,12 +724,18 @@ def _load_per_sequence(out: Path, model: str, dataset: str) -> Tuple[Dict[int, T
     runs = _read_runs(out / "runs.jsonl")
     found: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
     protocols = set()
+    variants = set()
     for r in runs.values():
         if r.get("model") != model or r.get("dataset") != dataset or r.get("status") != "ok":
             continue
         path = out / "per_sequence" / f"{r['run_id']}.json"
         if not path.exists():
             continue
+        variants.add((_settings_key(r), bool(r.get("tuned")), r.get("config", {}).get("code_version")))
+        if len(variants) > 1:
+            raise ValueError(f"Model {model!r} on dataset {dataset!r} has finished runs with different settings, "
+                             "tuning state or code versions; they are not seeds of one model. Use separate "
+                             "output directories or model names.")
         data = json.loads(path.read_text())
         seed = int(r["seed"])
         if seed in found:
@@ -740,7 +771,8 @@ def paired_comparison(
     Reads ``runs.jsonl`` and ``per_sequence/*.json`` of a benchmark ``out_dir``. Sequences are
     paired by index, so both models must have been evaluated on the same test split (equal
     length and equal per-sequence scored-event counts, else ``ValueError``). Each model's
-    per-sequence log-likelihood is averaged over its seeds first.
+    per-sequence log-likelihood is averaged over its seeds first. All finished runs of a model
+    name must share one configuration (settings, tuning state, code version), else ``ValueError``.
 
     Args:
         out_dir: Benchmark output directory.
@@ -900,12 +932,18 @@ def _sample_trials(space: Mapping[str, Tuple], num_trials: int, seed: int) -> Li
 
 
 def _apply_config(model: ModelEntry, config: Mapping[str, Any]) -> ModelEntry:
-    """Copy of ``model`` with dotted ``config`` keys set (``training.*``, ``arch.*``; a bare key is a training key)."""
-    arch, training = dict(model.arch), dict(model.training)
+    """Copy of ``model`` with dotted ``config`` keys set (``training.*``, ``arch.*``, nested arch fields as ``arch.encoder.n_embd``; a bare key is a training key)."""
+    arch, training = copy.deepcopy(dict(model.arch)), dict(model.training)
     for key, value in config.items():
         section, _, rest = key.partition(".")
         if section == "arch" and rest:
-            arch[rest] = value
+            *parents, leaf = rest.split(".")
+            node = arch
+            for part in parents:
+                if not isinstance(node.get(part), dict):
+                    node[part] = {}
+                node = node[part]
+            node[leaf] = value
         elif section == "training" and rest:
             training[rest] = value
         else:
@@ -962,11 +1000,9 @@ def _tune_entry(model: ModelEntry, ds: DatasetEntry, splits, shared_training: Ma
     if out is not None:
         path = out / "tuning" / f"{model.name}_{ds.name}_{space_hash}.jsonl"
         if path.exists():
-            for line in path.read_text().splitlines():
-                if line.strip():
-                    rec = json.loads(line)
-                    if rec.get("context") == context and rec.get("status") in ("ok", "failed"):
-                        stored[int(rec["index"])] = rec
+            for rec in _read_jsonl(path):
+                if rec.get("context") == context and rec.get("status") in ("ok", "failed"):
+                    stored[int(rec["index"])] = rec
         path.parent.mkdir(parents=True, exist_ok=True)
     configs = _sample_trials(space, num_trials, seed)
     trials = []
@@ -983,8 +1019,7 @@ def _tune_entry(model: ModelEntry, ds: DatasetEntry, splits, shared_training: Ma
         except Exception as exc:  # a diverging configuration does not end the search
             rec.update(score=None, status="failed", error=f"{type(exc).__name__}: {exc}")
         if path is not None:
-            with path.open("a") as f:
-                f.write(json.dumps(rec) + "\n")
+            _append_jsonl(path, rec)
         trials.append(rec)
         if verbose:
             print(f"[tune {i + 1:>3}/{num_trials}] {model.name:<24} {ds.name:<14} score={rec['score']}")

@@ -166,3 +166,36 @@ def test_summary_covers_every_run_of_this_code_in_the_directory(tmp_path):
 def test_unknown_eval_keys_are_rejected(tmp_path):
     with pytest.raises(ValueError, match="compute_marginals"):
         _run(tmp_path, ["poisson"], eval={"grid_points_per_unit_time": 50})
+
+
+def _fake_run(seed, metrics, **extra):
+    return {"model": "m", "dataset": "d", "seed": seed, "status": "ok", "n_params": 1, "fit_seconds": 1.0,
+            "metrics": metrics, "config": {"seed": seed}, **extra}
+
+
+def test_summary_counts_finite_values_per_metric():
+    runs = [_fake_run(0, {"ll_per_event": float("nan"), "ks_stat": 0.1}),
+            _fake_run(1, {"ll_per_event": float("-inf")}),
+            _fake_run(2, {"ll_per_event": -1.5})]
+    (row,) = summarize(runs)
+    assert row["n_ok"] == 3 and row["ll_per_event_n"] == 1 and row["ks_stat_n"] == 1
+    assert row["ll_per_event_mean"] == -1.5
+    md = bm.summary_markdown([row], metrics=["ll_per_event"])
+    assert "-1.5000 (n=1)" in md and "n=3" not in md
+    runs[0]["metrics"]["ll_per_event"] = -0.5
+    (row,) = summarize(runs)
+    assert row["ll_per_event_n"] == 2
+    assert "(n=2)" in bm.summary_markdown([row], metrics=["ll_per_event"])
+
+
+def test_resume_survives_a_truncated_last_line(tmp_path):
+    _run(tmp_path, ["poisson"], seeds=(0,))
+    runs = tmp_path / "runs.jsonl"
+    runs.write_text(runs.read_text() + '{"run_id": "abc", "model": "poi')
+    with pytest.warns(UserWarning, match="not valid JSON"):
+        result = _run(tmp_path, ["poisson"], seeds=(0, 1))
+    assert [r["status"] for r in result.runs] == ["ok", "ok"]
+    records = [json.loads(line) for line in runs.read_text().splitlines()[-1:]]  # the appended record is intact
+    assert records[0]["seed"] == 1 and records[0]["status"] == "ok"
+    with pytest.warns(UserWarning, match="not valid JSON"):
+        assert len(bm._read_runs(runs)) == 2

@@ -176,3 +176,15 @@ def test_penalty_from_arch_config(tmp_path):
     save_model(tmp_path / "a.pt", model)
     assert _spec_of(load_model(tmp_path / "a.pt")) == _spec_of(model)
     assert create_model("lowrank_exp_hawkes", D=3, seed=0, arch={"structure_penalty": {"kind": "l1", "lam": 1.0}})
+
+
+def test_load_model_arch_override_of_the_penalty_takes_effect(tmp_path):
+    model = create_model("const_exp_hawkes", D=3, seed=0, arch={"structure_penalty": {"kind": "l1", "lam": 0.02}})
+    save_model(tmp_path / "m.pt", model)
+    changed = load_model(tmp_path / "m.pt", structure_penalty={"kind": "group", "lam": 0.5})
+    assert (changed.structure_penalty.kind, changed.structure_penalty.lam) == ("group", 0.5)
+    assert changed.arch_config.structure_penalty == {"kind": "group", "lam": 0.5}
+    partial = load_model(tmp_path / "m.pt", structure_penalty={"lam": 0.5})
+    assert (partial.structure_penalty.kind, partial.structure_penalty.lam) == ("l1", 0.5)
+    assert load_model(tmp_path / "m.pt", structure_penalty={}).structure_penalty is None
+    assert _spec_of(load_model(tmp_path / "m.pt", ci={"n_points": 50}))["lam"] == 0.02  # other overrides keep it

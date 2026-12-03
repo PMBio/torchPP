@@ -704,14 +704,22 @@ def build_arch(model_type: str, values: Union[None, dict, ArchConfig] = None, pr
 
 
 def merge_arch(model_type: str, arch: ArchConfig, overrides: dict) -> ArchConfig:
-    """``arch`` with (nested) ``overrides`` applied, validated like :func:`build_arch`."""
+    """``arch`` with (nested) ``overrides`` applied, validated like :func:`build_arch`.
+
+    Nested sections merge field by field, including ``structure_penalty``; an empty ``structure_penalty``
+    override (``{}``) sets the section to ``{}`` and so removes the penalty. The deprecated ``clamping_fn`` key counts as ``link``.
+    """
 
     def merge(base: dict, new: dict) -> dict:
         out = dict(base)
         for key, value in new.items():
-            out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+            clear = key == "structure_penalty" and value == {}
+            out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) and not clear else value
         return out
 
+    overrides = dict(overrides)
+    if "clamping_fn" in overrides and "link" in {f.name for f in dataclasses.fields(arch)}:
+        rename_deprecated_key(overrides, "clamping_fn", "link", prefix="arch.", stacklevel=2)
     return build_arch(model_type, merge(dataclasses.asdict(arch), overrides))
 
 

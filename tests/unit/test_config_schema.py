@@ -128,3 +128,12 @@ def test_every_shipped_preset_passes_the_choices_check():
             if section == "training" and name in training:
                 assert training[name] in choices, path
     check_choices(object())  # sections that are absent are skipped
+
+
+def test_load_model_honours_the_deprecated_clamping_fn_override(tmp_path):
+    from torchpp.training import create_model, load_model, save_model
+
+    save_model(tmp_path / "m.pt", create_model("inhibitive_const_exp_hawkes", D=3, seed=0))
+    with pytest.warns(DeprecationWarning, match="clamping_fn"):
+        model = load_model(tmp_path / "m.pt", clamping_fn="relu")
+    assert model.arch_config.link == "relu"

@@ -286,7 +286,9 @@ def fit_hawkes_em(
     shared across pairs. Every update is an exact EM step, so the log-likelihood is non-decreasing.
 
     Args:
-        model: A :class:`~torchpp.tpp.hawkes.ConstBaselineExpKernelHawkesProcess`; its parameters
+        model: A :class:`~torchpp.tpp.hawkes.ConstBaselineExpKernelHawkesProcess`,
+            :class:`~torchpp.tpp.hawkes.ConstBaselinePiecewiseKernelHawkesProcess` or
+            :class:`~torchpp.tpp.hawkes.ConstBaselineSplineKernelHawkesProcess`; its parameters
             are overwritten (through their unconstrained storage). Use ``model.double()`` for
             float64 accuracy.
         sequences: Sequences of :class:`~torchpp.utils.event_data.MVEventData` in native time units

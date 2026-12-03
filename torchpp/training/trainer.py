@@ -605,7 +605,9 @@ def _lbfgs_loop(
     (up to ``training.lbfgs_max_iter`` iterations with a strong-Wolfe line search); validation,
     early stopping, best-weights restore and resume checkpoints work per step as in the AdamW
     loop. A non-finite objective is returned as a finite penalty so the line search backtracks. The loop
-    ends early once L-BFGS makes no further progress (gradient or change below tolerance).
+    ends early once L-BFGS makes no further progress: a step that stops after one evaluation (gradient
+    below tolerance) or a training log-likelihood that changed by at most the dtype's machine epsilon
+    (relative) over one step.
     """
     log = opts.log
     device = config.device
@@ -678,6 +680,8 @@ def _lbfgs_loop(
         return optim.state[params[0]].get("func_evals", 0) if params else 0
 
     progress_bar = tqdm(total=t.num_steps, initial=st.global_step, disable=not opts.verbose)
+    eps = torch.finfo(params[0].dtype).eps if params else 0.0
+    previous_ll: Optional[float] = None
     while st.global_step < t.num_steps:
         evals_before = func_evals()
         optim.step(closure)
@@ -690,6 +694,10 @@ def _lbfgs_loop(
         if state["nonfinite"] > 0 and func_evals() - evals_before <= 1:
             raise RuntimeError("L-BFGS objective is non-finite at the current parameters.")
         converged = func_evals() - evals_before <= 1  # one evaluation only: gradient below tolerance
+        # The objective did not move beyond the dtype's resolution (the gradient tolerance is out of reach in float32).
+        stalled = previous_ll is not None and abs(last_ll - previous_ll) <= eps * max(1.0, abs(last_ll))
+        previous_ll = last_ll
+        converged = converged or stalled
 
         if test_events is not None and (
             st.global_step % t.eval_freq == 0 or st.global_step == t.num_steps - 1 or converged

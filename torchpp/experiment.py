@@ -20,6 +20,7 @@ config onto :func:`~torchpp.evaluation.next_event.evaluate_tpp`; ``evaluate.py``
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -235,9 +236,12 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
             the repository root).
         data_root: Dataset root; default :func:`~torchpp.data.registry.get_data_root`.
 
+    ``config`` is not modified, so one object can serve several calls.
+
     Writes ``<save path>``, ``.yaml``, ``.metrics.json`` and the resume checkpoint beside it, and prints
     progress to stdout.
     """
+    config = copy.deepcopy(config)  # the caller's config is not modified (W&B run name, ...)
     root = Path(root)
     data_root = get_data_root() if data_root is None else data_root
     data = load_run_data(config, root, data_root=data_root)
@@ -310,7 +314,10 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
         print(f"  Final train {lbl}: {sign * result.train_ll[-1]:.4f}")
     if result.val_ll:
         print(f"  Final val {lbl}  : {sign * result.val_ll[-1]:.4f}")
-        print(f"  Best  val {lbl}  : {sign * result.best_val_ll:.4f}")
+        if result.best_val_ll is None:
+            print(f"  Best  val {lbl}  : none (no finite validation value)")
+        else:
+            print(f"  Best  val {lbl}  : {sign * result.best_val_ll:.4f}")
 
     test_metrics: Optional[dict] = None
     test_report: dict = {}

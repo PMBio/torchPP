@@ -248,3 +248,11 @@ def test_lbfgs_non_finite_start_raises():
     model.loss = lambda batch: original(batch) * float("nan")
     with pytest.raises(RuntimeError, match="non-finite"):
         fit(model, seqs, config=_lbfgs_config(num_steps=3), device="cpu")
+
+
+def test_lbfgs_stops_once_the_float32_objective_stalls():
+    model = create_model("const_exp_hawkes", D=2, terminating=False, seed=0)
+    assert model.baseline.mu.dtype == torch.float32
+    result = fit(model, _toy_sequences(40), _toy_sequences(10, seed=1), _lbfgs_config(num_steps=40), device="cpu", seed=0)
+    assert result.steps < 15
+    assert result.train_ll[-1] == pytest.approx(-1.2218280, abs=1e-5)
