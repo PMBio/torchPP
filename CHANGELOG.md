@@ -20,8 +20,8 @@
 - Capabilities come from the components: heads and intensity modules declare whether they are
   smooth in time and whether their parameters are left-limit states, so a hand-built
   `NeuralTPP(encoder, head)` or `HawkesProcess(baseline, kernel)` behaves like the registered
-  model with the same parts (`score_matching` refuses piecewise-constant parts; a CT-LSTM, ODE
-  or S2P2 head gets the left-state interval hook). `BaselineTPP(baseline=...)` builds a Poisson
+  model with the same parts (`score_matching` refuses piecewise-constant and piecewise-linear
+  parts; a CT-LSTM, ODE or S2P2 head gets the left-state interval hook). `BaselineTPP(baseline=...)` builds a Poisson
   process from any baseline module. `MambaHawkesProcess` and `LocalTHPProcess` are exported.
 - Training objectives are an extension point: the decorator
   `torchpp.tpp.register_objective(name, *, deterministic=True, prepare=None, check_batching=None,
@@ -337,6 +337,68 @@
 - The exponential Hawkes kernel decays to zero for distant past events. Its exponent was bounded
   below at -20, so each past event added `alpha * beta * exp(-20)` to the intensity at later
   events; log-likelihoods change by about 1e-8 per event on typical benchmark sequences.
+- Thinning sampler: the scan window shrinks when the intensity rises after the forecast origin (for
+  example `loglinear_poisson` with a positive slope), so draws no longer come back empty; thinning
+  runs in float64 and warns when the intensity exceeds its bound (the draw is exact only when the
+  bound dominates).
+- `PoissonProcess` closed-form sampling computes event times in float64, so times are not quantised,
+  do not tie and do not fail at large absolute times; `Sample.times` entries are `(1,)` float64
+  tensors.
+- Intensity-based models: `time_quantile` accepts a 0-dim tensor `u`; forced `newton` /
+  `closed_form` inversion on numerical models uses the deterministic predictive CI rule;
+  `IntensityGrid.build_until(target_cdf=None, T_max=...)` grows to `T_max`; terminating rows with no
+  remaining type no longer extend the grid or warn about mass at infinity.
+- Spline and piecewise Hawkes modules accept an integer or 0-d tensor `delta_t`.
+- `score_matching` refuses models with piecewise-linear parts (spline baselines, spline and
+  MLP-spline kernels, `SplineHead`) as well as piecewise-constant ones; the objective has no lower
+  bound for them. `nce` validates `num_noise` and `noise_rates` when it is selected.
+- CT-LSTM, ODE and S2P2 models no longer give NaN likelihoods or gradients for short rows batched
+  with rows that end much later.
+- `QuantileTPP` quantiles, mean and samples stay after the forecast origin when the event-free gap
+  lies far in the exponential tail.
+- The spline smoothness penalty is computed on the scaled history the likelihood uses.
+- Transformer-based models (THP, SAHP and others) run in float64; `AttNHPEncoder` rejects an odd
+  `d_time`.
+- Generative models: a constructor with a default `seed` uses it when `seed` is omitted
+  (`create_model(..., seed=None)` still draws from the global RNG); the extents derived from the
+  training data (`t_max`, `n_max` / `max_len`, `mean_count`, `iet_scale`) are stored in the arch, so
+  `load_model(path, **overrides)` and `create_model(..., load_path=...)` rebuild them without dataset
+  statistics.
+- `EditTPP.sample` and `forecast_samples(cut="event")` condition on the event at the start time and
+  forecast strictly after it.
+- `AddThin`: the loss is scaled like those of `EventFlow` and `EditTPP` under the trainer's
+  per-event reduction; seeded sampling no longer reseeds the global CUDA RNG (also
+  `PointSetDiffusion`); `forecast([])` and `generate(0)` return empty lists.
+- `UFMTPP` runs in float64, gives zero loss for batches shorter than `min_context`, and warns when a
+  forecast cannot place `n_forecast` events after the cut. `iet_wasserstein_editpp` raises a clear
+  error when a set has no sequence with two events.
+- `gof_time_rescaling` adds the compensator of a tied group once for density-based models with
+  context or ignored types (it was counted twice); a scored tie then has u = 0, so `ks_D_with_ties`
+  can change as well.
+- `score_contiguous_split` keeps the sequence's covariates.
+- `evaluate_tpp` honours `eval_batch_size` and `verbose` on the single-pass path.
+- Trained forecasters (`NextK`, `DeTPP`, `Diffusion`, `Hypro`) keep absolute event times in float64,
+  so predictions are correct for large timestamps; `fit_forecaster` without `val_seqs` keeps the
+  last state; `Diffusion` rejects `alpha=1`.
+- Benchmark: summary tables show the number of finite values behind each mean (`n=`, and
+  `<metric>_n` in `summary.csv`); `paired_comparison` raises when one model name has runs with
+  different settings, tuning state or code versions; tuning nested architecture fields
+  (`arch.encoder.n_embd`) works; a truncated line in `runs.jsonl` or a tuning log is skipped with a
+  warning.
+- `run_fit` does not modify the caller's config and finishes when no validation value is finite.
+- The L-BFGS loop stops when the objective stops changing at the parameter dtype's resolution.
+- `load_model(path, structure_penalty=...)` and `load_model(path, clamping_fn=...)` apply the
+  override; `structure_penalty={}` removes the penalty. Model cards count `ufm_tpp` at D = 3 and list
+  the MLP-kernel inhibitive Hawkes models as `neural`.
+- Event tables: an empty `T_obs` cell means "the last event", as in the mapping form, and a
+  non-finite `T_obs` is rejected. `datasets.load(..., split_protocol=...)` checks the files of the
+  requested protocol; a MEDS directory without parquet files raises the file error.
+- `conditioned_on` no longer returns a stale value after a covariate tensor of a sequence is
+  replaced.
+- `plot_intensity` works on sequences without `T_obs`; `plot_kernels` picks its default lag from
+  `|alpha|`, so inhibitive exponential kernels get a finite horizon.
+- `laplace_posterior` rejects a negative or non-finite `prior_precision` and a module without
+  parameters; `simulate_mv_hawkes` rejects negative `G` or `mu`.
 
 
 ## 0.1.0

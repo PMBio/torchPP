@@ -203,13 +203,15 @@ def test_tmap_matches_brute_force(seed):
     assert got["T-mAP-weighted"] == pytest.approx(ref[1], abs=1e-9)
 
 
-def test_otd_steps_need_probs_when_short():
+def test_otd_steps_raise_when_a_prediction_is_short():
     w = HorizonWindow(0, 0, 0.0, np.array([1.0, 2.0]), np.array([0, 0]))
     p = HorizonPrediction(np.array([1.0]), np.array([0]))
-    with pytest.raises(ValueError, match="probs"):
+    with pytest.raises(ValueError, match="Fewer predictions than otd_steps"):
         horizon_metrics([w], [p], num_types=1, horizon=5.0, otd_steps=2, otd_insert_cost=1, otd_delete_cost=1)
-    p = HorizonPrediction(np.array([1.0]), np.array([0]))
-    with pytest.raises(ValueError):
+    p = HorizonPrediction(np.array([1.0]), np.array([0]), probs=np.array([0.9]))
+    with pytest.raises(ValueError, match="Fewer predictions than otd_steps"):
+        horizon_metrics([w], [p], num_types=1, horizon=5.0, otd_steps=2, otd_insert_cost=1, otd_delete_cost=1)
+    with pytest.raises(ValueError, match="otd_insert_cost"):
         horizon_metrics([w], [p], num_types=1, horizon=5.0, otd_steps=2)
 
 
