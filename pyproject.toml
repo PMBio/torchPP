@@ -18,8 +18,8 @@ license = "MIT AND Apache-2.0"
 license-files = ["LICENSE", "LICENSES/*", "THIRD_PARTY_NOTICES.md"]
 authors = [
     { name = "Hendrik Mehrtens" },
-    { name = "Oliver Stegle" },
     { name = "Florian Büttner" },
+    { name = "Oliver Stegle" },
 ]
 keywords = ["temporal point processes", "Hawkes processes", "neural TPP", "event sequences", "PyTorch"]
 classifiers = [
@@ -43,7 +43,8 @@ dependencies = [
 wandb = ["wandb>=0.22.2"]
 examples = ["matplotlib>=3.10.7", "jupyterlab>=4"]
 data = ["datasets>=4.8.3"]
-all = ["wandb>=0.22.2", "matplotlib>=3.10.7", "jupyterlab>=4", "datasets>=4.8.3"]
+protocols = ["scipy>=1.11"]
+all = ["wandb>=0.22.2", "matplotlib>=3.10.7", "jupyterlab>=4", "datasets>=4.8.3", "scipy>=1.11"]
 
 [project.urls]
 Repository = "https://github.com/PMBio/torchPP"

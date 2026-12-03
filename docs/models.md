@@ -399,7 +399,7 @@ What they can do:
   forecast `horizon` must not exceed the model's window; a model without a forecast window cannot
   be forecast and `forecast_samples` raises). Paper metrics (MMD, Wasserstein, MAPE
   and others, in the protocol of each paper) are in `torchpp.evaluation.protocols.unmarked`, which needs
-  scipy (optional, like scikit-learn for the `editpp` split and `numba` for EdiTPP; none is a dependency of TorchPP).
+  scipy (`pip install "torchpp[protocols]"`; scikit-learn for the `editpp` split and `numba` for EdiTPP are optional and not dependencies).
 
 What they cannot do: `likelihood`, `intensity`, `cumulative_intensity`, `density_*`, `prob_*`,
 `survival_time`, `cdf_time` and `time_*` raise `NotImplementedError` naming the model, so

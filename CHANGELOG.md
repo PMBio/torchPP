@@ -175,7 +175,7 @@
 - `UnmarkedDataset` (`dataset_type: unmarked`, `configs/data/unmarked_*.yaml`) for the 13 unmarked
   benchmarks used by those papers, `scripts/data_prep/prepare_unmarked_benchmarks.py` (downloads
   only when run; terms are the original publishers'), the papers' metrics in
-  `torchpp.evaluation.protocols.unmarked` (needs scipy), `configs/training/generative.yaml` and
+  `torchpp.evaluation.protocols.unmarked` (needs scipy: extra `protocols`), `configs/training/generative.yaml` and
   `DatasetStats.max_events_per_sequence`.
 - `torchpp.plot` (needs matplotlib): `plot_events`, `plot_intensity`, `plot_forecast`,
   `plot_kernels`, `plot_branching_matrix`, `plot_qq` and `plot_reliability`, with one
