@@ -136,7 +136,9 @@ def _seeded_constructor(init):
     @functools.wraps(init)
     def wrapper(self, *args, **kwargs):
         try:
-            bound = sig.bind_partial(self, *args, **kwargs).arguments
+            call = sig.bind_partial(self, *args, **kwargs)
+            call.apply_defaults()
+            bound = call.arguments
         except TypeError:
             bound = {}
         seed = bound.get("seed", kwargs.get("seed"))

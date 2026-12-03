@@ -170,7 +170,7 @@ predictable types are stored as a `predictable_mask` buffer, a `(D,)` bool tenso
 for context types, and `has_origin` decides whether time 0 starts the history. Their meaning is
 defined once in [Notation → Token roles](./notation.md#token-roles) and
 [Notation → Origin](./notation.md#origin-first-event-conditioning). Without an origin, the
-"no event yet" state of a neural model is a column of zeros that is never scored. With an origin,
+"no event yet" state of a neural model is a column of zeros that is never scored (a row without events integrates it over `[0, T_obs]`). With an origin,
 encoders that prepend a `<bos>` token place it at time 0, and the attention masks always show it
 to every event and query. Real events keep the strictly-before rule.
 

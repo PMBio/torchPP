@@ -194,3 +194,27 @@ def test_attnhp_ci_chunk_invariance_f64():
         chunked = m.cumulative_intensity(T, ts, ci_config=replace(m.ci_config, chunk_size=3))
     # chunking only splits the quadrature nodes into passes; the sum is the same up to rounding
     assert torch.allclose(full, chunked, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("name", ["nhp", "odetpp", "s2p2"])
+def test_left_state_heads_are_finite_in_a_batch_with_a_much_longer_row(name):
+    """A short row padded next to a row that ends far later scores like the row alone, with finite gradients."""
+    from torchpp.utils.event_data import MVEventData
+
+    torch.manual_seed(0)
+    n = 200
+    long_seq = MVEventData(torch.linspace(1.0, 200.0, n), torch.arange(n) % 3, T_obs=200.0)
+    short_seq = MVEventData(torch.tensor([0.3, 0.5]), torch.tensor([0, 1]), T_obs=0.8)
+    model = create_model(name)
+    model.eval()
+    mixed = BatchedMVEventData.from_sequences([long_seq, short_seq])
+    alone = BatchedMVEventData.from_sequences([short_seq])
+    with torch.no_grad():
+        ll_mixed = model.likelihood(mixed)
+        ll_alone = model.likelihood(alone)
+    assert torch.isfinite(ll_mixed).all()
+    torch.testing.assert_close(ll_mixed[1], ll_alone[0], rtol=1e-4, atol=1e-5)
+    model.zero_grad()
+    (-model.likelihood(mixed).sum()).backward()
+    bad = [n_ for n_, p in model.named_parameters() if p.grad is not None and not torch.isfinite(p.grad).all()]
+    assert not bad

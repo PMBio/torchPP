@@ -13,6 +13,7 @@ Validation and test metrics always remain log-likelihoods.
 from __future__ import annotations
 
 import inspect
+import numbers
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -161,7 +162,27 @@ def _check_score_matching_batching(batching) -> None:
         )
 
 
-@register_objective("nce", deterministic=False, prepare=_prepare_nce)
+def _validate_nce(model, kwargs: dict) -> dict:
+    """Options of ``nce``: known names, ``num_noise`` an integer >= 1, ``noise_rates`` of length ``D`` and >= 0."""
+    allowed = ["noise", "noise_rates", "num_noise"]
+    unknown = sorted(set(kwargs) - set(allowed))
+    if unknown:
+        raise ValueError(f"Objective 'nce' got unknown options {unknown}; allowed: {allowed}.")
+    num_noise = kwargs.get("num_noise", 10)
+    if isinstance(num_noise, bool) or not isinstance(num_noise, numbers.Integral) or num_noise < 1:
+        raise ValueError(f"Objective 'nce' needs num_noise to be an integer >= 1, got {num_noise!r}.")
+    rates = kwargs.get("noise_rates")
+    if rates is not None:
+        r = torch.as_tensor(rates, dtype=torch.float64)
+        D = getattr(model, "D", None)
+        if r.ndim != 1 or (D is not None and r.numel() != D):
+            raise ValueError(f"Objective 'nce' needs noise_rates of length D={D}, got shape {tuple(r.shape)}.")
+        if not bool(torch.isfinite(r).all()) or bool((r < 0).any()):
+            raise ValueError(f"Objective 'nce' needs finite, non-negative noise_rates, got {rates!r}.")
+    return dict(kwargs)
+
+
+@register_objective("nce", deterministic=False, prepare=_prepare_nce, validate=_validate_nce)
 def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_rates=None):
     r"""Noise-contrastive estimation of the conditional intensity (Mei, Wan and Eisner, 2020), without the cumulative intensity.
 
@@ -281,7 +302,8 @@ def score_matching_loss(model, ts, *, weight: str = "distance", mark_weight: flo
     Requirements, each checked with a clear error: a fixed window end ``T_obs`` that lies after the
     last event of every sequence (Cao et al., Sec. 7; a window that ends at the last event, as after
     right truncation, makes the last event sit on the boundary and biases the estimate); no
-    context or ignored types; an intensity that is not piecewise constant in time. An event tied
+    context or ignored types; an intensity without jumps or kinks in time (no piecewise constant or
+    piecewise linear parts, which includes the spline baselines, kernels and heads). An event tied
     with its predecessor lies on the lower boundary of its support, so its time term is dropped
     (its type term is kept).
 
@@ -297,7 +319,7 @@ def score_matching_loss(model, ts, *, weight: str = "distance", mark_weight: flo
     if not getattr(model, "_smooth_in_time", True):
         raise ValueError(
             f"objective='score_matching' needs an intensity that is twice differentiable in time; "
-            f"{type(model).__name__} is piecewise constant in time."
+            f"{type(model).__name__} has a piecewise constant or piecewise linear part."
         )
     if not bool(model.predictable_mask.all()):
         raise ValueError(

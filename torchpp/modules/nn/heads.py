@@ -310,6 +310,8 @@ class SplineHead(_KnotHead):
     independent of the knot spacing).
     """
 
+    smooth_in_time = False
+
     def __init__(
         self,
         n_in: int,

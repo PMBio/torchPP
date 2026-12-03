@@ -153,7 +153,7 @@ _SM_HEX = {
 
 
 @pytest.mark.parametrize("name", sorted(_SM_HEX))
-def test_score_matching_loss_is_bit_identical_to_the_recorded_values(name):
+def test_score_matching_loss_is_bit_identical_to_the_recorded_values(name, monkeypatch):
     from helpers import create_model
     from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
@@ -163,6 +163,9 @@ def test_score_matching_loss_is_bit_identical_to_the_recorded_values(name):
     ]
     batch = BatchedMVEventData(mv_events=seqs)
     model = create_model(name)
+    # The spline baseline is refused by score_matching; the recorded value is the MLP kernel's time
+    # derivative, so the guard is lifted for this comparison only.
+    monkeypatch.setattr(type(model), "_smooth_in_time", True)
     model.set_objective("score_matching")
     torch.manual_seed(0)
     prev = torch.get_num_threads()
@@ -187,3 +190,22 @@ def test_time_encodings_keep_separate_products_for_sin_and_cos():
     (g_ref,) = torch.autograd.grad((ref * w).sum(), tau)
     (g_new,) = torch.autograd.grad((head.time_encode(tau) * w).sum(), tau)
     assert torch.equal(g_ref, g_new)
+
+
+def test_transformer_models_run_in_float64():
+    from helpers import create_model
+    from torchpp.utils.event_data import BatchedMVEventData, MVEventData
+
+    seq = MVEventData(torch.tensor([0.2, 0.8, 2.0], dtype=torch.float64), torch.tensor([0, 1, 2]), T_obs=3.0)
+    batch = BatchedMVEventData(mv_events=[seq])
+    for name in ("thp", "sahp"):
+        model = create_model(name).double()
+        ll = model.likelihood(batch)
+        assert ll.dtype == torch.float64 and torch.isfinite(ll).all()
+
+
+def test_attnhp_encoder_refuses_an_odd_time_width():
+    from torchpp.modules.nn.attnhp import AttNHPEncoder
+
+    with pytest.raises(ValueError, match="d_time"):
+        AttNHPEncoder(num_event_types=3, d_model=16, d_time=7, n_layers=1, n_head=2)

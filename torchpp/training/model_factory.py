@@ -84,8 +84,7 @@ def create_model(
     scaled_stats = dataset_stats.rescale_time(1.0 / time_scale) if dataset_stats is not None else None
 
     kw: dict = dict(terminating=terminating)
-    if seed is not None:
-        kw["seed"] = seed
+    kw["seed"] = seed
     kw["time_scale"] = time_scale
     kw["token_roles"] = token_roles if token_roles is not None else TokenRoles()
 

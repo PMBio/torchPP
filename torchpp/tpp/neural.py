@@ -34,7 +34,8 @@ Parameter layout
 When computing intensities at event position l, we use column l.  With an origin
 (``<bos>`` at t=0) the first real event lands in column 1 = ``encoder(<bos>)`` and
 column 0 spans only the zero-width ``[0, t_bos]`` interval; without an origin the
-first event is conditioned on (dropped), so column 0 is never scored or integrated.
+first event is conditioned on (dropped), so column 0 is never scored; it is integrated only for a
+row without events (the survival over ``[0, T_obs]``).
 
 Causal conventions
 ------------------
@@ -542,7 +543,10 @@ class NeuralTPP(_EncoderIntensityTPP):
         full = self._full_params_cached(ts)  # (B, L+1, W)
         t_start = _interval_starts(ts.time_points)[:, :R]  # (B, R)
         params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])
-        return self.head.intensity(params, query_times - t_start.unsqueeze(-1))  # (B, R, P, D)
+        # Nodes of a padded interval are clipped below the padding time that starts it; a negative
+        # elapsed time would drive the decay and flow heads backwards.
+        tau = (query_times - t_start.unsqueeze(-1)).clamp(min=0.0)
+        return self.head.intensity(params, tau)  # (B, R, P, D)
 
     @property
     def _smooth_in_time(self) -> bool:
@@ -585,7 +589,7 @@ class NeuralTPP(_EncoderIntensityTPP):
     def _regularization(self, ts: BatchedMVEventData) -> torch.Tensor:
         if not self.head.has_regularization:
             return super()._regularization(ts)
-        return self.head.regularization(self._full_params_cached(ts))
+        return self.head.regularization(self._full_params_cached(self._scaled_ts(ts)))
 
 
 class _TransformerHeadTPP(NeuralTPP):
@@ -1283,8 +1287,8 @@ class QuantileTPP(IntensityFreeProcess):
     draw. The mark is an independent categorical given the history, as in
     :class:`IntensityFreeProcess` (the paper treats unmarked processes).
 
-    The model is trained by the likelihood of the inherited density contract. The paper trains with
-    the CRPS instead; that objective is not implemented.
+    The model is trained by the likelihood of the inherited density contract by default;
+    ``set_objective("crps")`` selects the paper's closed-form CRPS (see ``_QUANTILE_OBJECTIVES``).
 
     Params layout: ``(B, L+1, 3K + 2 + D)`` with ``K = num_bins`` — ``[width logits(K),
     height logits(K), derivative logits(K+1), log y_K(1), mark_logits(D)]``.
@@ -1395,13 +1399,13 @@ class QuantileTPP(IntensityFreeProcess):
             u = torch.full_like(origin, float(u))
         u = u.to(device=origin.device, dtype=torch.float64).clamp(max=cfg.quantile_cap)
         dist, _ = self._unpack(self._full_history_params(ts), dtype=torch.float64)
-        alpha_a = dist.cdf((origin - t_last).clamp(min=0.0))
-        factor = 1.0 - u
+        log_s_a = dist.log_survival_function((origin - t_last).clamp(min=0.0))  # log S(a), exact in the tail
+        log_factor = torch.log1p(-u)
         if self.terminating:
             A = self._log_remaining_mark_mass(ts).exp().to(torch.float64)
-            factor = factor ** (1.0 / A.clamp(min=1e-12))
-        alpha = (1.0 - (1.0 - alpha_a) * factor).clamp(min=0.0, max=1.0 - torch.finfo(torch.float64).eps)
-        q = t_last + dist.quantile(alpha)
+            log_factor = log_factor / A.clamp(min=1e-12)
+        # Inverted in log-survival space: a survival that underflows in 1 - alpha_a still gives a time after ``a``.
+        q = t_last + dist.quantile_from_log_survival(log_s_a + log_factor)
         if self.terminating:
             q = torch.where(A == 0, torch.full_like(q, float("inf")), q)
         return q
@@ -1418,6 +1422,8 @@ class QuantileTPP(IntensityFreeProcess):
         a = (self._forecast_origin(ts) - t_last).clamp(min=0.0)  # (B,) observed event-free gap
         alpha_a = dist.cdf(a)
         e_cond = dist.partial_mean(alpha_a) / (1.0 - alpha_a).clamp(min=1e-12)  # E[tau | tau > a]
+        # Beyond the last knot the tail is exponential: E[tau | tau > a] = a + tail_scale.
+        e_cond = torch.where(a >= dist.y_K, a + dist.tail_scale, e_cond)
         mean = t_last + torch.where(a > 0, e_cond, dist.mean())
         return self._terminating_next_event_mean(
             ts, mean, t_last, lambda A: self._terminating_mean_spline(dist, A, a)
@@ -1427,7 +1433,7 @@ class QuantileTPP(IntensityFreeProcess):
     def _terminating_mean_spline(dist, A: torch.Tensor, a: torch.Tensor, num_points: int = 4001) -> torch.Tensor:
         """``E[tau | tau > a]`` under the survival ``S(tau)^A``.  ``(B,)``.
 
-        ``E = a + int_a^inf S^A d tau / S(a)^A``; the integral is a trapezoid on a cubically spaced
+        ``E = a + int_a^inf (S / S(a))^A d tau``; the integral is a trapezoid on a cubically spaced
         grid out to ``y_K + 40 / A`` tail scales plus the closed-form exponential remainder.
         """
         A_safe = A.clamp(min=1e-3)
@@ -1435,11 +1441,12 @@ class QuantileTPP(IntensityFreeProcess):
         g = torch.linspace(0.0, 1.0, num_points, dtype=a.dtype, device=a.device) ** 3
         tau = a.unsqueeze(1) + (span - a).clamp(min=0.0).unsqueeze(1) * g  # (B, N)
         sd = dist.__class__(*(v.unsqueeze(1) for v in (dist.x, dist.y, dist.delta)))
-        surv = torch.exp(A_safe.unsqueeze(1) * sd.log_survival_function(tau))
+        log_S_a = dist.log_survival_function(a)
+        # (S(tau) / S(a))^A, formed in log space so that a gap far in the tail does not underflow.
+        surv = torch.exp(A_safe.unsqueeze(1) * (sd.log_survival_function(tau) - log_S_a.unsqueeze(1)))
         integral = torch.trapezoid(surv, tau, dim=1)
         integral = integral + surv[:, -1] * dist.tail_scale / A_safe  # S^A decays at rate A / tail_scale
-        log_S_a = dist.log_survival_function(a)
-        return a + integral * torch.exp(-A_safe * log_S_a)
+        return a + integral
 
 
 # ===========================================================================

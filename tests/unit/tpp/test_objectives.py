@@ -9,6 +9,7 @@ import torch
 
 from torchpp.data.synthetic import simulate_mv_hawkes
 from torchpp.tpp.point_set_diffusion import PointSetDiffusion
+from torchpp.utils.math import inverse_softplus
 from torchpp.training import create_model, default_fit_config, fit
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
@@ -130,6 +131,22 @@ def test_nce_rejects_unknown_noise():
     model.set_objective("nce", noise="gaussian")
     with pytest.raises(ValueError, match="Unknown noise process"):
         model.loss(_batch())
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"num_noise": 0}, {"num_noise": -3}, {"num_noise": 2.5}, {"noise_rates": [1.0]},
+    {"noise_rates": [1.0, 2.0, 3.0]}, {"noise_rates": [1.0, -2.0]}, {"noise_rates": [1.0, float("nan")]},
+])
+def test_nce_refuses_invalid_options_when_selected(kwargs):
+    model = _hawkes()
+    with pytest.raises(ValueError, match="nce"):
+        model.set_objective("nce", **kwargs)
+
+
+def test_nce_accepts_valid_options():
+    model = _hawkes()
+    model.set_objective("nce", num_noise=3, noise_rates=[0.5, 2.0])
+    assert torch.isfinite(model.loss(_batch())).all()
 
 
 def test_nce_recovers_poisson_rates():
@@ -293,6 +310,50 @@ def test_score_matching_rejects_context_types_and_piecewise_models():
         model.loss(_one_seq([0.4, 1.1], 3.0))
     piecewise = create_model("piecewise_poisson", D=2, terminating=False, seed=0)
     assert piecewise._smooth_in_time is False
+
+
+@pytest.mark.parametrize("time_scale", [1.0, 3.0])
+def test_score_matching_marked_poisson_oracle(time_scale):
+    """D=2 Poisson loss: native time term plus ``mark_weight`` times the type cross-entropy, written out by hand."""
+    from torchpp.tpp.baseline import PoissonProcess
+
+    model = PoissonProcess(D=2, time_scale=time_scale, seed=1).double()
+    model.has_origin = True
+    times, types, T = [0.4, 1.1, 1.3, 2.6], [0, 1, 1, 0], 4.0
+    seq = MVEventData(torch.tensor(times, dtype=torch.float64), torch.tensor(types), T_obs=T)
+    batch = BatchedMVEventData.from_sequences([seq])
+    rates = model.intensity(torch.tensor([1.0], dtype=torch.float64), batch).detach()[0]  # native, (2,)
+    total = float(rates.sum())
+    mark_weight = 0.5
+    want = 0.0
+    for t, p, k in zip(times, [0.0, *times[:-1]], types):
+        h, dh = _distance_weight(t, p, T)
+        want += 0.5 * total**2 * h - total * dh - mark_weight * math.log(float(rates[k]) / total)
+    model.set_objective("score_matching", mark_weight=mark_weight)
+    assert float(model.loss(batch)[0].detach()) == pytest.approx(want, rel=1e-9)
+
+
+@pytest.mark.parametrize("time_scale", [0.25, 4.0])
+def test_nce_loss_does_not_depend_on_the_time_scale(time_scale):
+    """The same native intensity and the same noise draw give the same loss at any time scale."""
+    from torchpp.tpp.baseline import PoissonProcess
+
+    seq = MVEventData(torch.tensor([0.4, 1.1, 1.3, 2.6], dtype=torch.float64), torch.tensor([0, 1, 1, 0]), T_obs=4.0)
+    batch = BatchedMVEventData.from_sequences([seq])
+    native = [0.7, 1.3]
+    losses = []
+    for c in (1.0, time_scale):
+        model = PoissonProcess(D=2, time_scale=c, seed=1).double()
+        model.has_origin = True
+        with torch.no_grad():
+            # constant native rate r_k means an internal rate c * r_k
+            model.baseline.mu.copy_(inverse_softplus(torch.tensor(native, dtype=torch.float64) * c))
+        got = model.intensity(torch.tensor([1.0], dtype=torch.float64), batch).detach()[0]
+        torch.testing.assert_close(got, torch.tensor(native, dtype=torch.float64))
+        model.set_objective("nce", num_noise=4, noise_rates=[1.0, 2.0])
+        torch.manual_seed(7)
+        losses.append(model.loss(batch).detach())
+    torch.testing.assert_close(losses[0], losses[1], rtol=1e-8, atol=1e-10)
 
 
 def test_score_matching_time_term_is_in_native_units():

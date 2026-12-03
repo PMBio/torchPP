@@ -21,6 +21,9 @@ pytestmark = pytest.mark.unit
 
 _NOT_SMOOTH = {
     "neural_piecewise_constant", "piecewise_exp_hawkes", "const_piecewise_hawkes", "piecewise_poisson",
+    "neural_spline", "spline_poisson", "spline_exp_hawkes", "const_spline_hawkes", "spline_spline_hawkes",
+    "inhibitive_spline_exp_hawkes", "inhibitive_spline_mlp_hawkes", "inhibitive_spline_mlpspline_hawkes",
+    "inhibitive_spline_spline_hawkes",
 }
 _LEFT_STATE = {"nhp", "odetpp", "s2p2", "anhn"}
 
@@ -61,6 +64,20 @@ def test_composed_hawkes_piecewise_kernel_refuses_score_matching():
     assert not model._smooth_in_time
     smooth = HawkesProcess(ConstantBaselineModule(3), ExpKernelModule(3), 3)
     assert smooth._smooth_in_time
+    model.set_objective("score_matching")
+    with pytest.raises(ValueError, match="piecewise constant"):
+        model.loss(_batch())
+
+
+@pytest.mark.parametrize("name", [
+    "spline_poisson", "neural_spline", "const_spline_hawkes", "inhibitive_spline_mlpspline_hawkes",
+])
+def test_linear_spline_models_refuse_score_matching(name):
+    model = create_model(name)
+    assert not model._smooth_in_time
+    model.set_objective("score_matching")
+    with pytest.raises(ValueError, match="piecewise linear"):
+        model.loss(_batch())
 
 
 def test_composed_hawkes_piecewise_baseline_is_not_smooth():

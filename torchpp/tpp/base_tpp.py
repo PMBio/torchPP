@@ -335,7 +335,9 @@ class TemporalPointProcess(nn.Module, ABC):
                 p = model.density_joint(t, batch)
                 m = model.time_mean(batch)
 
-        Outputs are identical with or without the block; it only saves computation. Editing
+        Outputs are identical with or without the block in ``eval()`` mode (or for any deterministic
+        forward pass); it only saves computation. In ``train()`` mode with dropout, calls in the block
+        share one dropout draw, where calls outside it draw fresh masks. Editing
         or reassigning the batch's times, types, ``T_obs`` or covariates, switching
         ``train()``/``eval()``, updating weights or buffers, or changing the grad mode inside
         the block recomputes rather than reusing a stale value.

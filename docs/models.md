@@ -532,7 +532,8 @@ on that objective. Checkpoints record the objective and a resume under another o
 - **`score_matching`** is the weighted autoregressive score matching of Cao et al. (2024). It
   needs $\partial_t\log\lambda$ and $\partial_t^2\log\lambda$ (autograd in the event time) and a fixed,
   known window end `T_obs` after the last event (an error otherwise, and with right or random truncation).
-  It refuses context types and piecewise-constant models, and drops the time term of an event tied with
+  It refuses context types and models with piecewise-constant or piecewise-linear parts (the spline
+  baselines, kernels and heads), and drops the time term of an event tied with
   its predecessor. The time term is in native time units, so `mark_weight` does not depend on `time_scale`. Plain score matching is biased for point processes because the density of an event time
   on $[t_{n-1}, T]$ does not vanish at the ends; the weight `h` (`weight="distance"` or `"natural"`)
   vanishes there and removes the boundary terms. Event types use a cross-entropy term

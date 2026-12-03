@@ -47,6 +47,7 @@ class ExpDecayHead(IntensityHead):
     may never produce another event).
     """
     closed_form = True
+    zero_params_have_intensity = False   # the zeros column has a = b = c = 0, i.e. zero intensity
 
     def __init__(self, n_in, num_event_types):
         super().__init__(n_in, num_event_types)
@@ -68,7 +69,9 @@ model = NeuralTPP(GRUEncoder(num_event_types=3, n_embd=16), ExpDecayHead(16, 3))
 ```
 
 `intensity` and `integral` must stay finite at `params = 0`. The column for "no event yet" is all
-zeros. It is never scored without an origin, but it is still evaluated.
+zeros. It is never scored without an origin, but it is still evaluated, and a row without events
+integrates it over `[0, T_obs]`. A head whose zero parameters give zero intensity (as the head below does) must set `zero_params_have_intensity = False`, so that `has_origin=True`
+with an encoder that has no origin raises instead of scoring the first event at zero intensity.
 
 To select the head from `create_model` and the command line, register the combination with a
 builder. `build_encoder` constructs the encoder from the `encoder` section of the architecture
@@ -134,7 +137,7 @@ internal (scaled) time units. The members to implement or override are these.
 | `_cumulative_intensity(T, ts)` | The closed-form integral `Λ_d(T)` from 0 for the history `ts`, shape `(B, D)`; the public `cumulative_intensity` normalises `T` and calls it. Without it, a Hawkes process with the default identity link raises `NotImplementedError`; it integrates numerically when a `link=` is set (e.g. `"softplus"`) or with `ci_config=CIConfig(mode="numerical")`. `T` can be float64 (evaluation and sampling cast it), so cast to `T`'s dtype. |
 | `total_mass()` | Optional. `∫_0^∞ φ` in closed form, `(D, D)`; `branching_matrix` uses it. |
 | `breakpoints()` | Optional. The lags where the kernel's slope or value changes; they bound the thinning sampler. |
-| `smooth_in_time` | Class flag, `True` by default. Set it to `False` for a piecewise-constant module. `score_matching` refuses a model that is not smooth in time. |
+| `smooth_in_time` | Class flag, `True` by default. Set it to `False` for a module with jumps or kinks in time (piecewise constant or piecewise linear). `score_matching` refuses a model that is not smooth in time. |
 | `intensities_at_queries`, `cumulative_intensity_at` | Looped defaults for the batched forms. Override them with vectorised versions for speed. |
 | `_pair_integral(dt, source)` | Optional. The integral over a lag for (lag, source type) pairs; it gives the interval path a faster route. |
 

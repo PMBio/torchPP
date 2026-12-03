@@ -75,7 +75,8 @@ class _IntensityComponent(nn.Module, ABC):
 
     _tpp_recorded = True  # constructor arguments are recorded for checkpoints
     _component = "component"  # name used in messages
-    # False for intensities that are piecewise constant in time (``score_matching`` refuses them).
+    # False for intensities with jumps or kinks in time, i.e. piecewise constant or piecewise linear
+    # (``score_matching`` refuses them).
     smooth_in_time: bool = True
 
     def __init_subclass__(cls, **kwargs):
@@ -662,6 +663,7 @@ class SplineBaselineModule(_TabulatedBaselineModule):
     """Spline-based baseline intensity module."""
 
     _interp = LinearSpline
+    smooth_in_time = False
 
     def __init__(
         self,
@@ -1452,6 +1454,7 @@ class SplineKernelModule(_TabulatedKernelModule):
     """
 
     _interp = LinearSpline
+    smooth_in_time = False
 
     def _integrate_selected(
         self, knot_locs: torch.Tensor, selected_h: torch.Tensor, dt_perm: torch.Tensor
@@ -2065,6 +2068,7 @@ class MLPSplineKernelModule(KernelIntensityModule):
     """
 
     constrained = False
+    smooth_in_time = False
 
     def __init__(
         self,

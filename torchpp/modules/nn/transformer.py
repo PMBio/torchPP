@@ -30,7 +30,7 @@ class TimeEmbedding(nn.Module):
     def forward(self, x: torch.Tensor):
         """Embed event times ``x`` of shape ``(B, L)``."""
         t = x / self.norm_factor
-        y = interleave_sin_cos(t * self.div_term, dtype=torch.get_default_dtype())
+        y = interleave_sin_cos(t * self.div_term, dtype=self.linear.weight.dtype)
         y = self.linear(y)
 
         return y

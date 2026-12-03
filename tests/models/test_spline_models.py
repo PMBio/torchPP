@@ -155,3 +155,19 @@ class TestSplineKernelModel:
         ll = model.likelihood(ts, T, log=True)
         assert ll.shape == (2,)
         assert torch.isfinite(ll).all()
+
+
+def test_spline_smoothness_penalty_uses_the_scaled_history():
+    """With ``time_scale != 1`` the penalty is taken on the knot heights the likelihood uses."""
+    from torchpp.tpp.neural import NeuralSplineProcess
+    from torchpp.utils.event_data import BatchedMVEventData, MVEventData
+
+    model = NeuralSplineProcess(2, time_scale=100.0, spline_smoothness_reg=1.0, seed=0).eval()
+    seq = MVEventData(torch.tensor([20.0, 80.0, 200.0, 230.0]), torch.tensor([0, 1, 0, 1]), T_obs=250.0)
+    batch = BatchedMVEventData.from_sequences([seq])
+    with torch.no_grad():
+        got = model.regularization(batch)
+        want = model.head.regularization(model._full_params(model._scaled_ts(batch)))
+        native = model.head.regularization(model._full_params(batch))
+    assert not torch.allclose(want, native)
+    torch.testing.assert_close(got, want)

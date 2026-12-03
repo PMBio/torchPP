@@ -100,6 +100,8 @@ class AttNHPEncoder(SequenceEncoder):
         use_norm: bool = False,
         has_origin: bool = False,
     ):
+        if d_time % 2 != 0:
+            raise ValueError(f"d_time must be even, got {d_time}.")
         super().__init__(n_embd=d_model + d_time, num_event_types=num_event_types)
         self.d_model = d_model
         self.d_time = d_time

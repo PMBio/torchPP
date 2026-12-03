@@ -122,3 +122,28 @@ def test_density_family_hooks():
 
     with pytest.raises(NotImplementedError, match="no diagnostic hazard"):
         NoHazard(D=2).intensity(torch.tensor([0.5]), batch.to_sequences()[0])
+
+
+def test_default_seed_of_a_constructor_seeds_the_initialisation():
+    """A constructor declaring ``seed=42`` is initialised from it when the argument is omitted."""
+    import torch.nn as nn
+
+    from torchpp.tpp._contract import _seeded_constructor
+
+    class _Tiny(nn.Module):
+        @_seeded_constructor
+        def __init__(self, n=4, seed=42):
+            super().__init__()
+            self.lin = nn.Linear(n, n)
+
+    torch.manual_seed(1)
+    a = _Tiny()
+    torch.manual_seed(2)
+    b = _Tiny()
+    torch.manual_seed(3)
+    c = _Tiny(seed=42)
+    torch.manual_seed(3)
+    d = _Tiny(seed=7)
+    assert torch.equal(a.lin.weight, b.lin.weight)
+    assert torch.equal(a.lin.weight, c.lin.weight)
+    assert not torch.equal(a.lin.weight, d.lin.weight)

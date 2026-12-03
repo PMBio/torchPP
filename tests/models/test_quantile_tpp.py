@@ -142,6 +142,29 @@ def test_closed_form_quantile_matches_bisection(terminating, censored):
             assert torch.allclose(got[fin], ref[fin], rtol=1e-7, atol=1e-9), (u, ref, got)
 
 
+@pytest.mark.parametrize("terminating", [False, True])
+@pytest.mark.parametrize("T_obs", [6.0, 60.0])
+def test_long_censored_gap_stays_after_the_origin_and_is_memoryless_in_the_tail(terminating, T_obs):
+    """Far in the exponential tail the survival underflows; quantiles, mean and draws still lie after ``T_obs``."""
+    m = _model(terminating=terminating)
+    seq = MVEventData(torch.tensor([0.5], dtype=torch.float64), torch.tensor([0]), T_obs=T_obs)
+    batch = BatchedMVEventData.from_sequences([seq])
+    ts = m._scaled_ts(batch)
+    origin = float(m._forecast_origin(ts))
+    with torch.no_grad():
+        q = [float(m._quantile_scaled(u, ts)) for u in (0.2, 1 - np.exp(-0.5), 0.5, 1 - np.exp(-1.0))]
+        mean = float(m._analytical_mean_next_event_time(ts))
+    assert all(v >= origin for v in q)
+    assert q == sorted(q)
+    if not terminating:
+        # Exponential tail: S(origin + x) / S(origin) = exp(-x / scale), so x(1 - e^-1) = 2 x(1 - e^-0.5).
+        assert (q[3] - origin) == pytest.approx(2.0 * (q[1] - origin), rel=1e-6)
+        assert mean == pytest.approx(origin + (q[3] - origin), rel=1e-6)
+    assert mean >= origin
+    draws = m.sample(seq, num_steps=2, rng=1)
+    assert float(draws[0].time_points[1:].min()) >= T_obs
+
+
 # ---------------------------------------------------------------------------
 # CRPS objective
 # ---------------------------------------------------------------------------

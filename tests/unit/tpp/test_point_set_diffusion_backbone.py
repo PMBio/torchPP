@@ -13,7 +13,7 @@ KW = dict(hidden_dims=16, encoder_layers=1, n_heads=2, ff_dims=32, mix_component
 
 
 def _model(**kw):
-    torch.manual_seed(0)
+    kw.setdefault("seed", 0)
     return PointSetDiffusion(max_time=1.0, n_max=60, mean_count=20.0, steps=10, **KW, **kw).eval()
 
 

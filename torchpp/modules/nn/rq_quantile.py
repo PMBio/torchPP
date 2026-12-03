@@ -140,6 +140,19 @@ class RQSplineQuantileDistribution:
         tail = self.y_K - self.tail_scale * (torch.log1p(-a_tail) - torch.log1p(-self.x_K))
         return torch.where(alpha <= self.x_K, spline, tail)
 
+    def quantile_from_log_survival(self, log_s: torch.Tensor) -> torch.Tensor:
+        """``Q`` at the survival level ``exp(log_s)`` (``log_s <= 0``), exact when the survival underflows.
+
+        In the tail ``tau = y_K + tail_scale (log(1 - x_K) - log_s)``, so a level far below
+        ``1 - alpha`` machine precision still maps to its own time.
+        """
+        log_tail = torch.log1p(-self.x_K)
+        in_tail = log_s < log_tail
+        alpha = (-torch.expm1(log_s)).clamp(min=0.0)
+        spline = self.quantile(torch.minimum(alpha, self.x_K))
+        tail = self.y_K + self.tail_scale * (log_tail - log_s)
+        return torch.where(in_tail, tail, spline)
+
     # -- CDF / density ----------------------------------------------------------
 
     def _cdf_parts(self, tau: torch.Tensor):
