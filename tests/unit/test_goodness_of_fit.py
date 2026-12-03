@@ -459,6 +459,41 @@ def test_tie_flag_from_full_sequence_density_model():
     assert [f for _, f in flags] == [False, True, False]
 
 
+@pytest.mark.parametrize("types", [[0, 1, 0, 0], [0, 0, 1, 0]])
+def test_density_model_tied_context_event_counts_its_window_once(types):
+    from helpers import create_model
+
+    model = create_model("intensity_free", 2).eval().double()
+    times = [0.2, 0.5, 0.5, 0.9]
+
+    def lam(target, history_times, history_types):
+        h = t.MVEventData(torch.tensor(history_times, dtype=F64), torch.tensor(history_types))
+        batch = t.BatchedMVEventData(mv_events=[h])
+        with torch.no_grad():
+            return float(-model.survival_time(torch.tensor([target], dtype=F64), batch, log=True))
+
+    out = gof_time_rescaling(model, [seq(times, types)], roles=t.TokenRoles(context_types=(1,)), per_type=False)
+    # the windows (0.2, 0.5] and (0.5, 0.9] each enter the path sum once, however the tie is ordered
+    want = [lam(0.5, [0.2], [0]), lam(0.9, [0.2, 0.5, 0.5], types[:3])]
+    assert out["n_events"] == 2 and out["n_ties"] == 0
+    np.testing.assert_allclose(np.sort(-np.log1p(-out["u"])), np.sort(want), rtol=1e-9)
+
+
+def test_density_model_scored_tie_with_context_types_has_zero_u(monkeypatch):
+    from helpers import create_model
+    import torchpp.evaluation.goodness_of_fit as gof
+
+    model = create_model("intensity_free", 2).eval().double()
+    seen = []
+    real = gof.ks_statistic
+    monkeypatch.setattr(gof, "ks_statistic", lambda u: (seen.append(np.array(u)), real(u))[1])
+    s = seq([0.2, 0.5, 0.5, 0.9, 1.2], [0, 0, 0, 1, 0])
+    out = gof_time_rescaling(model, [s], roles=t.TokenRoles(context_types=(1,)), per_type=False)
+    assert out["n_ties"] == 1
+    with_ties = seen[-1]
+    assert len(with_ties) == 3 and np.sum(with_ties == 0.0) == 1 and np.all(with_ties[:2] > 0)
+
+
 def test_compiled_model_gives_same_gof_as_plain_model():
     model = hawkes()
     compiled = torch.compile(model, backend="eager")

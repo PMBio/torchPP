@@ -79,7 +79,8 @@ def graph_recovery_metrics(
 
     Returns:
         ``auroc`` and ``auprc`` (average precision) of ``|A_hat|`` against the true support
-        (``nan`` if the support is empty or full); ``best_f1`` (maximum over all thresholds);
+        (``auroc`` is ``nan`` if the support is empty or full, ``auprc`` if it is empty; with a
+        full support ``auprc`` and ``best_f1`` are 1.0 and carry no information); ``best_f1`` (maximum over all thresholds);
         (``best_f1`` includes the predict-everything point, so a constant estimate scores
         ``2p / (1 + p)`` with ``p`` the edge density); ``f1``, ``precision``, ``recall`` at ``threshold``; ``hamming`` (number of entries where the
         predicted and true supports differ); ``hamming_frac`` (that count over the scored

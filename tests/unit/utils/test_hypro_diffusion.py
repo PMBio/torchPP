@@ -25,7 +25,7 @@ def _periodic(n, D=4, gap=1.0):
 
 
 def _batch1(seq):
-    t = torch.as_tensor(seq.time_points, dtype=torch.float32)[None]
+    t = torch.as_tensor(seq.time_points, dtype=torch.float64)[None]
     y = torch.as_tensor(seq.event_types, dtype=torch.long)[None]
     return t, y, torch.ones_like(y, dtype=torch.bool)
 
@@ -321,3 +321,41 @@ def test_diffusion_training_beats_most_popular_on_periodic_process():
                           batch_size=4)
     assert info["best_val"] < info["history"][0][2]
     assert _score(m) > _score(MostPopular(4, 4)) + 0.2
+
+
+def test_diffusion_is_invariant_to_a_large_time_shift():
+    shift = 1.0e8
+    base = _periodic(6, 3)
+    big = MVEventData(base.time_points.double() + shift, base.event_types)
+    torch.manual_seed(0)
+    m = Diffusion(3, 3, hidden=4, generation_steps=3, prediction="mode")
+    torch.manual_seed(1)
+    a = m.training_loss(*_batch1(base))[0].item()
+    tb, yb, mb = _batch1(big)
+    torch.manual_seed(1)
+    assert m.training_loss(tb, yb, mb)[0].item() == pytest.approx(a, rel=1e-6)
+    pa, pb = m.predict(base, 2.0), m.predict(big, 2.0)
+    np.testing.assert_allclose(pb.times - shift, pa.times, atol=1e-5)
+
+
+def test_hypro_keeps_large_absolute_times():
+    class DoubleQueueBase(QueueBase):
+        def sample(self, ts, num_steps=1, rng=None, sampling_config=None, t_max=None):
+            ct, cy = self.cands[self.calls % len(self.cands)]
+            self.calls += 1
+            t = torch.tensor(ct, dtype=ts.time_points.dtype)
+            seq = MVEventData(torch.cat([ts.time_points, t]), torch.cat([ts.event_types, torch.tensor(cy)]))
+            probs = [F.one_hot(torch.tensor(int(c)), self.D).float() for c in cy]
+            return Sample(seq, [x.reshape(1) for x in t], probs)
+
+    shift = 1.0e8
+    cands = [([shift + 2.0, shift + 3.0], [0, 1])]
+    m = Hypro(DoubleQueueBase(cands), 3, 2, num_candidates=1, context=2, hidden=4, emb_dim=4)
+    h = MVEventData(torch.tensor([shift + 1.0, shift + 1.5], dtype=torch.float64), torch.tensor([0, 1]))
+    assert m.predict(h, 5.0).times.tolist() == [shift + 2.0, shift + 3.0]
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0, 1.5])
+def test_diffusion_rejects_alpha_outside_open_unit_interval(alpha):
+    with pytest.raises(ValueError, match="alpha"):
+        Diffusion(2, 2, alpha=alpha)

@@ -55,10 +55,10 @@ __all__ = ["NextK", "DeTPP", "Hypro", "Diffusion", "fit_forecaster", "detection_
 
 
 def _batch(sequences: Sequence[Any], max_len: Optional[int] = None, offsets: Optional[Sequence[int]] = None):
-    """Right-padded ``times (B, L)``, ``types (B, L)`` and ``mask (B, L)`` of event sequences."""
+    """Right-padded ``times (B, L)`` (float64, absolute), ``types (B, L)`` and ``mask (B, L)`` of event sequences."""
     ts, ys = [], []
     for i, s in enumerate(sequences):
-        t = torch.as_tensor(s.time_points, dtype=torch.float32)
+        t = torch.as_tensor(s.time_points, dtype=torch.float64)
         y = torch.as_tensor(s.event_types, dtype=torch.long)
         if max_len is not None and len(t) > max_len:
             o = 0 if offsets is None else int(offsets[i]) % (len(t) - max_len + 1)
@@ -66,7 +66,7 @@ def _batch(sequences: Sequence[Any], max_len: Optional[int] = None, offsets: Opt
         ts.append(t)
         ys.append(y)
     L = max(len(t) for t in ts)
-    times = torch.zeros(len(ts), L)
+    times = torch.zeros(len(ts), L, dtype=torch.float64)
     types = torch.zeros(len(ts), L, dtype=torch.long)
     mask = torch.zeros(len(ts), L, dtype=torch.bool)
     for b, (t, y) in enumerate(zip(ts, ys)):
@@ -88,7 +88,7 @@ def _targets(times: Tensor, types: Tensor, mask: Tensor, k: int):
     t = times[:, idx]  # (B, L, k)
     y = types[:, idx]
     valid = mask[:, idx] & inside[None] & mask[:, :, None]
-    return t - times[:, :, None], y, valid
+    return (t - times[:, :, None]).float(), y, valid
 
 
 class _Forecaster(nn.Module):
@@ -117,12 +117,12 @@ class _Forecaster(nn.Module):
 
     def _encode(self, times: Tensor, types: Tensor) -> Tensor:
         """Hidden state after every event, ``(B, L, hidden)``; causal, so right padding does not leak."""
-        dt = torch.zeros_like(times)
-        dt[:, 1:] = (times[:, 1:] - times[:, :-1]).clamp(min=0)
+        dt = torch.zeros(times.shape, dtype=torch.float32)
+        dt[:, 1:] = (times[:, 1:] - times[:, :-1]).clamp(min=0).float()  # gaps in the times' precision
         return self.rnn(self._embed(dt, types))[0]
 
     def _history(self, history: Any):
-        t = torch.as_tensor(history.time_points, dtype=torch.float32)
+        t = torch.as_tensor(history.time_points, dtype=torch.float64)
         y = torch.as_tensor(history.event_types, dtype=torch.long)
         if len(t) == 0:
             raise ValueError("The history must contain at least one event.")
@@ -382,7 +382,8 @@ def fit_forecaster(
         batch_size: Sequences per step.
         max_len: Longest training window, events.
         eval_every: Steps between validation evaluations.
-        patience: Stop after this many evaluations without improvement (``None``: never).
+        patience: Stop after this many evaluations without improvement (``None``: never); ignored
+            without ``val_seqs``.
 
     Returns:
         ``{"best_val": float, "best_step": int, "steps": int, "history": [(step, train_loss, val_loss)]}``.
@@ -412,7 +413,9 @@ def fit_forecaster(
             with torch.no_grad():
                 val = float(model.training_loss(vt, vy, vm)[0]) if len(val_seqs) else float(loss.detach())
             log.append((step, float(loss.detach()), val))
-            if val < best:
+            if not len(val_seqs):  # the training loss of one batch is no selection criterion: keep the last state
+                best, best_step = val, step
+            elif val < best:
                 best, best_step, bad = val, step, 0
                 best_state = deepcopy(model.state_dict())
             else:
@@ -474,7 +477,7 @@ class Diffusion(_Forecaster):
         hidden: GRU, embedding and denoiser width.
         num_layers: Layers of the history GRU and the denoiser GRU.
         generation_steps: Number of denoising steps ``N``.
-        alpha: ``1 -`` the corruption noise level of each step, in ``(0, 1]``.
+        alpha: ``1 -`` the corruption noise level of each step, in ``(0, 1)``.
         detach_embeddings_from_step: The reconstruction target is detached for steps above this value; ``None``
             never detaches.
         detach_decoder: Do not propagate the decoder loss into the denoiser and embeddings.
@@ -493,8 +496,8 @@ class Diffusion(_Forecaster):
                  embedder_regularizer: float = 1.0, clamp_from_step: Optional[int] = None,
                  max_time_delta: Optional[float] = None, categorical_noise: float = 0.1, prediction: str = "sample"):
         super().__init__(num_types, k, 0, hidden=hidden, num_layers=num_layers)
-        if generation_steps < 1 or not 0 < alpha <= 1:
-            raise ValueError("generation_steps must be >= 1 and alpha in (0, 1].")
+        if generation_steps < 1 or not 0 < alpha < 1:
+            raise ValueError("generation_steps must be >= 1 and alpha in (0, 1).")
         if prediction not in ("sample", "mode"):
             raise ValueError("prediction must be 'sample' or 'mode'.")
         self.generation_steps, self.prediction = generation_steps, prediction
@@ -590,8 +593,8 @@ class Diffusion(_Forecaster):
             return h.sum() * 0, {}
         idx = (torch.arange(L)[:, None] + torch.arange(self.k + 1)[None, :]).clamp(max=L - 1)
         wt, wy = times[:, idx][valid], types[:, idx][valid]  # (V, k + 1)
-        dt = torch.zeros_like(wt)
-        dt[:, 1:] = wt[:, 1:] - wt[:, :-1]
+        dt = torch.zeros(wt.shape, dtype=torch.float32)
+        dt[:, 1:] = (wt[:, 1:] - wt[:, :-1]).float()
         terms = self._window_losses(h[valid], dt, wy)
         return sum(terms.values()), {k: float(v.detach()) for k, v in terms.items()}
 
@@ -627,8 +630,8 @@ class _Energy(nn.Module):
 
     def forward(self, times: Tensor, types: Tensor, last: Tensor, scale: Tensor) -> Tensor:
         """Energies ``(S,)`` of ``(S, n)`` sequences, read at index ``last`` ``(S,)`` of each."""
-        dt = torch.zeros_like(times)
-        dt[:, 1:] = (times[:, 1:] - times[:, :-1]).clamp(min=0, max=self.max_time_delta)
+        dt = torch.zeros(times.shape, dtype=scale.dtype)
+        dt[:, 1:] = (times[:, 1:] - times[:, :-1]).clamp(min=0, max=self.max_time_delta).to(scale.dtype)
         x = torch.cat([torch.log1p(dt / scale)[..., None], self.emb(types)], dim=-1)
         h = self.rnn(x)[0][torch.arange(len(times)), last]
         return self.head(h).squeeze(-1)
@@ -724,8 +727,8 @@ class Hypro(nn.Module):
     @torch.no_grad()
     def _sample(self, t: Tensor, y: Tensor, count: int):
         """``count`` base continuations of the history ``(t, y)``: lists of ``(times, types, mark_probs)``."""
-        history = MVEventData(t.float(), y)
         base = self.base
+        history = MVEventData(t.to(getattr(next(base.parameters(), None), "dtype", torch.float64)), y)
         was = base.training
         base.eval()
         out = []
@@ -733,7 +736,7 @@ class Hypro(nn.Module):
             for _ in range(count):
                 s = base.sample(history, num_steps=self.k, rng=int(torch.randint(1 << 31, (1,))))
                 n = len(s.sequence.time_points) - len(t)
-                ct = torch.as_tensor(s.sequence.time_points[len(t):]).float().reshape(n)
+                ct = torch.as_tensor(s.sequence.time_points[len(t):]).double().reshape(n)
                 cy = torch.as_tensor(s.sequence.event_types[len(t):]).long().reshape(n)
                 probs = (torch.stack([torch.as_tensor(p).reshape(-1) for p in s.mark_probs]).float() if n
                          else torch.zeros(0, self.num_types))
@@ -774,7 +777,7 @@ class Hypro(nn.Module):
         Returns:
             ``HorizonPrediction`` with absolute native times and integer types of the selected candidate.
         """
-        t = torch.as_tensor(history.time_points, dtype=torch.float32)
+        t = torch.as_tensor(history.time_points, dtype=torch.float64)
         y = torch.as_tensor(history.event_types, dtype=torch.long)
         if len(t) == 0:
             raise ValueError("The history must contain at least one event.")

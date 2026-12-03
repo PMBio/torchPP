@@ -271,7 +271,8 @@ def evaluate_tpp(
             types are properties of the model.
         eval_batch_size: Number of prediction items per evaluation batch.
             Larger = faster but more memory. None = auto-select based on
-            median history length and num_event_types.
+            median history length and num_event_types. On the single-pass path it caps the events
+            per batch of whole sequences (default about 10 000); a longer sequence is one batch.
         verbose: Show a progress bar.
         method: ``"per_prefix"`` re-runs the model on each target's history. ``"single_pass"``
             computes from one pass over each full sequence instead: without grid metrics every
@@ -403,7 +404,10 @@ def _evaluate_items(
     }
 
     if single_pass:
-        return {**sequence_metrics, **_single_pass_metrics(model, sequences, DEVICE, ignore_indices)}
+        return {
+            **sequence_metrics,
+            **_single_pass_metrics(model, sequences, DEVICE, ignore_indices, eval_batch_size, verbose),
+        }
 
     all_items = _build_prediction_items(
         sequences,
@@ -743,7 +747,7 @@ def _seed_history_params(model, batch, batch_items, encodings) -> None:
     cached(model, "full_params", model._scaled_ts(batch), lambda: seeded)
 
 
-def _single_pass_metrics(model, sequences, DEVICE, ignore_indices) -> Dict[str, Any]:
+def _single_pass_metrics(model, sequences, DEVICE, ignore_indices, eval_batch_size=None, verbose=False) -> Dict[str, Any]:
     """Next-event metrics of :func:`evaluate_tpp` from one pass per sequence."""
     predictable = model.predictable_mask
     n_all = n_valid = 0
@@ -765,7 +769,9 @@ def _single_pass_metrics(model, sequences, DEVICE, ignore_indices) -> Dict[str, 
         return {"num_predictions": 0}
     context = (~model.predictable_mask).nonzero(as_tuple=True)[0].tolist()
     ignore = sorted(ignored | set(context))
-    out, num_floored = evaluate_single_pass(model, sequences, DEVICE, ignore, list(ignore_indices or []))
+    out, num_floored = evaluate_single_pass(
+        model, sequences, DEVICE, ignore, list(ignore_indices or []), eval_batch_size, verbose
+    )
     return {
         "marginal_time_ll": float(torch.mean(torch.cat(out["time"]))),
         "cond_type_ll": float(torch.mean(torch.cat(out["cond"]))),

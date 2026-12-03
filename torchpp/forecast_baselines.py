@@ -175,7 +175,7 @@ class HistoryDensity(ForecastBaseline):
     the history there is one predicted event at the interval midpoint, with occurrence probability
     ``min(1, (h_j - h_{j-1}) * density_c)``; types are listed by decreasing probability within an interval. Label
     scores are ``0`` for the event's type and ``-1000`` for the others, so T-mAP ranks by the occurrence
-    probability. The returned ``probs`` also select the events for OTD when the list is longer than ``otd_steps``.
+    probability. The returned ``probs`` enter the T-mAP ranking; OTD takes the first ``otd_steps`` events by time.
 
     Args:
         num_types: Number of event types.

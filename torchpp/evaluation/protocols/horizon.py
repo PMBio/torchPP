@@ -310,8 +310,8 @@ def horizon_metrics(
     """T-mAP and/or OTD over windows, with HoTPP's key names.
 
     T-mAP is computed when ``tmap_deltas`` is given, OTD when ``otd_steps`` is given (then both costs are
-    required). OTD uses the first ``otd_steps`` predicted events (ignoring the horizon); with fewer, the
-    ``otd_steps`` most probable ones are taken in time order, which needs ``probs``, otherwise ``ValueError``.
+    required). OTD uses the first ``otd_steps`` predicted events in time order (ignoring the horizon and
+    ``probs``); a prediction with fewer events raises ``ValueError``.
     Targets need at least ``otd_steps`` events per window. Adds ``mean-target-length`` and
     ``mean-predicted-length`` (events inside the horizon).
     """
@@ -333,14 +333,9 @@ def horizon_metrics(
                 raise ValueError(f"Windows need at least otd_steps={otd_steps} target events.")
             pt = np.asarray(p.times, dtype=np.float64)
             py = np.asarray(p.types, dtype=np.int64)
-            if len(pt) >= otd_steps:
-                sel = np.arange(otd_steps)
-            elif p.probs is None:
-                raise ValueError("Fewer predictions than otd_steps and no probs to select from.")
-            else:
-                sel = np.sort(np.argsort(-np.asarray(p.probs), kind="stable")[:otd_steps])
-            if len(sel) < otd_steps:
+            if len(pt) < otd_steps:
                 raise ValueError("Fewer predictions than otd_steps.")
+            sel = np.arange(otd_steps)
             tt, ty = w.target_times[:otd_steps], w.target_types[:otd_steps]
             dists.append(otd(tt, ty, pt[sel], py[sel], insert_cost=otd_insert_cost, delete_cost=otd_delete_cost))
             width = int(max(ty.max(), py[sel].max())) + 1

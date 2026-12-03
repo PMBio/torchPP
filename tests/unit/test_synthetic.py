@@ -219,6 +219,29 @@ def test_score_contiguous_split_reproduces_true_nll():
     assert bad > want
 
 
+def test_score_contiguous_split_uses_covariates():
+    from torchpp.modules.covariates import CovariateEncoder, CovariateField
+    from torchpp.tpp.baseline import CovariatePoissonProcess
+
+    model = CovariatePoissonProcess(D=1, covariates=CovariateEncoder([CovariateField("x")]), seed=0).double().eval()
+    with torch.no_grad():
+        model.baseline.beta.fill_(1.0)
+    t = torch.tensor([0.5, 1.0, 1.7, 2.2, 3.0], dtype=DT)
+    ty = torch.zeros(5, dtype=torch.long)
+    def ll(n, cov):
+        seq = MVEventData(t[:n], ty[:n], covariates=cov, T_obs=float(t[n - 1]))
+        return float(model.likelihood(BatchedMVEventData(mv_events=[seq])).sum())
+
+    with torch.no_grad():
+        for x in (2.0, -2.0):
+            cov = {"x": torch.tensor([x], dtype=DT)}
+            want = -(ll(5, cov) - ll(2, cov)) / 3
+            got = score_contiguous_split(model, MVEventData(t, ty, covariates=cov, T_obs=3.0), 2)
+            assert got == pytest.approx(want, abs=1e-10, rel=0)
+        bare = score_contiguous_split(model, MVEventData(t, ty, T_obs=3.0), 2)
+        assert bare != pytest.approx(got, abs=1e-3)
+
+
 def test_score_contiguous_split_long():
     n = 3000
     seq = simulate_omi("hawkes1", num_events=n, seed=2)

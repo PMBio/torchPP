@@ -69,8 +69,12 @@ numbers (up to floating-point rounding).
 
 **Tied events.** A target that shares its time with an earlier event of the same sequence is
 predicted from the events strictly before that time, for every model (also the
-density-based IntensityFree). So the sum of the next-event log-densities plus the censored
-tails equals the log-likelihood on data with ties too.
+density-based IntensityFree). Without context types the sum of
+the next-event log-densities plus the censored tails therefore equals the log-likelihood on data
+with ties too (up to quadrature error for models integrated over the whole window). With context
+types it holds for density-based models only: an intensity model's window starts at the previous
+event of any type, so the compensator up to a context event is not charged to any target, and
+`joint_ll` of intensity and density models is not on the same footing.
 
 ## Goodness of fit and calibration
 
@@ -114,9 +118,13 @@ $p(m \mid \mathcal{H}_i)$ carry the prefix `marginal_`; this needs a grid and is
 
 **What is excluded.** The first event of a sequence and events tied with it are history only
 (unless the model has an origin), the censored tail after the last event has no target, and a
-target whose time does not exceed the previous event's time (a zero gap) has $u = 0$ by
-construction. Zero gaps are left out of `ks_D`, `pce` and the moments and are counted in `n_ties`
-and `tie_fraction`; `ks_D_with_ties` keeps them. Targets of ignored types are not scored. With
+target whose time does not exceed the previous event's time (a zero gap) is a tie. For an
+intensity model a tie has $u = 0$ by construction; a density-based model scored without context
+or ignored types predicts it from the events strictly before the tied group, so its $u$ is that of
+the group's first event. With context or ignored types the tied group's shared window is counted
+once, at its first item, so a scored tie has $u = 0$ for density models too. Ties are left
+out of `ks_D`, `pce` and the moments and are counted in `n_ties` and `tie_fraction`;
+`ks_D_with_ties` keeps them with these values. Targets of ignored types are not scored. With
 ignored or context types, $\Lambda_i$ is the compensator of the retained types (predictable and
 not ignored) summed along the observed path since the previous scored event, so context and
 ignored events do not restart the clock; a density-based model with ignored types has no such
@@ -301,9 +309,8 @@ batch); here it is per window.
 
 **OTD.** Pair cost $\min(|t_\text{pred}-t_\text{target}|, c_\text{ins}+c_\text{del})$, or
 $c_\text{ins}+c_\text{del}$ for different types; the distance is the minimum-cost assignment plus
-$c_\text{ins}$ per unmatched target and $c_\text{del}$ per unmatched prediction (Mei et al., 2019). With
-fewer than `otd_steps` predictions, the most probable ones are used when probabilities are given, else
-`ValueError`. `next-k-label-distribution-delta` is the L1 distance of the type counts.
+$c_\text{ins}$ per unmatched target and $c_\text{del}$ per unmatched prediction (Mei et al., 2019). The
+first `otd_steps` predictions in time order are used (`probs` are ignored); fewer raise `ValueError`. `next-k-label-distribution-delta` is the L1 distance of the type counts.
 
 ```python
 from torchpp.forecast_baselines import MostPopular

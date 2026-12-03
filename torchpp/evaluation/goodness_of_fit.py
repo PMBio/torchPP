@@ -233,8 +233,12 @@ def gof_time_rescaling(
     window ``(t_{i-1}, t_i]`` and ``Lambda_i = -log S(t_i | H_i)`` from ``model.survival_time``;
     with them, the windows of the intervening context and ignored events are summed, so those
     events do not restart the clock. ``u`` is uniform for a calibrated model. A target whose time
-    does not exceed the time it is measured from (a tie) has ``u = 0``; ties are excluded from the
-    statistics and counted. Cumulative intensities use the deterministic predictive rule.
+    does not exceed the time it is measured from (a tie) has ``u = 0`` for an intensity model. A
+    density-based model scored without context or ignored types predicts it from the events strictly
+    before the tied group, so its ``u`` is that of the group's first event; with context or ignored
+    types the tied group's shared window is counted once, at its first item, so a scored tie has
+    ``u = 0`` there too. Ties are excluded from the statistics and counted;
+    ``ks_D_with_ties`` keeps them. Cumulative intensities use the deterministic predictive rule.
 
     Args:
         model: A fitted :class:`~torchpp.tpp.base_tpp.TemporalPointProcess`.
@@ -356,11 +360,14 @@ def _bridge_windows(items, window: np.ndarray, last_time: np.ndarray) -> Tuple[n
     current = None
     for i in _sequence_order(items):
         it = items[i]
+        tau = float(it["target_time"])
         if it["seq_index"] != current:
-            current, acc, start = it["seq_index"], 0.0, last_time[i]
-        acc += window[i]
+            current, acc, start, prev_tau = it["seq_index"], 0.0, last_time[i], None
+        # Items tied in time share one window when the history is strict, so a group adds it once.
+        if prev_tau is None or tau > prev_tau:
+            acc += window[i]
+        prev_tau = tau
         if it["valid"]:
-            tau = float(it["target_time"])
             lam[i], tie[i] = acc, tau <= start
             acc, start = 0.0, tau
     return lam, tie

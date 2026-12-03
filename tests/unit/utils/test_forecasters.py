@@ -245,3 +245,41 @@ def test_history_input_validation():
     m = NextK(3, 2)
     with pytest.raises(ValueError):
         m.predict(MVEventData(torch.zeros(0), torch.zeros(0, dtype=torch.long)), 1.0)
+
+
+def _shifted(seqs, shift):
+    return [MVEventData(torch.as_tensor(s.time_points, dtype=torch.float64) + shift, s.event_types) for s in seqs]
+
+
+@pytest.mark.parametrize("make", [lambda: NextK(3, 3, hidden=8), lambda: DeTPP(3, 3, hidden=8)])
+def test_forecasters_are_invariant_to_a_large_time_shift(make):
+    shift = 1.0e8  # float32 spacing there is 8
+    seqs = [_seq([0.0, 1.0, 2.5, 3.0, 4.5, 5.0, 7.0], [0, 1, 2, 0, 1, 2, 0]), _seq([0.5, 1.0, 2.0, 4.0, 4.5, 6.0], [2, 1, 0, 1, 2, 0])]
+    big = _shifted(seqs, shift)
+    torch.manual_seed(0)
+    m = make()
+    m.set_time_scale(1.3)
+    a = m.training_loss(*_batch(seqs))[0].item()
+    b = m.training_loss(*_batch(big))[0].item()
+    assert b == pytest.approx(a, rel=1e-6)
+    for s, sb in zip(seqs, big):
+        h, hb = s[:5], sb[:5]
+        pa, pb = m.predict(h, 3.0), m.predict(hb, 3.0)
+        np.testing.assert_allclose(pb.times - shift, pa.times, atol=1e-5)
+        assert np.all(pb.times >= float(hb.time_points[-1]))
+
+
+def test_fit_without_validation_sequences_keeps_the_last_state():
+    seqs = _random_seqs(5, n=4)
+
+    def run(eval_every, **kw):
+        torch.manual_seed(0)
+        m = NextK(3, 2, hidden=8)
+        info = fit_forecaster(m, seqs, [], steps=8, eval_every=eval_every, batch_size=2, seed=3, **kw)
+        return m, info
+
+    a, info = run(1, patience=2)
+    b, _ = run(8)
+    assert info["steps"] == 8 and info["best_step"] == 8
+    for pa, pb in zip(a.parameters(), b.parameters()):
+        assert torch.equal(pa, pb)

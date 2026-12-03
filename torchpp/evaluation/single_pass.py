@@ -8,9 +8,10 @@ the intensity at ``t_i`` conditions on the events before ``t_i``, and the window
 ``[t_{i-1}, t_i]`` contains no event in its interior.
 """
 
-from typing import List
+from typing import List, Optional
 
 import torch
+from tqdm import tqdm
 
 from ..tpp.base_tpp import IntensityBasedTPP
 from ..utils.event_data import BatchedMVEventData, MVEventData, scored_event_mask
@@ -128,18 +129,33 @@ def single_pass_batch(model, batch: BatchedMVEventData, ignore: List[int], ignor
     }
 
 
-def evaluate_single_pass(model, sequences: List[MVEventData], device, ignore: List[int], ignore_indices: List[int]):
-    """Accumulate next-event metrics over whole sequences, batched by length."""
+def evaluate_single_pass(
+    model,
+    sequences: List[MVEventData],
+    device,
+    ignore: List[int],
+    ignore_indices: List[int],
+    eval_batch_size: Optional[int] = None,
+    verbose: bool = False,
+):
+    """Accumulate next-event metrics over whole sequences, batched by length.
+
+    A batch holds at most 64 sequences and about 10 000 events, and at most ``eval_batch_size``
+    events when given (a single longer sequence is still one batch). ``verbose`` shows a progress bar.
+    """
     order = sorted(range(len(sequences)), key=lambda i: -len(sequences[i]))
     lengths = [max(len(sequences[i]), 1) for i in order]
     out = {k: [] for k in ("joint", "time", "cond", "top1", "top5")}
     num_floored = 0
+    event_cap = 10_000 if eval_batch_size is None else min(10_000, max(1, int(eval_batch_size)))
+    groups = []
     start = 0
     while start < len(order):
         # ~10k events per batch, as the per-prefix evaluation targets.
-        bs = max(1, min(64, 10_000 // lengths[start]))
-        idx = order[start : start + bs]
+        bs = max(1, min(64, event_cap // lengths[start]))
+        groups.append(order[start : start + bs])
         start += bs
+    for idx in tqdm(groups, desc="Evaluating", disable=not verbose):
         batch = BatchedMVEventData(mv_events=[sequences[i] for i in idx]).to(device)
         with torch.no_grad(), model.use_ci(model._predictive_ci_config()):
             res = single_pass_batch(model, batch, ignore, ignore_indices)

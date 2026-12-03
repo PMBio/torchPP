@@ -116,3 +116,28 @@ def test_single_pass_rejects_grid_metrics_and_density_models():
     density = t.create_model("intensity_free", D=D, seed=0)
     with pytest.raises(ValueError):
         evaluate_tpp(density, _sequences(n=2), compute_marginals=False, method="single_pass")
+
+
+def test_single_pass_honours_eval_batch_size_and_verbose(monkeypatch, capsys):
+    import torchpp.evaluation.single_pass as sp
+
+    sizes = []
+    real = sp.single_pass_batch
+
+    def spy(model, batch, *a, **k):
+        sizes.append(int(batch.time_points.shape[0]))
+        return real(model, batch, *a, **k)
+
+    monkeypatch.setattr(sp, "single_pass_batch", spy)
+    model = t.create_model("const_exp_hawkes", D=D, seed=0)
+    data = [MVEventData(torch.arange(1, 11, dtype=torch.float32), torch.zeros(10, dtype=torch.long), T_obs=11.0) for _ in range(6)]
+    ref = evaluate_tpp(model, data, compute_marginals=False)
+    assert sizes == [6]
+    sizes.clear()
+    capsys.readouterr()
+    got = evaluate_tpp(model, data, compute_marginals=False, eval_batch_size=20, verbose=True)
+    assert sizes == [2, 2, 2]
+    assert "Evaluating" in capsys.readouterr().err
+    assert got["joint_ll"] == pytest.approx(ref["joint_ll"], abs=1e-6)
+    evaluate_tpp(model, data, compute_marginals=False)
+    assert "Evaluating" not in capsys.readouterr().err

@@ -32,7 +32,8 @@ def score_contiguous_split(model, full_seq: MVEventData, start_index: int, *, en
         model: A torchpp model with ``likelihood``; use float64 for long sequences. It is scored in
             eval mode without gradients and with its predictive CI configuration; the training flag
             is restored.
-        full_seq: Single-type sequence containing the prefix and the scored events.
+        full_seq: Single-type sequence containing the prefix and the scored events; its
+            covariates, if any, condition both likelihood terms.
         start_index: Index of the first scored event, at least 1.
         end_index: One past the last scored event; defaults to the end of ``full_seq``.
     """
@@ -41,9 +42,10 @@ def score_contiguous_split(model, full_seq: MVEventData, start_index: int, *, en
     if not 1 <= start_index < end <= n:
         raise ValueError(f"need 1 <= start_index < end_index <= {n}, got {start_index}, {end}")
     full = full_seq[:end]
-    full = MVEventData(full.time_points, full.event_types, T_obs=float(full.time_points[-1]))
+    cov = getattr(full_seq, "covariates", None)
+    full = MVEventData(full.time_points, full.event_types, covariates=cov, T_obs=float(full.time_points[-1]))
     pre = full_seq[:start_index]
-    pre = MVEventData(pre.time_points, pre.event_types, T_obs=float(pre.time_points[-1]))
+    pre = MVEventData(pre.time_points, pre.event_types, covariates=cov, T_obs=float(pre.time_points[-1]))
 
     model = unwrap_compiled(model)
     dev = next(model.parameters()).device
