@@ -445,7 +445,7 @@ class EditTPP(GenerativeTPP):
         self.ema_net = copy.deepcopy(self.net).requires_grad_(False)
         self.ema_beta, self.ema_update_after_step, self.ema_power = ema_beta, ema_update_after_step, ema_power
         self.register_buffer("ema_step", torch.tensor(0, dtype=torch.long))
-        self._train_gen = torch.Generator().manual_seed(0 if seed is None else seed)
+        self._train_gen = torch.Generator().manual_seed(int(torch.randint(2**62, (1,))) if seed is None else seed)
 
     # ------------------------------------------------------------------ EMA (ema_pytorch semantics)
     @torch.no_grad()

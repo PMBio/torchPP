@@ -699,8 +699,10 @@ class MVEventData(EventSequence):
         # slicing falls through to TensorDict and stays an MVEventData.
         if isinstance(idx, int):
             return (self["time_points"][idx], self["event_types"][idx])
-        else:
-            return super().__getitem__(idx)
+        out = super().__getitem__(idx)
+        if isinstance(out, MVEventData) and not hasattr(out, "covariates"):
+            out.covariates = getattr(self, "covariates", None)
+        return out
 
     def __iter__(self):
         for i in range(len(self)):

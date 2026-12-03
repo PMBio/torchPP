@@ -219,7 +219,7 @@ class AddThin(GenerativeTPP):
         """Per-sequence ``(BCE - log-likelihood of the removed events) / n_max``, shape ``(B,)``.
 
         The reference objective is the mean over sequences. The values are scaled by
-        ``real_counts.sum() / B`` so that the trainer's reduction, ``loss.sum()`` over the batch's
+        ``max(real_counts.sum(), 1) / B`` so that the trainer's reduction, ``loss.sum()`` over the batch's
         event count, equals that mean. In forecast mode each sequence gets a random window; rows
         without enough history or future events contribute 0 (the reference drops them, so the
         scale is ``real_counts.sum()`` over the number of valid rows).

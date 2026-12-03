@@ -70,7 +70,7 @@ model = NeuralTPP(GRUEncoder(num_event_types=3, n_embd=16), ExpDecayHead(16, 3))
 
 `intensity` and `integral` must stay finite at `params = 0`. The column for "no event yet" is all
 zeros. It is never scored without an origin, but it is still evaluated, and a row without events
-integrates it over `[0, T_obs]`. A head whose zero parameters give zero intensity (as the head below does) must set `zero_params_have_intensity = False`, so that `has_origin=True`
+integrates it over `[0, T_obs]`. A head whose zero parameters give zero intensity (as `ExpDecayHead` above does) must set `zero_params_have_intensity = False`, so that `has_origin=True`
 with an encoder that has no origin raises instead of scoring the first event at zero intensity.
 
 To select the head from `create_model` and the command line, register the combination with a

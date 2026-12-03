@@ -101,3 +101,22 @@ def test_marked_generative_model_is_counted_at_the_card_d(cards):
 def test_mlp_kernel_hawkes_cards_are_neural_like_the_registry(cards):
     for name in ("inhibitive_spline_mlp_hawkes", "inhibitive_spline_mlpspline_hawkes"):
         assert cards[name]["family"] == MODEL_REGISTRY[name].family == "neural"
+
+
+def test_non_generative_model_is_built_at_the_card_dimension():
+    import torchpp
+    from torchpp.training.registry import VALID_MODEL_TYPES, register_model
+
+    @register_model("tmp_card_d1_only")
+    class OneTypeOnly(torchpp.PoissonProcess):
+        def __init__(self, D, **kw):
+            if D != 1:
+                raise ValueError("one event type only")
+            super().__init__(D, **kw)
+
+    try:
+        with pytest.raises(ValueError, match="one event type only"):
+            model_card("tmp_card_d1_only")
+    finally:
+        MODEL_REGISTRY.pop("tmp_card_d1_only")
+        VALID_MODEL_TYPES.remove("tmp_card_d1_only")

@@ -269,3 +269,14 @@ def test_tiny_overfit_learns_count_and_positions():
     assert abs(counts.mean().item() - 4) < 0.75  # thread-count dependent: 0.505 seen with 4 threads
     near = torch.cat([(s[:, None] - grid.float()[None]).abs().min(1).values for s in samples])
     assert (near < 0.5).float().mean() > 0.8
+
+
+def test_unseeded_training_noise_follows_the_global_rng():
+    def stream(global_seed, seed=None):
+        torch.manual_seed(global_seed)
+        m = EditTPP(T=T, max_len=40, hidden_size=16, num_heads=2, n_ins_bins=8, n_sub_bins=8, num_steps=20, seed=seed)
+        return torch.rand(4, generator=m._train_gen)
+
+    assert not torch.equal(stream(1), stream(2))
+    assert torch.equal(stream(1), stream(1))
+    assert torch.equal(stream(1, seed=7), stream(2, seed=7))

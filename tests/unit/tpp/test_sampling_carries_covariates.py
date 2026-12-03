@@ -68,3 +68,15 @@ def test_forecast_history_carries_covariates():
     recs = forecast_samples(model, [seq], horizon=3.0, num_samples=2, seed=0)
     assert recs
     _assert_cov(recs[0].history)
+
+
+def test_slicing_a_sequence_keeps_its_covariates():
+    seq = _history()
+    part = seq[:2]
+    assert len(part) == 2
+    _assert_cov(part)
+    assert _history(cov=False)[:2].covariates is None
+    model = create_model("const_exp_hawkes", 3).eval()
+    out = model.sample(part, num_steps=2, rng=1)
+    assert len(out.sequence.time_points) == 4
+    _assert_cov(out.sequence)

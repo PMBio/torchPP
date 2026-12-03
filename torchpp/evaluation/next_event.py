@@ -271,8 +271,9 @@ def evaluate_tpp(
             types are properties of the model.
         eval_batch_size: Number of prediction items per evaluation batch.
             Larger = faster but more memory. None = auto-select based on
-            median history length and num_event_types. On the single-pass path it caps the events
-            per batch of whole sequences (default about 10 000); a longer sequence is one batch.
+            median history length and num_event_types. On the single-pass path it is the number of
+            whole sequences per batch (default 64), with at most about 10 000 events per batch; a
+            longer sequence is one batch.
         verbose: Show a progress bar.
         method: ``"per_prefix"`` re-runs the model on each target's history. ``"single_pass"``
             computes from one pass over each full sequence instead: without grid metrics every

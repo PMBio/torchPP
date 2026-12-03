@@ -135,9 +135,32 @@ def test_single_pass_honours_eval_batch_size_and_verbose(monkeypatch, capsys):
     assert sizes == [6]
     sizes.clear()
     capsys.readouterr()
-    got = evaluate_tpp(model, data, compute_marginals=False, eval_batch_size=20, verbose=True)
+    got = evaluate_tpp(model, data, compute_marginals=False, eval_batch_size=2, verbose=True)
     assert sizes == [2, 2, 2]
     assert "Evaluating" in capsys.readouterr().err
     assert got["joint_ll"] == pytest.approx(ref["joint_ll"], abs=1e-6)
     evaluate_tpp(model, data, compute_marginals=False)
     assert "Evaluating" not in capsys.readouterr().err
+
+
+def test_single_pass_batches_sequences_up_to_eval_batch_size_and_the_event_cap(monkeypatch):
+    import torchpp.evaluation.single_pass as sp
+
+    sizes = []
+    real = sp.single_pass_batch
+
+    def spy(model, batch, *a, **k):
+        sizes.append(int(batch.time_points.shape[0]))
+        return real(model, batch, *a, **k)
+
+    monkeypatch.setattr(sp, "single_pass_batch", spy)
+    model = t.create_model("const_exp_hawkes", D=D, seed=0)
+    short = [MVEventData(torch.arange(1, 6, dtype=torch.float32), torch.zeros(5, dtype=torch.long), T_obs=6.0)
+             for _ in range(8)]
+    evaluate_tpp(model, short, compute_marginals=False, eval_batch_size=512)
+    assert sizes == [8]
+    sizes.clear()
+    long = [MVEventData(torch.arange(1, 4001, dtype=torch.float32), torch.zeros(4000, dtype=torch.long), T_obs=4001.0)
+            for _ in range(5)]
+    evaluate_tpp(model, long, compute_marginals=False, eval_batch_size=512)
+    assert sizes == [2, 2, 1]

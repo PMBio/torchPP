@@ -163,7 +163,7 @@ def _check_score_matching_batching(batching) -> None:
 
 
 def _validate_nce(model, kwargs: dict) -> dict:
-    """Options of ``nce``: known names, ``num_noise`` an integer >= 1, ``noise_rates`` of length ``D`` and >= 0."""
+    """Options of ``nce``: known names, ``num_noise`` an integer >= 1, ``noise_rates`` a scalar or of length ``D`` and >= 0."""
     allowed = ["noise", "noise_rates", "num_noise"]
     unknown = sorted(set(kwargs) - set(allowed))
     if unknown:
@@ -175,6 +175,8 @@ def _validate_nce(model, kwargs: dict) -> dict:
     if rates is not None:
         r = torch.as_tensor(rates, dtype=torch.float64)
         D = getattr(model, "D", None)
+        if r.ndim == 0 and D is not None:
+            r = r.expand(D)
         if r.ndim != 1 or (D is not None and r.numel() != D):
             raise ValueError(f"Objective 'nce' needs noise_rates of length D={D}, got shape {tuple(r.shape)}.")
         if not bool(torch.isfinite(r).all()) or bool((r < 0).any()):
@@ -209,7 +211,7 @@ def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_ra
         ts: Batched sequences, native time units, ``(B, L)``.
         num_noise: ``M``, the noise intensity as a multiple of the real rate.
         noise: Noise process; only ``"poisson"`` (homogeneous Poisson).
-        noise_rates: Per-type rates ``r_k`` ``(D,)`` in events per native time unit. ``fit``
+        noise_rates: Per-type rates ``r_k`` ``(D,)`` (a scalar applies to every type) in events per native time unit. ``fit``
             estimates them once from the training data; ``None`` estimates them from the batch.
 
     Returns:
@@ -230,6 +232,8 @@ def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_ra
         r = (_type_counts(model, ts).to(dt) + 0.5) / w.clamp(min=tiny)
     else:
         r = torch.as_tensor(noise_rates, dtype=dt, device=width.device)
+        if r.ndim == 0:
+            r = r.expand(model.D)
     r = r * model.predictable_mask.to(dt)
     nu_k = (num_noise * r * scale).detach()  # (D,) per internal time unit
     nu_total = nu_k.sum()

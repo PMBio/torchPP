@@ -70,7 +70,7 @@ training:
   num_steps: 40000             # optimisation steps
   learning_rate: 0.1           # classical models ~0.1, neural models ~0.01
   weight_decay: 0.0            # AdamW weight decay
-  optimizer: adamw             # adamw | lbfgs (full-batch; closed-form cumulative intensity only, see training/lbfgs)
+  optimizer: adamw             # adamw | lbfgs (full-batch; closed-form cumulative intensity or density only, see training/lbfgs)
   lbfgs_max_iter: 20           # lbfgs: iterations per outer step
   lbfgs_history_size: 20       # lbfgs: curvature pairs kept
   objective: mle               # mle | nce | score_matching | crps (quantile_tpp)

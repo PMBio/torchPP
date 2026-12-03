@@ -225,7 +225,8 @@ The following sections are present only in the models built from the correspondi
 
 The values a generative model takes from the training data where the field is null (`t_max`, `n_max` /
 `max_len`, `mean_count`, `iet_scale`) are recorded in the saved arch, so `load_model(path, **overrides)` and
-`create_model(..., load_path=...)` rebuild the model without dataset statistics.
+`create_model(..., arch=<saved arch>, load_path=...)` rebuild the model without dataset statistics
+(`create_model` takes the arch you pass; it does not read it from the checkpoint).
 
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the
 same structure as a dict (`arch={"kernel": {"num_knots": 8}}`) or as the model's config

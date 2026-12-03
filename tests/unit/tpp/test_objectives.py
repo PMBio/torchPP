@@ -462,3 +462,17 @@ def test_checkpoint_records_objective(monkeypatch):
         checkpoint_path="unused.pt", checkpoint_freq=1,
     )
     assert saved and all(st["objective"] == "nce" for st in saved)
+
+
+def test_nce_scalar_noise_rate_broadcasts_over_types():
+    batch = _batch()
+    losses = []
+    for rates in (0.5, [0.5, 0.5]):
+        model = _hawkes()
+        model.set_objective("nce", num_noise=4, noise_rates=rates)
+        torch.manual_seed(3)
+        losses.append(model.loss(batch))
+    assert torch.allclose(losses[0], losses[1])
+    for bad in (-0.5, float("nan")):
+        with pytest.raises(ValueError, match="nce"):
+            _hawkes().set_objective("nce", noise_rates=bad)

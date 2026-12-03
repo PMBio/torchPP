@@ -140,19 +140,20 @@ def evaluate_single_pass(
 ):
     """Accumulate next-event metrics over whole sequences, batched by length.
 
-    A batch holds at most 64 sequences and about 10 000 events, and at most ``eval_batch_size``
-    events when given (a single longer sequence is still one batch). ``verbose`` shows a progress bar.
+    A batch holds at most ``eval_batch_size`` sequences (64 when ``None``) and about 10 000 events
+    (a single longer sequence is still one batch). ``verbose`` shows a progress bar.
     """
     order = sorted(range(len(sequences)), key=lambda i: -len(sequences[i]))
     lengths = [max(len(sequences[i]), 1) for i in order]
     out = {k: [] for k in ("joint", "time", "cond", "top1", "top5")}
     num_floored = 0
-    event_cap = 10_000 if eval_batch_size is None else min(10_000, max(1, int(eval_batch_size)))
+    event_cap = 10_000
+    seq_cap = 64 if eval_batch_size is None else max(1, int(eval_batch_size))
     groups = []
     start = 0
     while start < len(order):
         # ~10k events per batch, as the per-prefix evaluation targets.
-        bs = max(1, min(64, event_cap // lengths[start]))
+        bs = max(1, min(seq_cap, event_cap // lengths[start]))
         groups.append(order[start : start + bs])
         start += bs
     for idx in tqdm(groups, desc="Evaluating", disable=not verbose):

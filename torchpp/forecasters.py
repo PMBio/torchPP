@@ -728,7 +728,7 @@ class Hypro(nn.Module):
     def _sample(self, t: Tensor, y: Tensor, count: int):
         """``count`` base continuations of the history ``(t, y)``: lists of ``(times, types, mark_probs)``."""
         base = self.base
-        history = MVEventData(t.to(getattr(next(base.parameters(), None), "dtype", torch.float64)), y)
+        history = MVEventData(t, y)
         was = base.training
         base.eval()
         out = []

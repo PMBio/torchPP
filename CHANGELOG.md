@@ -351,7 +351,8 @@
 - Spline and piecewise Hawkes modules accept an integer or 0-d tensor `delta_t`.
 - `score_matching` refuses models with piecewise-linear parts (spline baselines, spline and
   MLP-spline kernels, `SplineHead`) as well as piecewise-constant ones; the objective has no lower
-  bound for them. `nce` validates `num_noise` and `noise_rates` when it is selected.
+  bound for them. `nce` validates `num_noise` and `noise_rates` (a scalar applies to every type) when it
+  is selected.
 - CT-LSTM, ODE and S2P2 models no longer give NaN likelihoods or gradients for short rows batched
   with rows that end much later.
 - `QuantileTPP` quantiles, mean and samples stay after the forecast origin when the event-free gap
@@ -362,8 +363,8 @@
 - Generative models: a constructor with a default `seed` uses it when `seed` is omitted
   (`create_model(..., seed=None)` still draws from the global RNG); the extents derived from the
   training data (`t_max`, `n_max` / `max_len`, `mean_count`, `iet_scale`) are stored in the arch, so
-  `load_model(path, **overrides)` and `create_model(..., load_path=...)` rebuild them without dataset
-  statistics.
+  `load_model(path, **overrides)` and `create_model(..., arch=<saved arch>, load_path=...)` rebuild
+  them without dataset statistics.
 - `EditTPP.sample` and `forecast_samples(cut="event")` condition on the event at the start time and
   forecast strictly after it.
 - `AddThin`: the loss is scaled like those of `EventFlow` and `EditTPP` under the trainer's
@@ -375,10 +376,12 @@
 - `gof_time_rescaling` adds the compensator of a tied group once for density-based models with
   context or ignored types (it was counted twice); a scored tie then has u = 0, so `ks_D_with_ties`
   can change as well.
-- `score_contiguous_split` keeps the sequence's covariates.
-- `evaluate_tpp` honours `eval_batch_size` and `verbose` on the single-pass path.
+- `score_contiguous_split` keeps the sequence's covariates; slicing an `MVEventData` keeps them too.
+- `EditTPP(seed=None)` draws its training noise from the global RNG instead of a fixed stream.
+- `evaluate_tpp` honours `eval_batch_size` (sequences per batch, at most about 10 000 events) and
+  `verbose` on the single-pass path.
 - Trained forecasters (`NextK`, `DeTPP`, `Diffusion`, `Hypro`) keep absolute event times in float64,
-  so predictions are correct for large timestamps; `fit_forecaster` without `val_seqs` keeps the
+  so predictions are correct for large timestamps; `Hypro` hands its base the float64 history unchanged; `fit_forecaster` without `val_seqs` keeps the
   last state; `Diffusion` rejects `alpha=1`.
 - Benchmark: summary tables show the number of finite values behind each mean (`n=`, and
   `<metric>_n` in `summary.csv`); `paired_comparison` raises when one model name has runs with

@@ -359,3 +359,21 @@ def test_hypro_keeps_large_absolute_times():
 def test_diffusion_rejects_alpha_outside_open_unit_interval(alpha):
     with pytest.raises(ValueError, match="alpha"):
         Diffusion(2, 2, alpha=alpha)
+
+
+@pytest.mark.parametrize("model_type,D", [("poisson", 1), ("const_exp_hawkes", 2)])
+def test_hypro_real_base_is_shift_invariant_at_large_absolute_times(model_type, D):
+    from torchpp import create_model
+
+    def run(offset):
+        base = create_model(model_type, D, seed=0)
+        m = Hypro(base, D, 3, num_candidates=1, context=2)
+        _stub_energies(m, [0.0])
+        torch.manual_seed(5)
+        hist = MVEventData(torch.tensor([1.0, 2.5, 4.0], dtype=torch.float64) + offset,
+                           torch.tensor([0, 0, 0]) % D)
+        return m.predict(hist, 4.0 + offset + 6.0)
+
+    ref, far = run(0.0), run(1e8)
+    assert len(ref.times) > 0 and len(far.times) == len(ref.times)
+    assert (np.asarray(far.times, dtype=np.float64) - 1e8) == pytest.approx(np.asarray(ref.times, dtype=np.float64), abs=1e-5)
