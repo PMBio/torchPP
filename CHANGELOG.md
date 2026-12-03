@@ -271,6 +271,13 @@
 - Heads moved from `torchpp.modules.nn.transformer` to `torchpp.modules.nn.heads` and follow the
   `IntensityHead` protocol: `forward(h) -> params`, `intensity(params, tau)`, optional
   `integral(params, t_lo, t_hi)`. `MLPIntensityHead` is now `MLPHead`.
+- Moved: `IntensityGrid` to `torchpp.utils.intensity_grid` (still importable from
+  `torchpp.utils.math`), and `ScaledSoftplus` from `torchpp.modules.nn.transformer` to
+  `torchpp.modules.nn.heads`. Head constructors take explicit sizes instead of
+  `config` (`SplineHead(num_spline_bins=)` is `num_bins=`). `Inhibitive*ArchConfig(clamping_fn=...)`
+  is gone (`arch.clamping_fn` in a config still works). `torchpp.tpp.base_tpp`,
+  `torchpp.tpp.neural` and `torchpp.tpp.baseline` no longer re-export data containers and math
+  helpers: import them from `torchpp`, `torchpp.utils` or `torchpp.modules.nn`.
 - Removed: `resolve_clamping_fn` and `VALID_CLAMPING_FNS` (use `resolve_link` / `link=`),
   `NeuralSplineProcess.spline_smoothness_penalty` (now `SplineHead(smoothness_reg=...)`, applied
   through the model's regularization).

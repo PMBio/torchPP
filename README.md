@@ -19,7 +19,7 @@ they can be compared directly.
 
 **Why TorchPP**
 
-- **One interface for 41 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
+- **One interface for 44 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
   (THP, SAHP, NHP, AttNHP, RMTPP, FullyNN, IntensityFree, an experimental neural-ODE TPP, an experimental state-space TPP (S2P2), an experimental attentive Hawkes network (ANHN)) and
   experimental generative baselines (Add-Thin, EventFlow, EdiTPP, Point Set Diffusion for unmarked data;
   UFM-TPP for marked fixed-count forecasts; no likelihood) share the calls for intensity, likelihood and sampling. Intensity-based and
@@ -98,8 +98,7 @@ In TorchPP, event types are categorical. Sequences can carry static covariates. 
 `cov_intensity_free` (covariates set the initial state of the GRU), see
 [docs/models.md](docs/models.md#covariates); the other models carry them without using them, and the
 survival notebooks show how to write further models that do. Continuous or
-spatial marks are not (yet) supported. We are internally working on including diffusion and flow
-models in the future.
+spatial marks are not (yet) supported.
 
 ## Documentation
 
@@ -253,7 +252,7 @@ The table below lists a selection of the models.
 | | `quantile_tpp` | `QuantileTPP` | rational-quadratic spline quantile function of the inter-event time (Ben Taieb, 2022) |
 | | `cov_intensity_free` | `IntensityFreeProcess` | IntensityFree on a covariate-initialised GRU (experimental) |
 
-All 41 types are defined in the model registry (`torchpp/training/registry.py`,
+All 44 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 
@@ -292,7 +291,7 @@ recommend scoping it with `-k`. See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 
 ```
 torchpp/     library: tpp/ (models), modules/ (intensity + neural blocks), data/ (loaders, registry), evaluation/ (metrics), utils/ (foundation), training/
-configs/     composable YAML presets (model / data / training / eval / batching / wandb)
+configs/     composable YAML presets (model / data / training / eval / wandb)
 scripts/     data_prep/ (dataset download and preparation)
 examples/    notebooks
 docs/        documentation (start at docs/index.md; definitions in docs/notation.md)

@@ -246,7 +246,7 @@ def test_score_matching_recovers_exp_hawkes():
     assert torch.allclose(mu, torch.tensor(data.mu, dtype=mu.dtype), atol=0.12)
 
 
-# --- review fixes ---------------------------------------------------------------------------------------
+# --- score matching edge cases ------------------------------------------------------------------
 
 
 def _poisson_sm_model():

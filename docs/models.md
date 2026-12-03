@@ -323,7 +323,7 @@ state neither decays nor takes input, so such an event reaches later positions o
 `arch.encoder.delta_floor=learned` adds a learned positive per-channel floor $\mathrm{softplus}(c)$ to $\Delta_j$
 (initially 0.05, also in the reversed pass of a bidirectional backbone) so that every event enters the state; `none` is
 the paper. (2) The paper approximates $\int\lambda$ by Monte Carlo; here it is a trapezoid rule per interval
-(`arch.ci.n_points`). The paper is not in the project's library; the model was written from the arXiv text. The
+(`arch.ci.n_points`). The model was written from the arXiv text. The
 parallel scan recomputes each chunk in the backward pass (`checkpoint_scan`), which cuts the training memory of a
 long sequence by about 3x. It has not been benchmarked here.
 

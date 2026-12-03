@@ -235,7 +235,7 @@ def test_sample_carries_no_grad():
     assert not out.time_points.requires_grad and float(out.time_points[-2]) > 3.0
 
 
-# ----------------------------------------------------------------------------- release review fixes
+# ----------------------------------------------------------------------------- input edge cases
 
 
 @pytest.mark.parametrize(

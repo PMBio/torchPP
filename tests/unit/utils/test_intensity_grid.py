@@ -199,7 +199,7 @@ class TestIntensityGrid:
 
 
 def test_build_until_reaches_target_for_low_rate():
-    """build_until must not silently truncate a low-rate process at the fixed chunk cap (audit N2).
+    """build_until must not silently truncate a low-rate process at the fixed chunk cap.
 
     A constant rate λ=0.1 needs ~69 scaled units to reach CDF 0.999, far past the old
     ``chunk_duration=0.1 × max_chunks=100 = 10`` cap; the geometric continuation must extend the grid

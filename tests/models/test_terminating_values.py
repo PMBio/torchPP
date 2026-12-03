@@ -856,7 +856,7 @@ class TestTerminatingDensityContract:
     @torch.no_grad()
     def test_time_quantile_defective_survival_is_inf(self):
         """A fully terminated history has a defective survival (no next event) → the quantile is
-        +inf, not the meaningless grown-bracket endpoint (~1e19) (audit N3)."""
+        +inf, not the meaningless grown-bracket endpoint (~1e19)."""
         model, data = self._model_and_data()
         if model.D < 3:
             pytest.skip("Test requires D >= 3")

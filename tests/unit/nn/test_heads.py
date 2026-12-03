@@ -217,7 +217,7 @@ class TestScaledSoftplus:
         torch.testing.assert_close(act(x), ref, rtol=1e-5, atol=1e-6)
 
     def test_no_dead_zone_between_clamp_and_threshold(self):
-        """Pre-activations in (log(1e5)=11.51, threshold=20] must not saturate (audit N1): with
+        """Pre-activations in (log(1e5)=11.51, threshold=20] must not saturate: with
         beta=1 the output is the exact softplus (~x), not the old ~11.51 clamp value."""
         act = ScaledSoftplus(num_marks=D).to(DEVICE)  # log_beta=0 -> beta=1 -> beta_x == x
         x = torch.tensor([[12.0, 15.0, 19.0]], device=DEVICE)  # the old dead zone
