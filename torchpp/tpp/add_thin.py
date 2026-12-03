@@ -218,17 +218,21 @@ class AddThin(GenerativeTPP):
     def _generative_loss(self, ts: BatchedMVEventData) -> Tensor:
         """Per-sequence ``(BCE - log-likelihood of the removed events) / n_max``, shape ``(B,)``.
 
-        Its batch mean is the reference objective. In forecast mode each sequence gets a random
-        window; rows without enough history or future events contribute 0 (the reference drops
-        them, so its objective is ``loss.sum() / number of valid rows``).
+        The reference objective is the mean over sequences. The values are scaled by
+        ``real_counts.sum() / B`` so that the trainer's reduction, ``loss.sum()`` over the batch's
+        event count, equals that mean. In forecast mode each sequence gets a random window; rows
+        without enough history or future events contribute 0 (the reference drops them, so the
+        scale is ``real_counts.sum()`` over the number of valid rows).
         """
         x = self._points(ts)
+        n_events = ts.real_counts.sum().clamp_min(1).to(x.time.dtype)
         if self.forecast_window is None:
-            return self._loss_terms(x, None)
+            return self._loss_terms(x, None) * (n_events / len(x))
         history, future, _, valid = self._windows(x)
         out = torch.zeros(len(x), device=x.time.device)
         if bool(valid.any()):
-            out = out.masked_scatter(valid, self._loss_terms(future, self._history_embedding(history)))
+            terms = self._loss_terms(future, self._history_embedding(history))
+            out = out.masked_scatter(valid, terms * (n_events / valid.sum()))
         return out
 
     # ------------------------------------------------------------------ sampling
@@ -264,7 +268,7 @@ class AddThin(GenerativeTPP):
         """Unconditional samples on ``[0, T]``, a list of sorted 1-D time tensors."""
         if self.forecast_window is not None:
             raise RuntimeError("A forecasting AddThin needs a history; use forecast().")
-        batch_size = batch_size or n_samples
+        batch_size = batch_size or max(n_samples, 1)
         out: List[Tensor] = []
         with _seeded(rng):
             for i in range(0, n_samples, batch_size):
@@ -284,6 +288,8 @@ class AddThin(GenerativeTPP):
             raise RuntimeError("This AddThin was built without forecast_window.")
         device = self.alpha_bar.device
         starts = torch.as_tensor(starts, dtype=self.alpha_bar.dtype, device=device).reshape(-1)
+        if len(histories) == 0:
+            return []
         L = max(1, max(len(h) for h in histories))
         time = torch.zeros(len(histories), L, device=device)
         mask = torch.zeros(len(histories), L, dtype=torch.bool, device=device)

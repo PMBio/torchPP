@@ -95,8 +95,12 @@ def save_model(
         arch = build_arch(model_type, arch)
     if arch is None:
         arch = recorded_arch
-    elif recorded_arch is not None and dataclasses.asdict(arch) != dataclasses.asdict(recorded_arch):
-        raise ValueError("arch does not match the architecture the model was built with.")
+    elif recorded_arch is not None:
+        given, recorded = dataclasses.asdict(arch), dataclasses.asdict(recorded_arch)
+        # Fields the builder derived from the training statistics are None in a config and set in the record.
+        if any(v is not None and v != recorded.get(k) for k, v in given.items()) or given.keys() != recorded.keys():
+            raise ValueError("arch does not match the architecture the model was built with.")
+        arch = recorded_arch
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {

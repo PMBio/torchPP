@@ -208,6 +208,28 @@ def test_forecast_after_a_silent_interval_has_every_event_after_start():
         assert len(out.times) == 4 and all(float(t) > 7.0 for t in out.times)
 
 
+def test_a_failed_redraw_warns_and_documents_the_shortfall():
+    m = _model(n_forecast=4).eval()
+    hist = MVEventData(torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64), torch.zeros(3, dtype=torch.long), T_obs=1e6)
+    with pytest.warns(RuntimeWarning, match="redraw"):
+        out = m.sample(hist, start=1e6, rng=0)
+    assert len(out.times) == 0  # no generated event lies after the start
+
+
+def test_float64_model_trains_and_forecasts():
+    m = _model().double()
+    loss = m.loss(BatchedMVEventData(mv_events=_seqs(3, length=12)))
+    assert loss.dtype == torch.float64 and torch.isfinite(loss).all()
+    times, _ = m.eval().forecast_n(_seqs(2, length=6), 3, 2, seed=0)
+    assert times.shape == (2, 2, 3)
+
+
+def test_loss_is_zero_when_min_context_exceeds_every_sequence():
+    m = _model(n_forecast=2, min_context=20)
+    loss = m.loss(BatchedMVEventData(mv_events=_seqs(3, length=6)))
+    assert loss.shape == (3,) and (loss == 0).all()
+
+
 def test_one_step_mark_sampler_is_one_shot_classification():
     p = torch.tensor([0.7, 0.2, 0.1])
     m = _model(steps=1)

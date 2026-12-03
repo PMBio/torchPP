@@ -91,6 +91,39 @@ def test_loss_shape_finite_grads():
     assert any(g.abs().sum() > 0 for g in grads)
 
 
+def test_trainer_reduction_reproduces_the_batch_mean():
+    """The trainer divides ``loss.sum()`` by the batch's event count; that equals the mean over sequences."""
+    m = _model()
+    batch = _batch([3, 15, 6, 9])
+    torch.manual_seed(1)
+    got = m.loss(batch)
+    torch.manual_seed(1)
+    ref = m._loss_terms(m._points(batch), None)
+    assert torch.allclose(got.sum() / batch.real_counts.sum(), ref.mean(), rtol=1e-5)
+
+
+def test_trainer_reduction_of_empty_sequences_is_the_mean_over_sequences():
+    """A batch of only empty sequences: the trainer divides by ``max(count, 1)`` and still gets the mean."""
+    m = _model()
+    batch = _batch([0, 0])
+    torch.manual_seed(1)
+    got = m.loss(batch)
+    torch.manual_seed(1)
+    ref = m._loss_terms(m._points(batch), None)
+    assert torch.allclose(got.sum() / batch.real_counts.sum().clamp_min(1), ref.mean(), rtol=1e-5)
+
+
+def test_trainer_reduction_in_forecast_mode_is_the_mean_over_valid_rows():
+    m = _model(forecast_window=2.0)
+    batch = _batch([40, 40, 2, 40])
+    torch.manual_seed(1)
+    got = m.loss(batch)
+    torch.manual_seed(1)
+    history, future, _, valid = m._windows(m._points(batch))
+    ref = m._loss_terms(future, m._history_embedding(history))
+    assert torch.allclose(got.sum() / batch.real_counts.sum(), ref.sum() / valid.sum(), rtol=1e-5)
+
+
 def test_likelihood_is_unavailable():
     with pytest.raises(NotImplementedError):
         _model().likelihood(_batch([3]))
@@ -120,6 +153,22 @@ def test_forecast_loss_drops_short_windows():
     torch.manual_seed(0)
     loss = m.loss(_batch([40, 40, 2]))
     assert loss.shape == (3,) and loss[2] == 0 and torch.isfinite(loss).all()
+
+
+def test_forecast_of_no_histories_is_empty():
+    assert _model(forecast_window=2.0).forecast([], []) == []
+
+
+def test_generate_of_no_samples_is_empty():
+    assert _model().generate(0) == []
+
+
+def test_seeded_sampling_leaves_the_cuda_rng_alone(monkeypatch):
+    m = _model()
+    calls = []
+    monkeypatch.setattr(torch.cuda, "manual_seed_all", lambda seed: calls.append(seed))
+    m.generate(2, rng=3)
+    assert calls == []
 
 
 # ---------------------------------------------------------------- sampling

@@ -695,12 +695,13 @@ class EditTPP(GenerativeTPP):
         return "optional"
 
     def _draw_events(self, history: Optional[MVEventData], start: Optional[float], rng) -> Tuple[Tensor, float]:
-        """Unconditional: a sequence on ``[0, T]``. Forecasting: the events in ``[start, T]`` given the
-        events of ``history`` before ``start``."""
+        """Unconditional: a sequence on ``[0, T]``. Forecasting: the events in ``(start, T]`` given the
+        events of ``history`` up to and including ``start``."""
         if history is None:
             return self.generate(1, rng=rng)[0], self.T
-        hist = history.time_points[history.time_points < start]
-        return self.forecast([hist], start, rng=rng)[0], self.T
+        hist = history.time_points[history.time_points <= start]
+        after = float(np.nextafter(np.float32(start), np.float32(math.inf)))
+        return self.conditional_generate([hist], after, None, None, rng)[0], self.T
 
     @torch.no_grad()
     def infill(self, ts: MVEventData, t1, t2, num_steps: Optional[int] = None, rng=None) -> Tensor:

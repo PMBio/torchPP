@@ -442,15 +442,21 @@ def _generative_kw(c) -> dict:
     return {**c.kw, "time_scale": 1.0}
 
 
+def _record_extents(model, **extents):
+    """Mark the data-derived extents the builder resolved; ``create_model`` writes them into the model's arch."""
+    model._arch_extents = extents
+    return model
+
+
 def _add_thin(arch, c):
     t_max, n_max = _unmarked_extent(arch, c, "add_thin", count_field="n_max")
-    return AddThin(
+    return _record_extents(AddThin(
         max_time=t_max, n_max=n_max, num_event_types=c.D, steps=arch.steps, hidden_dims=arch.hidden_dims,
         encoder_layer=arch.encoder_layers, classifier_layer=arch.classifier_layers,
         mix_components=arch.mix_components, kernel_size=arch.kernel_size,
         forecast_window=arch.forecast_window, min_history=arch.min_history, min_future=arch.min_future,
         **_generative_kw(c),
-    )
+    ), t_max=t_max, n_max=n_max)
 
 
 def _point_set_diffusion(arch, c):
@@ -460,29 +466,29 @@ def _point_set_diffusion(arch, c):
         if c.stats is None or c.stats.mean_events_per_sequence <= 0:
             raise ValueError("point_set_diffusion needs arch.mean_count or a model built with dataset_stats.")
         mean_count = float(c.stats.mean_events_per_sequence)
-    return PointSetDiffusion(
+    return _record_extents(PointSetDiffusion(
         max_time=t_max, n_max=n_max, mean_count=mean_count, num_event_types=c.D, steps=arch.steps,
         hidden_dims=arch.hidden_dims, encoder_layers=arch.encoder_layers, n_heads=arch.n_heads, ff_dims=arch.ff_dims,
         classifier_layers=arch.classifier_layers, mix_components=arch.mix_components, count_head=arch.count_head,
         backbone=arch.backbone, window=arch.window, **_generative_kw(c),
-    )
+    ), t_max=t_max, n_max=n_max, mean_count=mean_count)
 
 
 def _eventflow(arch, c):
     t_max, n_max = _unmarked_extent(arch, c, "eventflow", count_field="n_max")
-    return EventFlow(
+    return _record_extents(EventFlow(
         t_max=t_max, horizon=arch.horizon, n_max=n_max, d_model=arch.d_model, d_ff=arch.d_ff, n_heads=arch.n_heads,
         n_layers=arch.n_layers, dropout=arch.dropout, count_d_model=arch.count_d_model,
         count_d_ff=arch.count_d_ff, count_n_heads=arch.count_n_heads, count_n_layers=arch.count_n_layers,
         count_dropout=arch.count_dropout, alpha=arch.alpha, sigma=arch.sigma, num_steps=arch.num_steps,
         count_decode=arch.count_decode, count_pool=arch.count_pool, train_target=arch.train_target,
         num_event_types=c.D, **_generative_kw(c),
-    )
+    ), t_max=t_max, n_max=n_max)
 
 
 def _edit_tpp(arch, c):
     t_max, max_len = _unmarked_extent(arch, c, "edit_tpp", count_field="max_len")
-    return EditTPP(
+    return _record_extents(EditTPP(
         T=t_max, max_len=max_len, num_event_types=c.D, hidden_size=arch.hidden_size, num_layers=arch.num_layers,
         num_heads=arch.num_heads, num_head_layers=arch.num_head_layers, n_ins_bins=arch.n_ins_bins,
         n_sub_bins=arch.n_sub_bins, delta=arch.delta, max_log_lambda=arch.max_log_lambda,
@@ -491,7 +497,7 @@ def _edit_tpp(arch, c):
         sample_batch_size=arch.sample_batch_size, dropout=arch.dropout, ema_beta=arch.ema_beta,
         ema_update_after_step=arch.ema_update_after_step, ema_power=arch.ema_power,
         per_sequence_mean=arch.per_sequence_mean, eval_seed=arch.eval_seed, **_generative_kw(c),
-    )
+    ), t_max=t_max, max_len=max_len)
 
 
 def _ufm_tpp(arch, c):
@@ -500,12 +506,12 @@ def _ufm_tpp(arch, c):
         stats = c.stats
         scale = 1.0 if stats is None or stats.mean_inter_event_time <= 0 else float(stats.mean_inter_event_time)
         scale *= float(c.kw.get("time_scale", 1.0))
-    return UFMTPP(
+    return _record_extents(UFMTPP(
         num_event_types=c.D, n_forecast=arch.n_forecast, steps=arch.steps, embed_dim=arch.embed_dim,
         hidden_size=arch.hidden_size, denoiser_width=arch.denoiser_width, denoiser_layers=arch.denoiser_layers,
         alpha=arch.alpha, base_rate=arch.base_rate, iet_scale=scale, eps_time=arch.eps_time, eps_prob=arch.eps_prob,
         position_embedding=arch.position_embedding, min_context=arch.min_context, **_generative_kw(c),
-    )
+    ), iet_scale=scale)
 
 
 def _spec(cls, description, config_cls, build, run_name, experimental=False) -> ModelSpec:

@@ -131,6 +131,12 @@ def test_optimal_transport_cost_matches_assignment_on_replicated_supports():
     assert optimal_transport_cost(np.array([[0.0, 1.0], [1.0, 0.0]])) == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize("X,Y", [([[1.0]], [[1.0, 2.0]]), ([[1.0, 2.0]], []), ([], [[1.0]])])
+def test_iet_wasserstein_editpp_rejects_a_set_without_two_event_sequences(X, Y):
+    with pytest.raises(ValueError, match="two or more events"):
+        iet_wasserstein_editpp(X, Y)
+
+
 def test_iet_wasserstein_editpp_by_hand():
     # IETs {1} and {3} (single-event sequence skipped) -> one pair, cost |1 - 3| = 2
     X = [np.array([0.0, 1.0]), np.array([5.0])]

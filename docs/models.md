@@ -420,7 +420,8 @@ classifier and a Gaussian-mixture head for the re-added points (`torchpp/tpp/poi
 the module docstring lists every choice the paper leaves open: number of steps, schedule, encoder
 depth, count head, loss weights). It is trained unconditionally. Forecasting conditions at sampling
 time (the paper's Algorithm 1): `sample(history, start=...)` regenerates the window `[start, T]`
-given the events before `start`; `forecast_samples(horizon=h)` cuts it at `start + h`. The paper's
+given the events before `start` (strictly: an event exactly at `start` is not conditioned on, so use
+`cut="uniform_time"`, not `cut="event"`, for window metrics); `forecast_samples(horizon=h)` cuts it at `start + h`. The paper's
 sample-based early stopping is not implemented; model selection uses the generic validation loss.
 The paper evaluates spatial and spatio-temporal data only, so no temporal benchmark number comes from it.
 

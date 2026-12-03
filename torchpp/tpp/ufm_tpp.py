@@ -56,6 +56,7 @@ Choices not fixed by the paper:
 from __future__ import annotations
 
 import math
+import warnings
 from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
@@ -219,15 +220,15 @@ class UFMTPP(GenerativeTPP):
 
     # ------------------------------------------------------------------ data plumbing
     def _gaps(self, times: Tensor) -> Tensor:
-        """Standardised inter-event times ``(B, L)`` (float32) of padded sorted times, differenced in float64, from ``t_0 = 0``."""
+        """Standardised inter-event times ``(B, L)`` (parameter dtype) of padded sorted times, differenced in float64, from ``t_0 = 0``."""
         prev = torch.cat([torch.zeros_like(times[:, :1]), times[:, :-1]], dim=1)
-        return ((times - prev) / self.iet_scale).clamp_min(0.0).to(torch.float32)
+        return ((times - prev) / self.iet_scale).clamp_min(0.0).to(self.context_time_embed.linear.weight.dtype)
 
     def _encode(self, gaps: Tensor, types: Tensor, c: Tensor) -> Tensor:
         """Context code ``h_c`` ``(B, d)``: the GRU state after the first ``c[b]`` events of row ``b``."""
         z = torch.cat([self.context_mark_embed(types), self.context_time_embed(gaps)], dim=-1)
         out, _ = self.encoder(z)
-        return out[torch.arange(len(c), device=out.device), c - 1]
+        return out[torch.arange(len(c), device=out.device), c.clamp(max=out.shape[1]) - 1]
 
     def _rate(self, gaps: Tensor, c: Tensor) -> Tensor:
         """Base rate ``lambda`` ``(B,)`` in standardised units."""
@@ -376,12 +377,18 @@ class UFMTPP(GenerativeTPP):
             # Condition on "no event in (t_c, start]". The gaps are i.i.d. given h_c (Eq. 1), so only the first
             # one is constrained and redrawing whole samples until the first event lies after ``start`` is
             # exact; all ``n_forecast`` events then lie after ``start``. The redraw is bounded: if no draw
-            # qualifies, the last one is returned and the base class drops its events before ``start``.
+            # qualifies, a warning is issued and the first draw is returned; the base class drops its events
+            # before ``start``.
             for _ in range(self._MAX_REDRAWS):
                 cand_t, cand_y = self._forecast([ctx], self.n_forecast, 64, gen)
                 ok = (cand_t[0, :, 0] > start).nonzero()
                 if len(ok):
                     return cand_t[0, ok[0, 0]], cand_y[0, ok[0, 0]], float("inf")
+            warnings.warn(
+                f"UFMTPP: no redraw put the first event after start={start}; the sample has fewer than "
+                f"n_forecast={self.n_forecast} events after the start (possibly none).",
+                RuntimeWarning, stacklevel=2,
+            )
         return times[0, 0], types[0, 0], float("inf")
 
 
@@ -394,7 +401,9 @@ def ufm_forecast_samples(model: UFMTPP, sequences: Sequence[MVEventData], *, hor
     ``ForecastRecord.capped[s]`` is True exactly when all ``N`` events of sample ``s`` lie inside the horizon:
     the model cannot produce more, and a count-based metric on such windows is biased low. The first gap
     is measured from the last event at or before the cut and is conditioned to end after ``t_cut``, so all ``N``
-    events lie after the cut.
+    events lie after the cut. When the cut lies so far after the last event that bounded redrawing fails to
+    place the first event after it, a ``RuntimeWarning`` is issued and the sample holds fewer than ``N`` events
+    (often none).
     Scores are not comparable with the paper's OTD / RMSE / sMAPE protocol.
 
     Args and returns as :func:`~torchpp.evaluation.forecast.forecast_samples`; ``max_events`` is fixed.

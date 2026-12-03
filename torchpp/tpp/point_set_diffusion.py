@@ -40,8 +40,11 @@ Choices not fixed by the paper
 * Loss weights ``L_BCE + L_NLL``, both summed over points and divided by ``n_max`` per
   sequence; ``t`` is uniform on ``{1..T}``.
 * History for forecasting is the events with ``time < start`` (strict), the protocol of
-  :func:`torchpp.evaluation.forecast.forecast_windows_editpp`. ``GenerativeTPP.sample`` keeps
-  ``<= start`` for display only. The forecast extends to ``T``; ``sample(t_max=...)`` cuts it.
+  :func:`torchpp.evaluation.protocols.unmarked.forecast_windows_editpp`. ``GenerativeTPP.sample``
+  keeps ``<= start`` for display only. A history event exactly at ``start`` is therefore not
+  conditioned on. With ``forecast_samples(cut="event")`` the cut is an event time, so the forecast
+  ignores the most recent history event; use the default ``cut="uniform_time"`` for window
+  metrics. The forecast extends to ``T``; ``sample(t_max=...)`` cuts it.
   Every event must lie in ``[0, T]``; ``loss`` raises otherwise.
 * Model selection uses the generic validation loss, not the paper's sample-based early stopping.
 

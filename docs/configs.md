@@ -221,6 +221,10 @@ The following sections are present only in the models built from the correspondi
 | flat fields | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion` | `t_max` and `n_max` / `max_len` (null: from the training data; `point_set_diffusion` also `mean_count`, `backbone` (`transformer`, `mamba`, `local_attention`) and `window`) plus the model's own fields (`forecast_window` or `horizon` for the window; see `torchpp/training/arch.py`) |
 | flat fields | `ufm_tpp` | `n_forecast` (20), `steps` (10), `embed_dim`, `hidden_size`, `denoiser_width`, `denoiser_layers`, `alpha`, `base_rate`, `iet_scale` (null: training mean gap), `position_embedding` (a deviation from the paper) |
 
+The values a generative model takes from the training data where the field is null (`t_max`, `n_max` /
+`max_len`, `mean_count`, `iet_scale`) are recorded in the saved arch, so `load_model(path, **overrides)` and
+`create_model(..., load_path=...)` rebuild the model without dataset statistics.
+
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the
 same structure as a dict (`arch={"kernel": {"num_knots": 8}}`) or as the model's config
 dataclass (`torchpp.build_arch("spline_spline_hawkes", {...})`).

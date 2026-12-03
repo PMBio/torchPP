@@ -181,6 +181,9 @@ def _seeded(rng):
         return
     if isinstance(rng, torch.Generator):
         rng = int(torch.randint(0, 2**62, (1,), generator=rng))
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(int(rng))
+    devices = list(range(torch.cuda.device_count())) if torch.cuda.is_initialized() else []
+    with torch.random.fork_rng(devices=devices):
+        torch.default_generator.manual_seed(int(rng))
+        for d in devices:
+            torch.cuda.default_generators[d].manual_seed(int(rng))
         yield

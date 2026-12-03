@@ -95,6 +95,11 @@ def create_model(
             warnings.filterwarnings("ignore", message="Covariate model built without covariate statistics")
         model = spec.build(arch, BuildContext(D=D, stats=scaled_stats, kw=kw))
     _apply_scheme_overrides(model, arch, model_type)
+    # Extents derived from the training statistics are recorded in the arch, so that a rebuild
+    # without statistics (load_model with overrides, create_model(load_path=...)) reproduces them.
+    extents = model.__dict__.pop("_arch_extents", None)
+    if extents:
+        arch = replace(arch, **{k: v for k, v in extents.items() if getattr(arch, k) is None})
 
     # The time-unit scale and the token roles are set at construction; a checkpoint carrying
     # its own ``time_scale`` / ``predictable_mask`` overrides them on load.

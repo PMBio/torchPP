@@ -218,6 +218,27 @@ def test_forecast_stays_in_window_and_keeps_history():
     assert len(times) == len(events.time_points) - n_hist == len(dists)
 
 
+def test_sample_conditions_on_the_event_at_start(monkeypatch):
+    import torchpp.tpp.edit_tpp as mod
+
+    seen = []
+    real = mod.align_batch
+
+    def spy(x, y, delta):
+        seen.append([q.tolist() for q in y])
+        return real(x, y, delta)
+
+    monkeypatch.setattr(mod, "align_batch", spy)
+    model = _tame(_model())
+    ts = MVEventData(torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64), torch.zeros(3, dtype=torch.long))
+    for kw in ({}, {"start": 3.0}):
+        seen.clear()
+        events, _, _ = model.sample(ts, rng=0, **kw)
+        assert seen[0][0] == [1.0, 2.0, 3.0]
+        assert events.time_points[:3].tolist() == [1.0, 2.0, 3.0]
+        assert (events.time_points[3:] > 3.0).all()
+
+
 def test_infill_stays_in_gap():
     model = _tame(_model())
     ts = MVEventData(torch.tensor([1.0, 2.0, 5.0, 8.0, 9.0], dtype=torch.float64), torch.zeros(5, dtype=torch.long))

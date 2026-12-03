@@ -254,10 +254,12 @@ def iet_wasserstein_editpp(X: Sequence, Y: Sequence) -> float:
     """EdiTPP's W1-dIET: optimal transport between the two sets of sequences, with the
     2-Wasserstein distance between their inter-event-time distributions as ground cost.
 
-    Sequences with fewer than two events are skipped.
+    Sequences with fewer than two events are skipped; ``ValueError`` if a set has none left.
     """
     X = [np.sort(np.diff(np.sort(x))) for x in _as_arrays(X) if len(x) > 1]
     Y = [np.sort(np.diff(np.sort(y))) for y in _as_arrays(Y) if len(y) > 1]
+    if not X or not Y:
+        raise ValueError("iet_wasserstein_editpp needs at least one sequence with two or more events in each set.")
     M = np.array([[wasserstein_1d(a, b, p=2) for b in Y] for a in X])
     finite = M[np.isfinite(M)]
     M = np.clip(M, 0.0, finite.max() if finite.size else 0.0)
