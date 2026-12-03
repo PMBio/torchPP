@@ -104,6 +104,13 @@ the Python API are comparable only when the arch fields are set explicitly. A te
 (`tests/unit/test_preset_defaults_pinned.py`) lists the differences, so a new one has to be added on
 purpose.
 
+Neither the presets nor the defaults are the settings of the paper
+([Flexible Intensities Matter](https://arxiv.org/abs/2611.06348)). Its runs set the integration points,
+knot counts and `T_factor` per model and dataset; the settings of every run are in
+`paper/checkpoints_manifest.csv` on the
+[`neurips2026`](https://github.com/PMBio/torchPP/tree/neurips2026) branch, which holds the code to
+reproduce the paper.
+
 String-valued fields with a fixed set of values (`training.optimizer`, `training.scheduler_type`,
 `batching.truncation_strategy`) are checked when the config is loaded and again when `fit` starts.
 
