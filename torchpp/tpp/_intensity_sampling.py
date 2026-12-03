@@ -11,6 +11,10 @@ from .base_tpp import SamplingConfig, _THINNING_SCAN_CHUNK, _THINNING_MAX_WINDOW
 from ._grid_mixin import _IntensityGridMixin
 
 
+_THINNING_WINDOW_MASS_FACTOR = 2.0  # largest expected-point count of the bound in a window, in units of ``events``
+_THINNING_MAX_HALVINGS = 200  # window halvings per bound computation
+
+
 class _IntensitySamplingMixin:
     """Samplers of an intensity-based model: inverse-CDF inversion and Ogata thinning.
 
@@ -177,11 +181,24 @@ class _IntensitySamplingMixin:
         # Square the spacing so points concentrate near t (the sup of a decaying
         # post-event intensity sits just after t) while still covering the window.
         frac = torch.linspace(0.0, 1.0, cfg.thinning_sup_points, device=t.device, dtype=t.dtype) ** 2  # (P,)
-        grid = t_rl + W * frac  # (P,)
-        query = torch.cat([grid, self._intensity_breakpoints(batched, t_rl, t + W)])
-        sup = torch.zeros((), dtype=lam_here.dtype, device=t.device)
-        for chunk in query.split(_THINNING_SCAN_CHUNK):
-            sup = torch.maximum(sup, self._predictable_sum(self._intensity_scaled(chunk.unsqueeze(0), batched)).max())
+
+        def scan(width: torch.Tensor) -> torch.Tensor:
+            query = torch.cat([t_rl + width * frac, self._intensity_breakpoints(batched, t_rl, t + width)])
+            sup = torch.zeros((), dtype=torch.float64, device=t.device)
+            for chunk in query.split(_THINNING_SCAN_CHUNK):
+                lam = self._predictable_sum(self._intensity_scaled(chunk.unsqueeze(0), batched)).max()
+                sup = torch.maximum(sup, lam.to(torch.float64))
+            return sup
+
+        # A rate that grows after ``t`` makes the sup over the window far exceed the local rate,
+        # so proposals pack too densely to be accepted.  Halve the window until it holds about
+        # ``events`` expected points of the bound (a constant rate gives exactly ``events``).
+        sup = scan(W)
+        for _ in range(_THINNING_MAX_HALVINGS):
+            if (sup * W <= _THINNING_WINDOW_MASS_FACTOR * events).item():
+                break
+            W = W / 2.0
+            sup = scan(W)
         return sup * cfg.upper_bound_slack, t + W
 
     def _thin_next_event(
@@ -197,19 +214,21 @@ class _IntensitySamplingMixin:
         no candidate is accepted within ``max_attempts`` proposals (with a warning).  Moving to
         the next window does not count as an attempt.
 
-        A candidate whose intensity exceeds the bound ``λ̄`` raises it to ``λ̄'``.  The stretch
-        ``[t, t_cand)`` already carries a rate-``λ̄`` proposal stream with no point in it; adding
-        an independent rate-``(λ̄' − λ̄)`` stream there makes it rate ``λ̄'``, and its points plus
-        ``t_cand`` are then thinned in time order with probability ``λ/λ̄'``, which keeps the
-        draw exact.
+        The draw is exact when the bound dominates the intensity.  A candidate whose intensity
+        exceeds the bound ``λ̄`` shows that it does not: the bound is raised to
+        ``max(2λ̄, slack · λ(candidate))`` and the current window is proposed again from its
+        start with fresh randomness, so no proposal made under the violated bound is kept.  A
+        violation between the scanned points that no candidate probes goes undetected.  The first
+        violation of a draw is reported with a warning, since the bound then did not dominate.
         """
-        t = self._forecast_origin(batched)  # (1,) current search position
+        t = self._forecast_origin(batched).to(torch.float64)  # (1,) current search position
         lam_bar, window_end = self._thinning_upper_bound(batched, t, cfg)
-        attempts, windows = 0, 0
+        win_start = t
+        attempts, windows, violated = 0, 0, False
 
         def next_window():
-            nonlocal t, lam_bar, window_end, windows
-            t = window_end
+            nonlocal t, win_start, lam_bar, window_end, windows
+            t = win_start = window_end
             lam_bar, window_end = self._thinning_upper_bound(batched, t, cfg)
             windows += 1
 
@@ -223,43 +242,34 @@ class _IntensitySamplingMixin:
                 next_window()  # left the window where λ̄ dominates
                 continue
 
-            pending = [t_cand]  # candidates on [t, t_cand], thinned in time order
-            while pending:
-                attempts += 1
-                s_cand = pending.pop(0)
-                lam_vec = self._zero_context_cols(self._intensity_scaled(s_cand, batched)[0])  # (D,) predictable
-                lam_sum = lam_vec.sum()
-                if (lam_sum > lam_bar).item():
-                    new_bar = torch.maximum(2.0 * lam_bar, lam_sum * cfg.upper_bound_slack)
-                    extra = self._poisson_points(t, s_cand, new_bar - lam_bar, rng, device)
-                    pending = sorted(extra + [s_cand], key=float) + pending
-                    lam_bar = new_bar
-                    continue
-                u2 = torch.rand(size=(), generator=rng, device=device)
-                if (u2 * lam_bar <= lam_sum).item():  # accept w.p. λ_sum/λ̄
-                    type_idx, dist = self._draw_thinning_type(lam_vec, batched, rng, device, cfg)
-                    if type_idx is None:
-                        return None
-                    return s_cand, type_idx, dist
-                t = s_cand  # reject: the stream continues after this point
+            attempts += 1
+            lam_vec = self._zero_context_cols(self._intensity_scaled(t_cand, batched)[0])  # (D,) predictable
+            lam_sum = lam_vec.sum()
+            if (lam_sum > lam_bar).item():
+                if not violated:
+                    violated = True
+                    warnings.warn(
+                        "Thinning bound exceeded by the intensity; the bound was raised, but the draw is exact "
+                        "only if the bound dominates the intensity (raise SamplingConfig.upper_bound_slack or "
+                        "thinning_sup_points).",
+                        stacklevel=4,
+                    )
+                lam_bar = torch.maximum(2.0 * lam_bar, lam_sum.to(torch.float64) * cfg.upper_bound_slack)
+                t = win_start  # the bound did not dominate: propose the window again
+                continue
+            u2 = torch.rand(size=(), generator=rng, device=device)
+            if (u2 * lam_bar <= lam_sum).item():  # accept w.p. λ_sum/λ̄
+                type_idx, dist = self._draw_thinning_type(lam_vec, batched, rng, device, cfg)
+                if type_idx is None:
+                    return None
+                return t_cand, type_idx, dist
+            t = t_cand  # reject: the stream continues after this point
         warnings.warn(
             f"Thinning stopped without an event after {attempts} proposals and {windows} windows "
             "(SamplingConfig.max_attempts); the sampled sequence ends early.",
             stacklevel=4,
         )
         return None
-
-    @staticmethod
-    def _poisson_points(
-        lo: torch.Tensor, hi: torch.Tensor, rate: torch.Tensor, rng: Optional[torch.Generator], device: torch.device
-    ) -> List[torch.Tensor]:
-        """Points of a homogeneous Poisson process of ``rate`` on ``[lo, hi)``, as ``(1,)`` tensors."""
-        mean = (rate * (hi - lo)).clamp(min=0.0).reshape(())
-        n = int(torch.poisson(mean.to(torch.float64), generator=rng).item())
-        if n == 0:
-            return []
-        u = torch.rand(n, generator=rng, device=device, dtype=lo.dtype)
-        return [lo + (hi - lo) * x for x in u.sort().values]
 
     def _draw_thinning_type(
         self,

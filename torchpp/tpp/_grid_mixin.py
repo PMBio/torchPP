@@ -161,6 +161,7 @@ class _IntensityGridMixin:
             chunk_duration=chunk_duration,
             max_chunks=max_chunks,
             right_limit_dtype=self._time_compare_dtype(ts),
+            finished=self._no_next_event(ts) if self.terminating else None,
         )
 
     def _inverse_marginal_cumulative_intensity(
@@ -209,6 +210,7 @@ class _IntensityGridMixin:
                 target_cdf=target_cdf,
                 T_max=None,
                 right_limit_dtype=self._time_compare_dtype(ts),
+                finished=self._no_next_event(ts) if self.terminating else None,
             )
 
             # Check the grid covers the target CI for all batch elements
@@ -234,7 +236,7 @@ class _IntensityGridMixin:
         # context (non-predictable) columns so the inverted total matches the role-masked
         # survival; a no-op under the default all-True mask.
         def ci_func(t: torch.Tensor) -> torch.Tensor:
-            ci = self._cumulative_intensity_scaled(t, ts)  # (B,D)
+            ci = self._cumulative_intensity_scaled(t, ts, ci_config=self._predictive_ci_config())  # (B,D)
             return self._predictable_sum(ci)  # (B,)
 
         def intensity_func(t: torch.Tensor) -> torch.Tensor:
@@ -299,7 +301,9 @@ class _IntensityGridMixin:
         # The CDF starts at the forecast origin.  Offset by the predictable-only Λ(origin) so
         # it matches the role-masked total the inversion targets (context types are excluded
         # from the survival, mirroring _windowed_total_ci).
-        target_ci += self._predictable_sum(self._cumulative_intensity_scaled(self._forecast_origin(ts), ts))  # (B,)
+        target_ci += self._predictable_sum(
+            self._cumulative_intensity_scaled(self._forecast_origin(ts), ts, ci_config=self._predictive_ci_config())
+        )  # (B,)
 
         t_star = self._inverse_marginal_cumulative_intensity(target_ci, ts)  # (B,)
 

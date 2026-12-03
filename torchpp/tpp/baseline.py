@@ -10,6 +10,8 @@ history-dependent models and the baseline part of the Hawkes models.
 from abc import ABC
 from dataclasses import dataclass
 from typing import Optional, Tuple
+import math
+
 import torch
 
 from ..utils.cache_scope import drop_since, step_mark
@@ -374,13 +376,11 @@ class PoissonProcess(BaselineTPP):
             if lamb <= 1e-12:
                 break
 
-            CI_at_last = (active_mu * t_last).sum().item()
+            # Invert the exponential CDF: u = 1 - exp(-lambda·Delta_t)  => Delta_t = -log(1-u)/lambda,
+            # added to t_last in float64 so that absolute times keep their resolution.
+            t_star = torch.tensor([t_last + (-math.log1p(-u)) / float(lamb)], dtype=torch.float64, device=device)
 
-            # Invert the exponential CDF: u = 1 - exp(-lambda·Delta_t)  => Delta_t = -log(1-u)/lambda.
-            # Since CI is tracked in absolute time, shift by the CI accumulated up to t_last.
-            t_star = (-torch.log1p(-torch.tensor(u)).item() + CI_at_last) / lamb
-
-            if t_max is not None and float(t_star) > t_max:
+            if t_max is not None and t_star.item() > t_max:
                 break  # next event lies beyond the time limit
 
             probs = active_mu / lamb
@@ -389,9 +389,7 @@ class PoissonProcess(BaselineTPP):
             time_samples.append(t_star)
             dist_samples.append(probs)
 
-            T_tensor = t_star.detach().reshape(1).to(dtype=ts.time_points.dtype, device=device)
-
-            new_time_points = torch.cat([ts.time_points, T_tensor], dim=0)
+            new_time_points = torch.cat([ts.time_points, t_star], dim=0)  # promotes to float64
             new_event_types = torch.cat([ts.event_types, type_idx], dim=0)
 
             ts = MVEventData(

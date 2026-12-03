@@ -34,6 +34,15 @@ def _check_knots_start_at_zero(knot_locs: torch.Tensor, cls_name: str) -> torch.
     return knot_locs
 
 
+def _uniform_spacing(delta_t) -> Optional[float]:
+    """The spacing as a float when ``delta_t`` is a number or a one-element tensor, else ``None`` (per-knot gaps)."""
+    if isinstance(delta_t, (int, float)):
+        return float(delta_t)
+    if isinstance(delta_t, torch.Tensor) and delta_t.numel() == 1:
+        return float(delta_t)
+    return None
+
+
 _PER_QUERY_ELEMENTS = 8_000_000  # rows x events x types per chunk in the per-query fallback
 
 
@@ -690,8 +699,9 @@ class SplineBaselineModule(_TabulatedBaselineModule):
             h_knots = self._init_random_parameters(D, num_knots, generator, dataset_stats=dataset_stats)
             self._init_parameters(h_knots)
 
-            if isinstance(delta_t, float) or delta_t.numel() == 1:
-                knot_locs = torch.arange(num_knots, dtype=torch.float32) * delta_t
+            step = _uniform_spacing(delta_t)
+            if step is not None:
+                knot_locs = torch.arange(num_knots, dtype=torch.float32) * step
             else:
                 knot_locs = _check_knots_start_at_zero(torch.cumsum(delta_t, dim=0), type(self).__name__)
 
@@ -799,8 +809,9 @@ class PiecewiseConstantBaselineModule(_TabulatedBaselineModule):
 
             self._init_parameters(initial_h)
 
-            if isinstance(delta_t, float) or (isinstance(delta_t, torch.Tensor) and delta_t.numel() == 1):
-                knot_locs = torch.arange(num_knots, dtype=torch.float32) * delta_t
+            step = _uniform_spacing(delta_t)
+            if step is not None:
+                knot_locs = torch.arange(num_knots, dtype=torch.float32) * step
             else:
                 knot_locs = _check_knots_start_at_zero(torch.cumsum(delta_t, dim=0), type(self).__name__)
             self.register_buffer("knot_locs", knot_locs)
@@ -1243,7 +1254,8 @@ class ExpKernelModule(KernelIntensityModule):
 @dataclass
 class SplineKernelParams:
     h_knots: torch.Tensor  # Shape: (D, D, num_knots) — knot heights per (recv, trig) pair
-    delta_ts: torch.Tensor  # Shape: (num_knots,) — knot spacings (cumsum → knot_locs on Δt axis)
+    # Shape: (num_knots,). Not read by SplineKernelModule: its knots come from the module's ``delta_t`` argument.
+    delta_ts: torch.Tensor
     tail_delta: Optional[torch.Tensor] = None  # Scalar — initial spacing to the zero-height tail knot
 
 
@@ -1503,7 +1515,8 @@ class SplineKernelModule(_TabulatedKernelModule):
                   :func:`torchpp.utils.math.interaction_spline_knot_gaps`
                   to obtain a geometric schedule.
 
-            params: Kernel parameters. If None, initialized randomly.
+            params: Kernel parameters (heights and tail). ``params.delta_ts`` is not read: the knot
+                locations always come from ``delta_t``. If None, initialized randomly.
             seed: Random seed
             constrained: If True, heights are constrained positive via softplus.
                 If False, heights are unconstrained (can be negative for inhibition).
@@ -1517,9 +1530,10 @@ class SplineKernelModule(_TabulatedKernelModule):
         # Knot locations on the Δt axis: first knot is always at 0.
         # Scalar: uniform spacing 0, dt, 2*dt, …
         # Tensor (K-1 spacings): 0, cumsum(delta_t)
-        if isinstance(delta_t, float) or (isinstance(delta_t, torch.Tensor) and delta_t.numel() == 1):
-            knot_locs = torch.arange(num_knots, dtype=torch.float32) * float(delta_t)
-            default_tail_delta = float(delta_t)
+        step = _uniform_spacing(delta_t)
+        if step is not None:
+            knot_locs = torch.arange(num_knots, dtype=torch.float32) * step
+            default_tail_delta = step
         else:
             spacings = delta_t.float()
             knot_locs = torch.cat([torch.zeros(1, dtype=spacings.dtype), torch.cumsum(spacings, dim=0)])
@@ -1735,7 +1749,8 @@ class SplineKernelModule(_TabulatedKernelModule):
 @dataclass
 class PiecewiseConstantKernelParams:
     h_knots: torch.Tensor  # Shape: (D, D, num_knots) — bin heights per (recv, trig) pair
-    delta_ts: torch.Tensor  # Shape: (num_knots,) — bin widths (cumsum → bin edges on Δt axis)
+    # Shape: (num_knots,). Not read by PiecewiseConstantKernelModule: its bins come from the module's ``delta_t`` argument.
+    delta_ts: torch.Tensor
     tail_delta: Optional[torch.Tensor] = None  # Width of the tail bin (scalar); defaults to last bin width
 
 
@@ -1797,7 +1812,8 @@ class PiecewiseConstantKernelModule(_TabulatedKernelModule):
                 * ``float`` or scalar ``Tensor`` — uniform bin widths.
                 * 1-D ``Tensor`` of length K — individual bin widths.
 
-            params: Kernel parameters. If None, initialized randomly.
+            params: Kernel parameters (heights and tail). ``params.delta_ts`` is not read: the bin
+                widths always come from ``delta_t``. If None, initialized randomly.
             seed: Random seed
             constrained: If True, heights are constrained positive via softplus.
                 If False, heights are unconstrained (can be negative for inhibition).
@@ -1810,8 +1826,8 @@ class PiecewiseConstantKernelModule(_TabulatedKernelModule):
         self.num_knots = num_knots
 
         # Bin left-edges on the Δt axis (K regular bins; tail bin added via log_tail_delta)
-        if isinstance(delta_t, float) or (isinstance(delta_t, torch.Tensor) and delta_t.numel() == 1):
-            dt_val = float(delta_t) if isinstance(delta_t, float) else delta_t.item()
+        dt_val = _uniform_spacing(delta_t)
+        if dt_val is not None:
             knot_locs = torch.arange(num_knots, dtype=torch.float32) * dt_val
             bin_widths = torch.full((num_knots,), dt_val)
             default_tail_delta = dt_val
@@ -2067,9 +2083,10 @@ class MLPSplineKernelModule(KernelIntensityModule):
         K = num_knots
 
         # ── Knot locations (shared, fixed) ────────────────────────────
-        if isinstance(delta_t, (int, float)):
-            knot_locs = torch.linspace(0, delta_t * (K - 1), K)
-            default_tail_delta = delta_t
+        step = _uniform_spacing(delta_t)
+        if step is not None:
+            knot_locs = torch.linspace(0, step * (K - 1), K)
+            default_tail_delta = step
         else:
             spacings = delta_t.float()
             knot_locs = torch.cat([torch.zeros(1, dtype=spacings.dtype), torch.cumsum(spacings, dim=0)])

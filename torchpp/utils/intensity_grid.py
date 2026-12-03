@@ -323,6 +323,7 @@ class IntensityGrid:
         chunk_duration: float = 0.1,
         max_chunks: int = 100,
         right_limit_dtype: Optional[torch.dtype] = None,
+        finished: Optional[torch.Tensor] = None,
     ) -> IntensityGrid:
         """
         Build an IntensityGrid incrementally until a stopping condition is met.
@@ -354,6 +355,10 @@ class IntensityGrid:
             max_chunks: Maximum number of chunks (safety limit).
             right_limit_dtype: Event-time dtype; evaluates the first point at its right
                 limit (see :meth:`build`).
+            finished: Optional ``(B,)`` bool; rows with no further event (zero intensity for
+                good, e.g. a terminating process whose types have all occurred).  They count as
+                done at the first check, so they neither extend the grid nor trigger the
+                mass-at-infinity warning.
 
         Returns:
             IntensityGrid covering [t_start, t_stop] where t_stop is determined
@@ -387,10 +392,12 @@ class IntensityGrid:
         for _ in range(max_chunks - 1):
             total_ci = grid.ci_prefix[:, -1, :].sum(dim=1)  # (B,)
 
-            done = torch.ones(B, dtype=torch.bool, device=device)
-
             if target_total_ci is not None:
-                done = done & (total_ci >= target_total_ci)
+                done = total_ci >= target_total_ci
+            else:
+                done = torch.zeros(B, dtype=torch.bool, device=device)  # only T_max ends the grid
+            if finished is not None:
+                done = done | finished
 
             if T_max is not None:
                 at_tmax = grid.t_grid[:, -1] >= T_max
@@ -425,6 +432,8 @@ class IntensityGrid:
             chunk = chunk_duration
             for _ in range(_BUILD_UNTIL_GEOM_STEPS):
                 reached = grid.ci_prefix[:, -1, :].sum(dim=1) >= target_total_ci
+                if finished is not None:
+                    reached = reached | finished
                 row_end = torch.where(reached & (row_end < 0), grid.t_grid.shape[1], row_end)
                 if bool(reached.all()):
                     break
@@ -436,7 +445,10 @@ class IntensityGrid:
                     num_new_points=points_per_chunk,
                     ci_func=ci_func,
                 )
-            n_short = int((grid.ci_prefix[:, -1, :].sum(dim=1) < target_total_ci).sum())
+            short = grid.ci_prefix[:, -1, :].sum(dim=1) < target_total_ci
+            if finished is not None:
+                short = short & ~finished
+            n_short = int(short.sum())
             if n_short:
                 warnings.warn(
                     f"IntensityGrid.build_until did not reach target_cdf for {n_short}/{B} sequences "

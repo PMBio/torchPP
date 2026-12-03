@@ -550,7 +550,11 @@ class IntensityBasedTPP(_CumulativeIntensityMixin, _IntensityGridMixin, _Intensi
 
     @_checked_entry
     def prob_mark(self, ts: BatchedMVEventData, *, log: bool = True) -> torch.Tensor:
-        """p(m | H) — the time-integrated mark marginal (grid).  ``(B, D)``."""
+        """p(m | H) — the time-integrated mark marginal (grid).  ``(B, D)``.
+
+        A row of a terminating process in which every predictable type has occurred has no next event;
+        its probabilities are all zero (``log=True`` gives the log of the dtype's smallest positive value).
+        """
         # Native shell: the grid runs in scaled units; the mark distribution is
         # dimensionless (a normalised probability), so there is no output conversion.
         p = self._marginal_class_distribution(self._scaled_ts(ts))  # (B, D), linear
@@ -569,6 +573,8 @@ class IntensityBasedTPP(_CumulativeIntensityMixin, _IntensityGridMixin, _Intensi
         """Inverse time CDF (median = ``u=0.5``).  ``(B,)``.  ``u`` is a scalar or ``(B,)``."""
         if not torch.is_tensor(u):
             u = torch.full((ts.time_points.shape[0],), float(u), device=ts.time_points.device, dtype=torch.float64)
+        elif u.dim() == 0:
+            u = u.to(device=ts.time_points.device, dtype=torch.float64).expand(ts.time_points.shape[0])
         # Native shell: invert on the scaled batch (u is dimensionless), then × s.
         return self._inverse_CDF(u, self._scaled_ts(ts)) * self.time_scale
 

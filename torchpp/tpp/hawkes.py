@@ -530,7 +530,8 @@ class SplineBaselineExpKernelHawkesProcess(HawkesProcess):
         Args:
             D: Number of event types
             baseline_num_knots: Number of spline-baseline knots.
-            baseline_delta_t: Spacing between baseline knots (scalar or tensor).
+            baseline_delta_t: Spacing between baseline knots (float for uniform, or a tensor of
+                ``baseline_num_knots`` entries whose cumsum gives the knots; the first entry must be 0).
             baseline_params: Spline-baseline parameters. If None, initialized randomly.
             kernel_params: Exponential-kernel parameters. If None, initialized randomly.
             seed: Random seed
@@ -849,7 +850,8 @@ class InhibitiveSplineBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
         Args:
             D: Number of event types
             baseline_num_knots: Number of knots for the spline baseline
-            baseline_delta_t: Spacing between knots (float for uniform, tensor for variable)
+            baseline_delta_t: Spacing between knots (float for uniform, or a tensor of ``baseline_num_knots``
+                entries whose cumsum gives the knots; the first entry must be 0)
             baseline_params: Spline baseline parameters. If None, initialized randomly.
             kernel_params: Kernel parameters. If None, initialized randomly.
             seed: Random seed
@@ -924,7 +926,8 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
             baseline_num_knots: Number of spline baseline knots.
             kernel_num_knots: Number of spline kernel knots.
             baseline_delta_t: Baseline knot spacing in the internal time unit (float for uniform,
-                tensor of gaps for variable spacing).
+                tensor of ``baseline_num_knots`` entries for variable spacing: the knots sit at
+                its cumsum, so the first entry must be 0).
             kernel_delta_t: Kernel knot gaps in the internal time unit.
             baseline_params: Spline baseline parameters. If None, initialized randomly.
             kernel_params: Kernel parameters. If None, initialized randomly.
@@ -985,7 +988,8 @@ class InhibitiveSplineBaselineMLPKernelHawkesProcess(InhibitiveHawkesProcess):
         D: Number of event types.
         baseline_num_knots: Number of spline baseline knots.
         baseline_delta_t: Baseline knot spacing in the internal time unit (float for uniform,
-            tensor of gaps for variable spacing).
+            tensor of ``baseline_num_knots`` entries for variable spacing: the knots sit at
+            its cumsum, so the first entry must be 0).
         baseline_params: Optional spline baseline init params.
         seed: Random seed.
         link: Positivity function (``"softplus"``, ``"relu"``, ``"exp"``).

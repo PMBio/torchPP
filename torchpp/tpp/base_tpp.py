@@ -173,8 +173,10 @@ class SamplingConfig:
         upper_bound / upper_bound_slack / max_attempts: Ogata-thinning knobs;
             unused by ``inversion``.  The bound is the sup of the intensity over a forward
             window (scanned from the right limit, including the knots of piecewise-linear
-            models) times ``upper_bound_slack``; a candidate whose intensity exceeds it raises
-            the bound exactly (superposed proposal stream).  ``max_attempts`` counts proposals.
+            models) times ``upper_bound_slack``; the window is shortened until it holds a few expected
+            proposals.  A candidate whose intensity exceeds the bound raises it and the window is
+            proposed again.  The draw is exact when the bound dominates the intensity.
+            ``max_attempts`` counts proposals.
         degenerate_floor: ``λ_sum ≤ floor`` ⇒ uniform type fallback.
         inversion_jitter: post-``t_last`` jitter when an inverse-CDF draw lands ``< t_last``.
         quantile_* : the density-family inverse-CDF search
