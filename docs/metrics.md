@@ -334,12 +334,14 @@ probs=None)` works; `horizon_metrics(windows, predictions, ...)` scores predicti
 ## Fixed-count reproduction metrics
 
 `torchpp.evaluation.protocols.fixed_count` (RMSE_x, sMAPE, RMSE_y) is for reproducing the UFM-TPP and CDiff
-tables. It follows the printed equations, which differ from the reference code that produced the published numbers.
+tables. RMSE_x follows the reference code that produced the published numbers; RMSE_y follows the printed equation,
+which differs from that code.
 
-- **RMSE_x** is $\sqrt{\frac1M \sum_j \lVert \Delta x_j \rVert^2}$ (CDiff eq. 25), which sums over the $N$ forecast events. The CDiff code
-  takes the RMSE over the $N$ events of each sequence and averages those over sequences, so its values are smaller by
-  about $\sqrt{N}$ (random data with $M=500$, $N=20$: 1.89 here, 0.41 there). The published values (Taxi about 0.35,
-  Retweet about 24) are on the per-event scale, so this metric does not reproduce the tables.
+- **RMSE_x** is $\frac1M \sum_j \sqrt{\frac1N \sum_i \lVert \Delta x_{ji} \rVert^2}$: the RMSE over the $N$ forecast
+  events of each sequence, averaged over the $M$ sequences, as in the CDiff reference code and the published tables.
+  CDiff Eq. 25 as printed sums over the events and takes one square root, which grows with $\sqrt{N}$ and is not what
+  the tables report (random data with $M=500$, $N=20$: about 1.9 by Eq. 25, 0.41 here). The published values (Taxi
+  about 0.35, Retweet about 24) are on the per-event scale.
 - **RMSE_y** (CDiff's RMSE_e) takes one square root over all sequences and types, $\sqrt{\frac1M\sum_j\frac1K\sum_k \Delta C_{kj}^2}$
   (the formula of the CDiff paper, sec. 5.3). The CDiff code takes a square root per sequence and then averages, so
   by Jensen's inequality its value is never larger than ours (5.8 to 6.1% on random data). Reading RMSE_y as RMSE_e is

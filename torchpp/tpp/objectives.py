@@ -218,7 +218,8 @@ def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_ra
         num_noise: ``M``, the noise intensity as a multiple of the real rate.
         noise: Noise process; only ``"poisson"`` (homogeneous Poisson).
         noise_rates: Per-type rates ``r_k`` ``(D,)`` (a scalar applies to every type) in events per native time unit. ``fit``
-            estimates them once from the training data; ``None`` estimates them from the batch.
+            estimates them once from the training data; ``None`` estimates them from the batch, so the noise law then
+            depends on the batch (call it with fixed rates to compare values across batches).
             Every predictable type needs a rate above zero: with ``r_k = 0`` the loss is flat in that type's intensity.
 
     Returns:

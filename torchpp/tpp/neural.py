@@ -1715,8 +1715,10 @@ class S2P2Process(NeuralTPP):
     An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder` gives the right-limit states of a stack of
     linear state-space layers after each event; :class:`~torchpp.modules.nn.s2p2.S2P2Head` evolves
     them in closed form to the query time, applies the stack to the left limits and reads out
-    ``softplus_beta(W u(t))``. Integrated numerically per interval with the trapezoidal rule. The
-    intensity is continuous inside an interval and jumps at events.
+    ``softplus_beta(W u(t))``. Integrated numerically per interval with the trapezoidal rule on 20
+    fixed nodes in training and evaluation (the paper and its code use random Monte-Carlo nodes);
+    ``create_model("s2p2", ...)`` sets 100 nodes instead. The intensity is continuous inside an
+    interval and jumps at events.
 
     Args:
         encoder: An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder`.

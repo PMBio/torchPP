@@ -283,7 +283,9 @@ def fit_hawkes_em(
     With ``fit_beta=True`` each ``beta[d, k]`` is also updated by maximising the expected
     complete-data log-likelihood with ``alpha[d, k]`` profiled out (a 1-D search on log-spaced
     grids around the current value, which never decreases the objective); ``beta`` is therefore not
-    shared across pairs. Every update is an exact EM step, so the log-likelihood is non-decreasing.
+    shared across pairs. The ``mu`` and ``alpha`` updates are the closed-form EM steps; with ``fit_beta`` the ``beta`` update is the grid
+    search above, which keeps the expected complete-data log-likelihood from decreasing, so the log-likelihood is
+    non-decreasing in either case.
 
     Args:
         model: A :class:`~torchpp.tpp.hawkes.ConstBaselineExpKernelHawkesProcess`,

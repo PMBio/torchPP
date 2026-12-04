@@ -24,8 +24,9 @@ Forecasting, one function set per protocol (they are not interchangeable):
 - Add-Thin: :func:`forecast_windows_addthin`, :func:`forecast_wasserstein_addthin`,
   :func:`count_mape_addthin`. Per-sequence random starts, history ``t < s``, absolute times / ``T``.
 - EventFlow: :func:`forecast_windows_eventflow`, :func:`forecast_wasserstein_eventflow`,
-  :func:`count_mape_eventflow`. Starts shared by all sequences, history ``t <= s``, times mapped to
-  ``(t - s) / window`` so forecasts past the window are dropped.
+  :func:`count_mape_eventflow`. History ``t <= s``, times mapped to ``(t - s) / window`` so forecasts past the
+  window are dropped. :func:`forecast_windows_eventflow` draws ``n_starts`` (50) starts shared by all sequences;
+  :func:`count_mape_eventflow` scores one group of counts per window draw, however the caller forms the groups.
 - EdiTPP: :func:`forecast_windows_editpp`, :func:`forecast_metrics_editpp`. 50 starts on a grid
   from ``window`` to ``T - window``, shared by all sequences, history ``t < s``, forecast and truth
   ``t >= s`` up to ``T``; dXiao on absolute times / ``T``, MRE, dIET.

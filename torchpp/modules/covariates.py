@@ -66,7 +66,7 @@ class CovariateEncoder(nn.Module):
         fields: The covariates to use, in column order.
         standardize: Standardise numeric covariates with the stored mean and std.
         missing: ``"error"`` raises on NaN entries; ``"zero"`` replaces a missing numeric entry
-            by 0 after standardisation (the mean) and a missing category by the all-zero row (the
+            by 0 (the stored mean when ``standardize`` is on, else the value 0) and a missing category by the all-zero row (the
             reference level under ``"reference"`` coding, no level under ``"onehot"`` coding).
         categorical_coding: ``"reference"`` or ``"onehot"``.
     """
@@ -183,7 +183,7 @@ class CovariateEncoder(nn.Module):
         x = x.to(dtype)
         nan = torch.isnan(x)
         if self.missing == "error" and bool(nan.any()):
-            raise ValueError(f"Covariate '{f.name}' contains NaN; use missing='zero' to treat it as the mean.")
+            raise ValueError(f"Covariate '{f.name}' contains NaN; use missing='zero' to replace it by 0 (the mean after standardisation).")
         if self.standardize:
             x = (x - getattr(self, f"mean_{f.name}").to(x)) / getattr(self, f"std_{f.name}").to(x)
         return torch.where(nan, torch.zeros_like(x), x)

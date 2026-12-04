@@ -2,8 +2,9 @@
 
 Implements D. Luedke, E. Rabasseda Raventos, M. Kollovieh, S. Guennemann, "Unlocking Point
 Processes through Point Set Diffusion" (ICLR 2025, arXiv:2410.22493) on a window ``[0, T]``.
-It is written from the paper alone, without reference code, and has not been checked against
-published numbers.
+It is written from the paper, not adapted from the authors' public code
+(davecasp/point-set-diffusion, which has no licence), and has not been checked against published
+numbers.
 
 Forward process (Sec. 3.1): ``X_t = thin(X_0, abar_t) + PPP(bbar_t * lambda_eps)`` with
 ``bbar_t = 1 - abar_t`` and a homogeneous noise intensity whose expected count equals the mean

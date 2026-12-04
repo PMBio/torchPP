@@ -32,8 +32,9 @@ offsets from ``t_i`` in native units (``time_scale`` times a positive network ou
   the next events inside ``horizon`` (at most ``K``); they are assigned to heads one-to-one by minimum-cost
   matching, the matched heads get the MAE and cross-entropy terms and a presence target of 1, all others a
   presence target of 0. Inference keeps the heads whose presence logit exceeds a per-head threshold calibrated
-  during training, sorted by time. The loss, matching cost, calibration and
-  inference follow HoTPP's ``DetectionLoss``; see the ``DeTPP`` docstring for the remaining deviations.
+  during training, sorted by time. The loss, matching cost and inference follow HoTPP's ``DetectionLoss``;
+  calibration and thresholding act on the raw presence logits; see the ``DeTPP`` docstring for the remaining
+  deviations.
 * ``Hypro``: candidate continuations of a frozen TorchPP base process (``base.sample``) rescored by a small
   energy model; see its docstring.
 * ``Diffusion``: a denoising diffusion over the embeddings of the next ``K`` events given the history state,
@@ -223,7 +224,9 @@ class DeTPP(_Forecaster):
     During training each head keeps an exponential moving average (``momentum``) of its match frequency and of the
     ``1 - prior`` quantile (interpolated between neighbouring order statistics, with the previous prior) of its
     presence logits, both over positions with a full window of ``k`` later events, from priors 1 and thresholds 0.
-    ``predict`` keeps the heads above that threshold.
+    The logits are the raw head outputs (HoTPP uses ``logsigmoid`` of them), so the initial threshold 0 means
+    presence probability 0.5 and the averaged thresholds differ slightly from HoTPP's. ``predict`` keeps the heads
+    above that threshold.
 
     Remaining deviations from HoTPP: GRU backbone and head instead of its Lightning modules; the time loss is
     ``|offset - dt| / time_scale`` on a ``softplus`` output (HoTPP's ``TimeMAELoss`` smoothing and ``max_delta`` were

@@ -7,7 +7,7 @@ studies.
 
 Two families are provided.
 
-* The six canonical univariate processes of Omi et al. (2019, "Fully Neural Network based Model
+* Six of the seven univariate processes of Omi et al. (2019, "Fully Neural Network based Model
   for General Temporal Point Processes", NeurIPS): ``hawkes1``, ``hawkes2``, ``self_correcting``,
   ``nonstationary_poisson``, ``stationary_renewal`` and ``nonstationary_renewal``. Each is one
   sequence of ``num_events`` events (100,000 by default) starting at time 0, evaluated with the
@@ -284,7 +284,7 @@ def _simulate_nonstationary_renewal(n: int, rng: np.random.Generator):
 
 
 def simulate_omi(name: str, *, num_events: int = 100_000, seed: int = 0) -> OmiSequence:
-    """Simulate one of the canonical processes of Omi et al. (2019).
+    """Simulate one of the six processes of Omi et al. (2019).
 
     Args:
         name: One of :data:`OMI_PROCESSES`.

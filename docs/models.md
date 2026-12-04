@@ -191,7 +191,7 @@ from a batch that does carry covariates raises a `KeyError`; a batch without cov
 as `x = 0`. A categorical covariate is stored as a `(1,)` tensor holding the integer level. The
 coefficients are `model.baseline.beta` `(out_dim, D)`; `model.baseline.coefficients(native=True)`
 divides them by the covariate standard deviations, and `model.baseline.covariates.column_names()`
-labels the rows. Sampling and forecasting condition on the covariates of the history they are given.
+labels the rows. Sampling and forecasting condition on the covariates of the history they are given. In float32 the event term underflows when $x^\top\beta$ is below about $-87$ (a relative hazard under $10^{-38}$): the log-likelihood saturates and its gradient is exactly zero; float64 is exact. This lies far outside any fit on standardised covariates.
 
 Any baseline can be wrapped with `CovariateBaseline(base, encoder)` and used in a
 `HawkesProcess`. Defined in
@@ -485,7 +485,7 @@ sampler step count and the units open; the choices made are listed in the module
   comparable with the paper's. Count-based metrics on capped windows are biased low.
 - The paper's metrics (RMSE_x, sMAPE, RMSE_y in the CDiff reading) are in
   `torchpp.evaluation.protocols.fixed_count`, for reproduction only and not part of the headline
-  forecast metrics; OTD is not implemented. RMSE_x and sMAPE follow Zeng et al., ICML 2024 (Eqs. 25, 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm (its CDiff row does equal CDiff's RMSE_e, e.g. Taxi 1.131, so the reading holds). Both follow the equations as printed, which gives larger values than the reference code behind the published tables; see [Fixed-count reproduction metrics](metrics.md#fixed-count-reproduction-metrics).
+  forecast metrics; OTD is not implemented. RMSE_x follows the CDiff reference code and the published tables (the per-sequence RMSE over events, averaged over sequences) rather than Eq. 25 as printed, which grows with $\sqrt{N}$; sMAPE follows Zeng et al., ICML 2024 (Eq. 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm (its CDiff row does equal CDiff's RMSE_e, e.g. Taxi 1.131, so the reading holds). RMSE_y follows the equation as printed, which gives slightly larger values than the reference code behind the published tables; see [Fixed-count reproduction metrics](metrics.md#fixed-count-reproduction-metrics).
 
 ## Forecast baselines
 
@@ -532,8 +532,8 @@ on the validation loss. Both follow HoTPP's `NextKLoss` and `DetectionLoss` (ful
 cost from the pairwise MAE, cross-entropy and presence likelihood ratio, with `match_weights` as in HoTPP; the loss is
 the mean time MAE and mean cross-entropy over matched pairs plus the mean presence BCE over all heads; per-head
 thresholds from moving averages of match frequencies and presence-logit quantiles over full-window positions).
-`DeTPP.predict` returns `exp(presence logit)` as `probs`, like HoTPP's `PRESENCE_PROB` (`probs="sigmoid"` gives the
-probability). Intentional deviations: a small GRU backbone instead of the Lightning modules; the time loss is a plain
+`DeTPP.predict` returns `sigmoid(presence logit)` as `probs` (default), equal to HoTPP's `PRESENCE_PROB`
+(`exp(logsigmoid(raw))`); `probs="odds"` returns `exp(presence logit)`. Intentional deviations: a small GRU backbone instead of the Lightning modules; the time loss is a plain
 MAE on a scaled softplus output (and cumulative increments for `NextK`), without HoTPP's smoothing and `max_delta`;
 no `loss_subset`, `prefetch_factor` or next-item auxiliary loss; SciPy/NumPy assignment (one per position, so use
 small `k` and short windows); `predict` keeps at least the most probable head. Further differences: `NextK` trains on the cumulative offset from the evaluation event to each of the next `k` events, which is HoTPP's `next_k_start` objective; HoTPP's default `next_k` trains each head on the single gap `t_{i+j} - t_{i+j-1}` (the two MAEs differ for `k > 1`, 1.97 against 1.08 on the same inputs). `DeTPP` calibrates and thresholds the raw presence logits, whereas HoTPP uses `logsigmoid` of them; the priors are equal, but the averaging of two quantiles and the moving average over batches do not commute with that map, so the thresholds and the kept head sets differ slightly. With `select="threshold"` (default) only the heads above the threshold go to T-mAP; HoTPP scores all `k` heads for T-mAP and, for OTD, takes the heads above the threshold and tops up with the most probable ones. No single `select`/`probs` setting reproduces HoTPP for both metrics (`select="all"` with `probs="sigmoid"` matches its T-mAP protocol).
@@ -569,7 +569,7 @@ on that objective. Checkpoints record the objective and a resume under another o
   a constant per noise event) with homogeneous Poisson noise (`noise="poisson"`). Each real event is
   contrasted with noise events of intensity $\nu_k = M r_k$ per type ($M$ = `num_noise`, $r_k$ the
   per-type event rates, estimated once from the training data at the start of `fit` unless
-  `noise_rates` is given; called outside `fit` without `noise_rates`, the loss estimates them from the batch it
+  `noise_rates` is given, and must be $> 0$ for every predictable type; called outside `fit` without `noise_rates`, the loss estimates them from the batch it
   scores, so they depend on future events of the same sequences, with a bias of order 1 over the number of events
   in the batch, while the paper needs a noise process that depends on the history only). The loss $-\sum_i \log\frac{\lambda_{m_i}(t_i)}{\lambda_{m_i}(t_i)+\nu_{m_i}}
   -\sum_j \log\frac{\nu_{k_j}}{\lambda_{k_j}(z_j)+\nu_{k_j}}$ is minimised by the true conditional
@@ -582,7 +582,7 @@ on that objective. Checkpoints record the objective and a resume under another o
   of the inhibitive Hawkes models is accepted although it is kinked. Where $\lambda = 0$ at an observed event the
   clamped log gives a finite loss with zero kernel gradient, which the objective cannot tell from a good fit
   (maximum likelihood would give $-\infty$). It drops the time term of an event tied with
-  its predecessor. The time term is in native time units, so `mark_weight` does not depend on `time_scale`. Plain score matching is biased for point processes because the density of an event time
+  its predecessor. The time term is in native time units, so `mark_weight` does not depend on `time_scale` for either weight; with `weight="natural"` the weight $h$ has units time$^2$ and the time term is dimensionless, so it is not rescaled. Plain score matching is biased for point processes because the density of an event time
   on $[t_{n-1}, T]$ does not vanish at the ends; the weight `h` (`weight="distance"` or `"natural"`)
   vanishes there and removes the boundary terms. Event types use a cross-entropy term
   (`mark_weight`).

@@ -51,7 +51,8 @@ Things to know:
 - Parameters with `requires_grad=False` stay fixed and are left out of the posterior.
 - The dense Hessian is `P x P`; models with more than `max_parameters` (default 2000) trainable
   scalars are refused. Neural models are out of scope.
-- Stationarity is checked: if the Newton decrement `post.newton_decrement` (`g^T H^-1 g` at the mean)
+- Stationarity is checked: if the Newton decrement `post.newton_decrement` (`g^T H^-1 g` at the mean, with `g` the gradient of the summed negative log-likelihood without the
+  prior term, so a model at the maximum-likelihood fit does not warn under `prior_precision > 0`)
   exceeds `newton_tol` (default 1e-3) a warning says the model is not at an optimum of the summed
   objective (early stopping, a per-event or regularised objective, a different dataset). Fit
   tightly first; the standard errors are not valid otherwise.

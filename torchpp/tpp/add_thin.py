@@ -8,7 +8,8 @@ with probability ``1 - alpha_bar[n]`` and superposes a homogeneous Poisson proce
 ``1 - alpha_bar[n]``. The reverse step predicts the clean sequence from the noisy one: a classifier
 picks the noisy events that belong to it, and a mixture-of-Gaussians intensity re-adds the events
 that were thinned away. Sequences live on ``[0, T]``; forecasting maps the window
-``[s, s + W]`` onto ``[0, T]`` and conditions on a GRU embedding of the history before ``s``.
+``[s, s + W]`` onto ``[0, T]`` and conditions on a GRU embedding of the history up to ``s`` (training windows use events with ``t < s``,
+sampling keeps events with ``t <= s``).
 
 Times are kept in native units, as in the reference: the HPP rate 1 is per native time unit and
 ``time_scale`` is accepted for API compatibility but unused. The model is unmarked (``D = 1``)
@@ -277,10 +278,10 @@ class AddThin(GenerativeTPP):
 
     @torch.no_grad()
     def forecast(self, histories: Sequence[Tensor], starts: Union[Tensor, Sequence[float]], rng=None) -> List[Tensor]:
-        """Samples the events in ``[s, s + W]`` given the history events before each start ``s``.
+        """Samples the events in ``[s, s + W]`` given the history events up to each start ``s``.
 
         Args:
-            histories: one 1-D tensor of history event times per forecast (all before its start).
+            histories: one 1-D tensor of history event times per forecast (events at or before its start).
             starts: forecast start ``s`` per history.
         Returns a list of 1-D tensors of absolute event times.
         """

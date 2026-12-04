@@ -473,7 +473,7 @@ class CovariatesConfig:
     standardize: bool = True
     """Standardise numeric covariates with the training-data mean and std."""
     missing: str = "error"
-    """``error`` raises on NaN covariates; ``zero`` treats them as the mean / reference level."""
+    """``error`` raises on NaN covariates; ``zero`` replaces a numeric NaN by 0 (the stored mean when ``standardize`` is on) and a missing category by the all-zero row."""
 
 
 @dataclass

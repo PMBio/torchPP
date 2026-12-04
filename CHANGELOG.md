@@ -105,18 +105,18 @@
   when the model was trained with truncation.
 - `train.py` and `evaluate.py` record `n_test_sequences`, `test_split_size` and `test_subsampled`
   in their result files and print a note when the test split is subsampled.
-- FullyNN (`fullynn`, `FullyNNProcess`, `FullyNNHead`) after Omi, Aoki and Shinomoto (2019), with
+- FullyNN (`fullynn`, `FullyNNProcess`, `FullyNNHead`) after Omi, Ueda and Aihara (2019), with
   a one-hidden-layer monotone network per type: a GRU encoder with a monotone neural cumulative
   intensity per type. The integral is closed form and the intensity is its analytic derivative.
 - Goodness of fit and calibration: `gof_time_rescaling` (time-rescaling residuals with a
   Kolmogorov-Smirnov test and a probability calibration error) and `mark_calibration` (expected
   calibration error, accuracy, mean reciprocal rank and macro F1 of the predicted type), both
   importable from `torchpp`. See `docs/metrics.md`.
-- Synthetic ground-truth processes in `torchpp.data.synthetic`: the six univariate processes of
-  Omi et al. (2019) (`simulate_omi`, `omi_sequences`, `score_contiguous_split`) and multivariate
-  Hawkes processes with a known branching matrix (`simulate_mv_hawkes`,
-  `hawkes_recovery_metrics`). The simulators share no code with the library's samplers, so they
-  serve as independent oracles. See `docs/data.md`.
+- Synthetic ground-truth processes in `torchpp.data.synthetic`: six of the seven univariate
+  processes of Omi et al. (2019), without the stationary Poisson process (`simulate_omi`,
+  `omi_sequences`, `score_contiguous_split`), and multivariate Hawkes processes with a known
+  branching matrix (`simulate_mv_hawkes`, `hawkes_recovery_metrics`). The simulators share no code
+  with the library's samplers, so they serve as independent oracles. See `docs/data.md`.
 - Benchmark comparability: every run record carries `eval_protocol`, an id of everything that
   determines the test numbers apart from the model; the runner writes per-sequence test
   log-likelihoods to `per_sequence/<run_id>.json`; `torchpp.benchmark.paired_comparison(out_dir,
@@ -209,10 +209,11 @@
   `model_type`. It is read from constructed models by `torchpp.training.model_cards` and
   regenerated with `python scripts/model_cards.py --write`.
 - `point_set_diffusion` (`PointSetDiffusion`, experimental): Point Set Diffusion for unmarked
-  sequences on `[0, T]` (Lüdke et al., ICLR 2025), implemented from the paper without reference
-  code and not checked against published numbers. Thinning plus Poisson-noise diffusion with a
-  Transformer set encoder; unconditional training, forecasting by conditional sampling with the
-  paper's mask (Algorithm 1) over the window `[start, T]`.
+  sequences on `[0, T]` (Lüdke et al., ICLR 2025), implemented from the paper (the authors' code was
+  compared against, not copied; it has no licence) and not checked against published numbers.
+  Thinning plus Poisson-noise diffusion with a Transformer set encoder; unconditional training,
+  forecasting by conditional sampling with the paper's mask (Algorithm 1) over the window
+  `[start, T]`.
   `configs/model/point_set_diffusion.yaml`; the choices the paper leaves open are listed in the
   module docstring.
 - `ufm_tpp` (`UFMTPP`, experimental): UFM-TPP (Shou, arXiv:2508.04843, 2025), a marked
@@ -326,6 +327,19 @@
 - The benchmark download script exposes `fetch_benchmark(name, out_dir)` for one dataset, which
   `main()` and `torchpp.datasets.load(..., download=True)` both call; command-line use is
   unchanged.
+- `fixed_count.rmse_x` is the mean over forecasts of the per-forecast RMSE over the N events, as in
+  the CDiff reference code and the published tables, instead of CDiff Eq. 25 as printed (which grows
+  with sqrt(N)). Values are about sqrt(N) smaller and not a pure rescaling;
+  `fixed_count_scores["rmse_x"]` changes too.
+- `DeTPP(probs=...)` defaults to `"sigmoid"` (the presence probability, HoTPP's `PRESENCE_PROB`)
+  instead of `"odds"` (`exp(logit)`). `HorizonPrediction.probs` and the T-mAP ranking change for
+  default users; `probs="odds"` restores the old values.
+- `nce` raises for a zero (or negative) `noise_rates` entry of a predictable type; such a rate left
+  that type's intensity unidentified.
+- `score_matching` with `weight="natural"`: the time term is dimensionless and no longer divided by
+  `time_scale` (the distance weight is unchanged), so the loss does not depend on `time_scale`.
+- `PointSetDiffusion` samples new points by an inverse-CDF truncated normal, so samples differ from
+  earlier seeds (the sample law is exact for any component width).
 
 **Fixed**
 
@@ -381,9 +395,10 @@
 - `evaluate_tpp` honours `eval_batch_size` (sequences per batch, at most about 10 000 events) and
   `verbose` on the single-pass path.
 - Trained forecasters (`NextK`, `DeTPP`, `Diffusion`, `Hypro`) keep absolute event times in float64,
-  so predictions are correct for large timestamps; `Hypro` hands its base the float64 history unchanged; `fit_forecaster` without `val_seqs` keeps the
-  last state; `Diffusion` rejects an `alpha` that is 0 or 1 at the precision of its schedule buffer (an alpha
-  within about 6e-8 of 1 rounds to 1 in float32 and gave NaN forecasts).
+  so predictions are correct for large timestamps; `Hypro` hands its base the float64 history
+  unchanged; `fit_forecaster` without `val_seqs` keeps the last state; `Diffusion` rejects an `alpha`
+  that is 0 or 1 at the precision of its schedule buffer (an alpha within about 6e-8 of 1 rounds to 1
+  in float32 and gave NaN forecasts).
 - Benchmark: summary tables show the number of finite values behind each mean (`n=`, and
   `<metric>_n` in `summary.csv`); `paired_comparison` raises when one model name has runs with
   different settings, tuning state or code versions; tuning nested architecture fields
@@ -403,6 +418,18 @@
   `|alpha|`, so inhibitive exponential kernels get a finite horizon.
 - `laplace_posterior` rejects a negative or non-finite `prior_precision` and a module without
   parameters; `simulate_mv_hawkes` rejects negative `G` or `mu`.
+- The closed-form cumulative intensity of RMTPP, SharedSlope and the log-linear heads and
+  baselines no longer overflows in float32 when the slope times the horizon exceeds about 88
+  while the integral is representable (loss and slope gradient were inf/NaN).
+- `QuantileTPP`: float32 gradients are finite for tail observations and peaked splines (a
+  non-finite batch gradient made the trainer skip the step).
+- `AddThin`: the mixture log-likelihood clamps the component weights at machine epsilon, so an
+  underflowed softplus weight no longer gives NaN gradients.
+- Point Set Diffusion: the location sampler no longer collapses onto component means for large
+  sigma, and the Poisson count term stays finite when the rate underflows.
+- Laplace: the Newton-decrement stationarity warning ignores the prior gradient, so a model at the
+  maximum-likelihood estimate no longer warns when `prior_precision > 0`; `newton_decrement` is the
+  likelihood-only decrement.
 
 
 ## 0.1.0
@@ -470,5 +497,10 @@ Initial public release.
 
 **Documentation**
 
+- The model and metric pages record differences from the papers and reference code for ANHN, S2P2,
+  THP/SAHP, NHP, AttNHP, Mamba Hawkes, ODE-TPP, Quantile TPP, EventFlow, Point Set Diffusion,
+  UFM-TPP, the HoTPP forecasters, NCE, score matching, EM and the Laplace evidence. THP, SAHP, NHP
+  and AttNHP use fixed integration nodes; the original codes use Monte Carlo nodes (EasyTPP's
+  trapezoid option is the match).
 - The documentation contains an introduction to temporal point processes, a notation reference,
   a model-selection table, metric definitions, and notebooks from TPP basics to comparing models and survival analysis.

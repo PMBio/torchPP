@@ -22,7 +22,7 @@ Choices not fixed by the paper:
 * Denoiser: a shared MLP trunk (``denoiser_layers`` layers of width ``denoiser_width``, SiLU) on
   ``[h_c || TimeEmbed(x(t)) || MarkEmbed(y(t)) || SinEmb(t)]`` with two heads (scalar velocity, ``D`` logits).
   Context encoder: one GRU on ``[MarkEmbed(y_i) || TimeEmbed(x_i)]``; ``TimeEmbed(x) = Linear(log1p x)`` plus
-  sinusoidal features of ``log1p x``. Roughly 50-150 K parameters at the defaults.
+  sinusoidal features of ``log1p x``. About 44-47 K parameters at the defaults for 3 to 22 event types (the paper reports 150-155 K).
 * Cross-event interaction: none. The denoiser sees one future event at a time, so all ``N`` events
   have the same marginal given ``h_c`` and the horizon dependence comes only from summing inter-event
   times. ``position_embedding=True`` adds the embedded index ``i - c`` of the event; this is a deviation
