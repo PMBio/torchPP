@@ -36,7 +36,6 @@ from torchpp.tpp.base_tpp import TemporalPointProcess
 from torchpp.training.checkpoint import save_model
 from torchpp.training.config import EvalConfig, FitConfig
 from torchpp.training.model_factory import create_model
-from torchpp.training.registry import resolve_model_type
 from torchpp.training.trainer import FitResult, _quantity, fit
 from torchpp.training.training_helpers import (
     eval_split_report,
@@ -295,9 +294,6 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
     save_model(
         save_path,
         result.model,
-        model_type=resolve_model_type(config.model_type),
-        arch=config.arch,
-        D=data.D,
         seed=config.arch.seed,
         dataset_type=config.dataset_type,
         dataset=dict(config.dataset),

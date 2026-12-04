@@ -15,7 +15,7 @@ from torchpp.training.config import FitConfig
 from torchpp.training.trainer import _aggregate_val_ll
 from torchpp.training.training_helpers import make_collate_fns
 from torchpp.utils.batching import BucketBatchSampler, print_length_analysis
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 
 
 def _seq(t=(0.4, 1.1, 1.3, 2.7), m=(0, 1, 1, 0), **kw):
@@ -171,35 +171,12 @@ def test_link_case_insensitive():
     assert all(torch.equal(p, q) for p, q in zip(upper.state_dict().values(), ref.state_dict().values()))
 
 
-def test_clamping_fn_is_a_deprecated_alias_of_link():
-    from torchpp.tpp.hawkes import InhibitiveConstBaselineExpKernelHawkesProcess
-    from torchpp.training.arch import build_arch
-
-    with pytest.warns(DeprecationWarning, match="link"):
-        old = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, clamping_fn="relu")
-    new = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, link="relu")
-    assert old.link_name == new.link_name == "relu"
-    assert all(torch.equal(p, q) for p, q in zip(old.state_dict().values(), new.state_dict().values()))
-    with pytest.warns(DeprecationWarning, match="arch.link"):
-        arch = build_arch("inhibitive_const_exp_hawkes", {"clamping_fn": "exp"})
-    assert arch.link == "exp"
-
-
 def test_default_kernel_event_intensities_handle_padding():
     kernel = ExpKernelModule(D=2, seed=0)
     batch = BatchedMVEventData(mv_events=[_seq(), _seq((0.2,), (1,))])
     out = KernelIntensityModule.event_intensities(kernel, batch)
     assert out.shape == batch.time_points.shape and torch.isfinite(out).all()
     assert torch.allclose(out[batch.event_mask], kernel.event_intensities(batch)[batch.event_mask])
-
-
-def test_checkpoint_without_time_scale_raises(tmp_path):
-    model = create_model("poisson", D=2, seed=0)
-    state = {k: v for k, v in model.state_dict().items() if k != "time_scale"}
-    path = tmp_path / "old.pth"
-    torch.save(state, path)
-    with pytest.raises(ValueError, match="no time_scale"):
-        create_model("poisson", D=2, load_path=path)
 
 
 def test_print_length_analysis_empty(capsys):
@@ -266,7 +243,7 @@ def test_bucket_sampler_with_equal_lengths():
 
 def _toy_dataset_cls(name, cfg_keys=frozenset({"path"})):
     from torchpp.data import TPPDataset
-    from torchpp.training.dataset_registry import DATASET_REGISTRY, register_dataset
+    from torchpp.data.registry import DATASET_REGISTRY, register_dataset
 
     DATASET_REGISTRY.pop(name, None)
 
@@ -295,7 +272,7 @@ def _toy_dataset_cls(name, cfg_keys=frozenset({"path"})):
 
 
 def test_limit_keys_apply_to_every_dataset(tmp_path):
-    from torchpp.training.dataset_registry import DATASET_REGISTRY, load_split
+    from torchpp.data.registry import DATASET_REGISTRY, load_split
 
     _toy_dataset_cls("toy_limit")
     try:
@@ -308,13 +285,13 @@ def test_limit_keys_apply_to_every_dataset(tmp_path):
 
 
 def test_dataset_module_is_imported_before_validation(tmp_path, monkeypatch):
-    from torchpp.training.dataset_registry import DATASET_REGISTRY
+    from torchpp.data.registry import DATASET_REGISTRY
 
     (tmp_path / "my_toy_data.py").write_text(
         "import torch\n"
         "from torchpp import MVEventData\n"
         "from torchpp.data import TPPDataset\n"
-        "from torchpp.training.dataset_registry import register_dataset\n"
+        "from torchpp.data.registry import register_dataset\n"
         "@register_dataset('my_toy_data')\n"
         "class D(TPPDataset):\n"
         "    cfg_keys = frozenset({'path'})\n"
@@ -348,16 +325,12 @@ def test_create_model_accepts_arch_dict_and_rejects_typos():
         create_model("spline_poisson", D=2, arch={"encoder": {"n_layers": 2}})
 
 
-def test_save_model_infers_type_and_checks_arguments(tmp_path):
+def test_save_model_records_the_type_of_the_model(tmp_path):
     from torchpp import load_model, save_model
 
     model = create_model("hawkes", D=2, seed=0)
     loaded = load_model(save_model(tmp_path / "m.pth", model))
     assert type(loaded) is type(model) and loaded.model_type == "const_exp_hawkes"
-    with pytest.raises(ValueError, match="does not match"):
-        save_model(tmp_path / "x.pth", model, model_type="poisson")
-    with pytest.raises(ValueError, match="does not match"):
-        save_model(tmp_path / "x.pth", model, D=3)
 
 
 def test_poisson_constructors_take_D_first():

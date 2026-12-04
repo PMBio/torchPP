@@ -14,8 +14,8 @@ from torchpp.data.synthetic import (
 )
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
 from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
-from torchpp.training.dataset_registry import DATASET_REGISTRY, load_split
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.data.registry import DATASET_REGISTRY, load_split
+from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import TokenRoles
 
 DT = torch.float64

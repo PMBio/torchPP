@@ -170,7 +170,7 @@ def test_evaluate_at_time_scale_covariance(model_type):
     model at (s, τ) vs (s·k, k·τ): grid-derived times scale by k, intensity is a rate
     (÷ scale, so ``i_A = k·i_B``), and CI / marginal mark dist are dimensionless.
     """
-    from torchpp.utils.evaluation import evaluate_at_time
+    from torchpp.evaluation.next_event import evaluate_at_time
 
     model = create_model(model_type, terminating=False).to("cpu")
     model.eval()

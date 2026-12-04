@@ -9,8 +9,7 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import typing
-import warnings
-from typing import Any, Iterable, MutableMapping
+from typing import Any, Iterable
 
 
 class ConfigError(ValueError):
@@ -64,14 +63,3 @@ def check_overrides(cfg_cls: type, values: dict, where: str) -> dict:
         if key not in known:
             raise ValueError(f"Unknown {where} field '{key}'.{did_you_mean(key, known)}")
     return dict(values)
-
-
-def rename_deprecated_key(values: MutableMapping, old: str, new: str, *, prefix: str, stacklevel: int) -> None:
-    """Rename ``old`` to ``new`` in ``values`` (a dict or a ``DictConfig``), warning once; an existing ``new`` wins.
-
-    ``prefix`` is the section path shown in the message (``"arch."``). ``stacklevel`` counts from the caller.
-    """
-    warnings.warn(f"`{prefix}{old}` is deprecated; use `{prefix}{new}`.", DeprecationWarning, stacklevel=stacklevel + 1)
-    value = values.pop(old)
-    if new not in values:
-        values[new] = value

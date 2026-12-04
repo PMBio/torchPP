@@ -15,7 +15,7 @@ from torchpp.tpp import SamplingConfig
 from torchpp.tpp.neural import IntensityFreeProcess, RMTPPProcess
 from torchpp.training import create_model
 from torchpp.training.checkpoint import load_model, save_model
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData, DatasetStats, MVEventData
 
 pytestmark = pytest.mark.unit
@@ -275,5 +275,5 @@ def test_loading_a_covariate_checkpoint_does_not_warn(tmp_path):
     path = save_model(tmp_path / "m.pt", create_model("cov_rmtpp", D=2, arch=ARCH, seed=0, dataset_stats=stats))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        loaded = create_model("cov_rmtpp", D=2, arch=ARCH, load_path=path)
+        loaded = load_model(path)
     assert float(loaded.encoder.covariates.mean_x) == pytest.approx(float(stats.covariate_mean["x"]))

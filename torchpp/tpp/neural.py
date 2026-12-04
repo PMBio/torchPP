@@ -466,9 +466,6 @@ class NeuralTPP(_EncoderIntensityTPP):
     their ``seed``.
     """
 
-    # Checkpoint keys from before heads owned their activation and knots.
-    _LEGACY_KEYS = (("softplus.", "head.softplus."), ("knot_locs", "head.knot_locs"), ("linear.", "head.linear."))
-
     def __init__(
         self,
         encoder: SequenceEncoder,
@@ -500,7 +497,6 @@ class NeuralTPP(_EncoderIntensityTPP):
         self._check_head()
         self._bind_head()
         self._check_origin_encoder()
-        self._register_load_state_dict_pre_hook(self._rename_legacy_keys)
 
     def _check_head(self) -> None:
         """Hook for subclasses that constrain the head."""
@@ -555,14 +551,6 @@ class NeuralTPP(_EncoderIntensityTPP):
         """Read from the head, so a hand-composed model gets the guard of the named one."""
         head = self._modules.get("head")
         return True if head is None else head.smooth_in_time
-
-    @classmethod
-    def _rename_legacy_keys(cls, state_dict, prefix, *args):
-        for old, new in cls._LEGACY_KEYS:
-            for key in [k for k in state_dict if k.startswith(prefix + old)]:
-                target = prefix + new + key[len(prefix + old) :]
-                if target not in state_dict:
-                    state_dict[target] = state_dict.pop(key)
 
     def _default_ci_config(self) -> CIConfig:
         cfg = self.head.default_ci_config()
@@ -1463,8 +1451,7 @@ class NHPProcess(NeuralTPP):
     event; :class:`~torchpp.modules.nn.heads.CTLSTMHead` decays it to the query time and applies
     ``softplus_beta(W h(t))``. Integrated numerically per interval with the trapezoidal rule.
     With an origin the encoder runs a ``<bos>`` event through the cell at time 0 (see
-    :class:`ContTimeLSTMEncoder`, ``bos_event``), so the intensity before the first event
-    decays from that state.
+    :class:`ContTimeLSTMEncoder`), so the intensity before the first event decays from that state.
     """
 
     def __init__(

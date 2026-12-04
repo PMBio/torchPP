@@ -13,7 +13,7 @@ from torchpp.modules.intensity import (
 )
 from torchpp.tpp.hawkes import HawkesProcess
 from torchpp.training import load_model, save_model
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 
 D = 3
 ADDITIVE = [

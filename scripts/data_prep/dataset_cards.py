@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from torchpp.data import card_markdown, dataset_card, load_benchmark_sequences, num_event_types_for
-from torchpp.training.dataset_registry import get_data_root
+from torchpp.data.registry import get_data_root
 
 NAMES = ["taxi", "stackoverflow", "retweet", "amazon", "earthquake", "volcano", "taobao"]
 SPLITS = ["train", "dev", "test"]

@@ -8,7 +8,7 @@ import torch
 import torchpp as tpp
 from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from torchpp.tpp.neural import LocalTHPProcess, MambaHawkesProcess
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData
 
 pytestmark = pytest.mark.models

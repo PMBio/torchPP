@@ -22,7 +22,7 @@ import typing
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Union
 
-from torchpp.training._schema import ConfigError, check_type, did_you_mean, rename_deprecated_key
+from torchpp.training._schema import ConfigError, check_type, did_you_mean
 
 
 # ---------------------------------------------------------------------------
@@ -96,10 +96,6 @@ class CTLSTMEncoderConfig:
     """Continuous-time LSTM encoder of NHP."""
 
     hidden_dim: int = 64
-    bos_event: bool = True
-    """With an origin, feed a ``<bos>`` event to the cell at time 0 (Mei & Eisner), so that the intensity
-    before the first event decays from a learned state. ``False`` starts from the all-zero state with a constant
-    intensity until the first event. Checkpoints saved without this field load with ``False``."""
 
 
 @dataclass
@@ -701,30 +697,7 @@ def build_arch(model_type: str, values: Union[None, dict, ArchConfig] = None, pr
         if type(values) is cls:
             return values
         values = dataclasses.asdict(values)
-    values = dict(values)
-    if "clamping_fn" in values and "link" in {f.name for f in dataclasses.fields(cls)}:
-        rename_deprecated_key(values, "clamping_fn", "link", prefix=prefix, stacklevel=2)
-    return _section_build(cls, values, prefix, model_type)
-
-
-def merge_arch(model_type: str, arch: ArchConfig, overrides: dict) -> ArchConfig:
-    """``arch`` with (nested) ``overrides`` applied, validated like :func:`build_arch`.
-
-    Nested sections merge field by field, including ``structure_penalty``; an empty ``structure_penalty``
-    override (``{}``) sets the section to ``{}`` and so removes the penalty. The deprecated ``clamping_fn`` key counts as ``link``.
-    """
-
-    def merge(base: dict, new: dict) -> dict:
-        out = dict(base)
-        for key, value in new.items():
-            clear = key == "structure_penalty" and value == {}
-            out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) and not clear else value
-        return out
-
-    overrides = dict(overrides)
-    if "clamping_fn" in overrides and "link" in {f.name for f in dataclasses.fields(arch)}:
-        rename_deprecated_key(overrides, "clamping_fn", "link", prefix="arch.", stacklevel=2)
-    return build_arch(model_type, merge(dataclasses.asdict(arch), overrides))
+    return _section_build(cls, dict(values), prefix, model_type)
 
 
 def arch_dict(arch: ArchConfig) -> dict:

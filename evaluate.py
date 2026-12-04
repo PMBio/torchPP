@@ -1,10 +1,10 @@
 """Standalone evaluation entry point for trained TPP models.
 
 A checkpoint written by ``train.py`` (or :func:`torchpp.training.save_model`) records its
-model type, architecture and dataset, so ``model_path`` is enough. Explicit command-line
-values override the stored ones: a data preset or ``dataset.*`` selects another dataset,
-``arch.*=...`` changes an architecture field (e.g. a finer integration grid). A file that
-holds only a ``state_dict`` needs ``model_type`` and the architecture given explicitly.
+model and dataset, so ``model_path`` is enough. A data preset or ``dataset.*`` on the command
+line selects another dataset, and ``arch.ci.*=...`` / ``arch.sampling.*=...`` change the
+integration or sampling settings of the loaded model (e.g. a finer integration grid). The model
+itself is rebuilt from the file; any other ``arch.*`` key is an error.
 
 Usage examples
 --------------
@@ -12,9 +12,8 @@ Usage examples
 
     python evaluate.py -c default_eval model_path=models/benchmark/taxi/thp.pth
 
-    # bare state_dict
-    python evaluate.py -c default_eval -c data/retweet -c model/thp \\
-        model_path=models/retweet_thp.pth model_type=thp
+    # finer integration grid
+    python evaluate.py -c default_eval model_path=models/benchmark/taxi/thp.pth arch.ci.n_points=500
 """
 
 import json
@@ -27,21 +26,28 @@ from omegaconf.errors import MissingMandatoryValue
 # Importing the data package triggers @register_dataset decorators for all
 # built-in dataset classes.
 import torchpp.data  # noqa: F401
-from torchpp.training.arch import build_arch, merge_arch
-from torchpp.training.checkpoint import _token_roles, arch_from_dict, read_checkpoint, truncation_warning
+from torchpp.training.checkpoint import load_model, read_checkpoint, truncation_warning
 from torchpp.training.config import StandaloneEvalConfig
-from torchpp.training.config_utils import _split_argv, load_config, print_config
-from torchpp.training.dataset_registry import get_data_root
-from torchpp.training.model_factory import create_model
+from torchpp.training.config_utils import load_config, print_config
+from torchpp.data.registry import get_data_root
 from torchpp.training.training_helpers import load_test_dataset, print_test_split_note, eval_split_report
 from torchpp.evaluation.next_event import format_metrics
+from torchpp.utils.init_record import decode_init
 from torchpp.experiment import eval_options, evaluate_split
 
 
-def _cli_keys(argv: list[str]) -> set[str]:
-    """Dotted keys given explicitly as ``key=value`` on the command line."""
-    _, overrides, _, _ = _split_argv(argv)
-    return {o.split("=", 1)[0] for o in overrides}
+def _arch_settings(arch) -> dict:
+    """``ci`` / ``sampling`` settings from ``arch`` (CLI keys and ``-c`` files); any other key is an error."""
+    settings = {}
+    for key, value in dict(arch).items():
+        if key not in ("ci", "sampling"):
+            raise ValueError(
+                f"arch.{key}: the model is rebuilt from the checkpoint; only arch.ci.<field> and "
+                "arch.sampling.<field> can be set."
+            )
+        if value:
+            settings[key] = dict(value)
+    return settings
 
 
 def main() -> None:
@@ -50,8 +56,7 @@ def main() -> None:
         run(argv)
     except MissingMandatoryValue as err:
         key = getattr(err, "full_key", "") or str(err)
-        hint = " Add -c model/<type>." if "model_type" in key else ""
-        sys.exit(f"error: missing required value '{key}' (set {key}=...).{hint}")
+        sys.exit(f"error: missing required value '{key}' (set {key}=...).")
     except (ValueError, FileNotFoundError, RuntimeError) as err:
         sys.exit(f"error: {err}")
 
@@ -73,30 +78,12 @@ def run(argv: list[str]) -> None:
     if truncation_msg is not None:
         warnings.warn(truncation_msg, stacklevel=2)
 
-    if "model_type" in ckpt:
-        model_type = config.model_type or ckpt["model_type"]
-        # Only arch.*=... given on the command line change the checkpoint's architecture.
-        overrides: dict = {}
-        for key in _cli_keys(argv):
-            if key.startswith("arch."):
-                path, node, src = key.split(".")[1:], overrides, config.arch
-                for part in path[:-1]:
-                    node, src = node.setdefault(part, {}), src[part]
-                node[path[-1]] = src[path[-1]]
-        arch = merge_arch(model_type, arch_from_dict(model_type, ckpt.get("arch")), overrides)
-        if config.dataset:
-            dataset_type, dataset_cfg = config.dataset_type, dict(config.dataset)
-        else:
-            dataset_type = ckpt["dataset_type"] or config.dataset_type
-            dataset_cfg = dict(ckpt["dataset"] or {})
-    else:
-        if config.model_type is None:
-            raise ValueError(
-                f"{model_path} holds only a state_dict: pass model_type=... and the architecture "
-                "(e.g. -c model/<type>) used in training."
-            )
-        model_type, arch = config.model_type, build_arch(config.model_type, config.arch)
+    settings = _arch_settings(config.arch)
+    if config.dataset:
         dataset_type, dataset_cfg = config.dataset_type, dict(config.dataset)
+    else:
+        dataset_type = ckpt["dataset_type"] or config.dataset_type
+        dataset_cfg = dict(ckpt["dataset"] or {})
 
     test_dataset = load_test_dataset(
         dataset_type,
@@ -105,30 +92,18 @@ def run(argv: list[str]) -> None:
         limit_test_size=config.eval.limit_test_size,
     )
     D = test_dataset.num_event_types
-    if "D" in ckpt and ckpt["D"] != D:
+    if ckpt["D"] != D:
         raise ValueError(f"{model_path} was trained with D={ckpt['D']} event types; the test set has {D}.")
     terminating, roles = test_dataset.terminating, test_dataset.token_roles
-    saved = {"terminating": ckpt.get("terminating")}
-    if "token_roles" in ckpt or "has_origin" in ckpt:
-        saved["has_origin"] = _token_roles(ckpt).has_origin
-    for key, data_value in (("terminating", terminating), ("has_origin", roles.has_origin)):
-        if saved.get(key) is not None and bool(saved[key]) != bool(data_value):
-            raise ValueError(
-                f"{model_path} was trained with {key}={saved[key]}; the test set has {key}={data_value}."
-            )
+    for key, saved, data_value in (
+        ("terminating", ckpt["terminating"], terminating),
+        ("has_origin", decode_init(ckpt["token_roles"]).has_origin, roles.has_origin),
+    ):
+        if bool(saved) != bool(data_value):
+            raise ValueError(f"{model_path} was trained with {key}={saved}; the test set has {key}={data_value}.")
     print(f"  {D} event types, terminating={terminating}")
 
-    model = create_model(
-        model_type=model_type,
-        D=D,
-        arch=arch,
-        terminating=terminating,
-        load_path=model_path,
-        token_roles=roles,
-        verbose=True,
-    )
-    model = model.to(config.device)
-    model.eval()
+    model = load_model(model_path, device=config.device, **settings)
     print(f"Model loaded ({sum(p.numel() for p in model.parameters()):,} parameters)")
 
     test_report = eval_split_report(test_dataset)
@@ -147,7 +122,7 @@ def run(argv: list[str]) -> None:
     out.write_text(json.dumps(
         {
             "model_path": str(model_path),
-            "model_type": model_type,
+            "model_type": ckpt["model_type"] or ckpt["class"],
             "dataset_type": dataset_type,
             "dataset": dataset_cfg,
             **test_report,

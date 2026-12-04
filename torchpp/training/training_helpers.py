@@ -35,7 +35,7 @@ from torchpp.training.config import (
     SaveConfig,
     WandbConfig,
 )
-from torchpp.training.dataset_registry import load_split
+from torchpp.data.registry import load_split
 from torchpp.utils.batching import (
     BucketBatchSampler,
     TruncationStrategy,

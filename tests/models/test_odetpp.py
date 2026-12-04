@@ -10,7 +10,7 @@ from torchpp.modules.nn.encoder import ODEEncoder
 from torchpp.modules.nn.heads import ODEHead
 from torchpp.tpp.base_tpp import CIConfig
 from torchpp.tpp.neural import ODETPPProcess
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData
 from torchpp.utils.math import rk4_evolve
 

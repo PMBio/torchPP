@@ -39,7 +39,7 @@ import numpy as np
 import torch
 from torch.utils.data import random_split
 
-from torchpp.training.dataset_registry import get_data_root
+from torchpp.data.registry import get_data_root
 from torchpp.utils.event_data import MVEventData
 
 SOURCE_URL = "https://github.com/shchur/triangular-tpp/raw/main/data/{name}.pkl"

@@ -349,7 +349,7 @@ def test_agrees_with_paper_script():
     model = t.create_model("const_exp_hawkes", 3, seed=1).eval()
     first = t.MVEventData(torch.tensor([0.1], dtype=F64), torch.tensor([0]))
     seqs = [model.sample(first, num_steps=5)[0] for _ in range(40)]
-    from torchpp.utils.evaluation import _build_prediction_items
+    from torchpp.evaluation.next_event import _build_prediction_items
 
     items = _build_prediction_items(seqs, None)
     u, conf, correct = [], [], []

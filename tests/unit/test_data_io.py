@@ -18,7 +18,7 @@ from torchpp.data import (
     sequences_to_dataframe,
     split_sequences,
 )
-from torchpp.training.dataset_registry import load_split
+from torchpp.data.registry import load_split
 from torchpp.utils.event_data import MVEventData
 
 pd = pytest.importorskip("pandas")

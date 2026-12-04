@@ -11,10 +11,10 @@ from torchpp.data.synthetic import (
     OMI_PROCESSES,
     hawkes_recovery_metrics,
     omi_sequences,
-    score_contiguous_split,
     simulate_mv_hawkes,
     simulate_omi,
 )
+from torchpp.evaluation.contiguous_split import score_contiguous_split
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
 from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData

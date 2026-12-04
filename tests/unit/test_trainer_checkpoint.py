@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import subprocess
@@ -13,7 +14,7 @@ import torch
 
 from torchpp.training import create_model, default_fit_config, fit, load_model, save_model
 from torchpp.training.config import FitConfig
-from torchpp.training.dataset_registry import get_data_root
+from torchpp.data.registry import get_data_root
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -65,7 +66,7 @@ def _batch(D: int = 2) -> BatchedMVEventData:
 def test_checkpoint_round_trip(tmp_path, model_type):
     arch = {"head": {"num_bins": 5}} if model_type == "neural_spline" else None
     model = create_model(model_type, D=2, arch=arch, terminating=False, seed=0)
-    path = save_model(tmp_path / "m.pth", model, model_type=model_type, arch=arch, D=2, seed=0)
+    path = save_model(tmp_path / "m.pth", model, seed=0)
 
     loaded = load_model(path)
     model.eval()
@@ -86,36 +87,59 @@ def test_save_model_unwraps_compiled_models(tmp_path):
             self._orig_mod = inner
 
     model = create_model("const_exp_hawkes", D=2, terminating=False, seed=0)
-    path = save_model(tmp_path / "m.pth", _Compiled(model), model_type="const_exp_hawkes", D=2)
+    path = save_model(tmp_path / "m.pth", _Compiled(model))
     assert not any(k.startswith("_orig_mod.") for k in torch.load(path, weights_only=True)["state_dict"])
     load_model(path)
 
 
 def test_load_model_arch_override(tmp_path):
     model = create_model("inhibitive_const_exp_hawkes", D=2, terminating=False, seed=0)
-    path = save_model(tmp_path / "m.pth", model, model_type="inhibitive_const_exp_hawkes", D=2)
+    path = save_model(tmp_path / "m.pth", model)
     assert load_model(path, ci={"n_points": 17}).ci_config.n_points == 17
 
 
-def test_create_model_loads_both_formats(tmp_path):
+def test_load_model_refuses_files_that_save_model_did_not_write(tmp_path):
     model = create_model("const_exp_hawkes", D=2, terminating=False, seed=0)
     bare = tmp_path / "bare.pth"
     torch.save(model.state_dict(), bare)
-    full = save_model(tmp_path / "full.pth", model, model_type="const_exp_hawkes", D=2)
-
-    for path in (bare, full):
-        create_model("const_exp_hawkes", D=2, terminating=False, load_path=path)
-    with pytest.raises(ValueError, match="holds a 'const_exp_hawkes' model"):
-        create_model("poisson", D=2, terminating=False, load_path=full)
-    with pytest.raises(ValueError, match="only a state_dict"):
+    with pytest.raises(ValueError, match="not a checkpoint written by save_model"):
         load_model(bare)
+    path = save_model(tmp_path / "full.pth", model)
+    ckpt = torch.load(path, weights_only=True)
+    ckpt["format"] = 2
+    torch.save(ckpt, path)
+    with pytest.raises(ValueError, match="checkpoint format 2"):
+        load_model(path)
+    fresh = create_model("const_exp_hawkes", D=2, terminating=False, seed=1)
+    fresh.load_state_dict(torch.load(bare, weights_only=True))
+    assert all(torch.equal(a, b) for a, b in zip(model.state_dict().values(), fresh.state_dict().values()))
+
+
+def test_load_model_changes_only_post_construction_settings(tmp_path):
+    model = create_model("const_exp_hawkes", D=2, terminating=False, seed=0)
+    path = save_model(tmp_path / "m.pth", model)
+    with pytest.raises(TypeError):
+        load_model(path, link="relu")
+    with pytest.raises(ValueError, match="Unknown ci field"):
+        load_model(path, ci={"n_pts": 3})
+
+
+def test_load_model_rebuilds_a_hand_composed_model(tmp_path):
+    from torchpp.modules.intensity import ConstantBaselineModule, ExpKernelModule
+    from torchpp.tpp.hawkes import HawkesProcess
+
+    model = HawkesProcess(ConstantBaselineModule(D=2), ExpKernelModule(D=2), D=2)
+    path = save_model(tmp_path / "hand.pth", model)
+    loaded = load_model(path)
+    assert type(loaded) is HawkesProcess
+    assert all(torch.equal(a, b) for a, b in zip(model.state_dict().values(), loaded.state_dict().values()))
 
 
 @pytest.mark.skipif(not (get_data_root() / "benchmarks" / "taxi").exists(), reason="taxi benchmark data not downloaded")
 def test_evaluate_cli_needs_only_model_path(tmp_path):
     model = create_model("poisson", D=10, terminating=False, seed=0)
     path = save_model(
-        tmp_path / "poisson_taxi.pth", model, model_type="poisson", D=10,
+        tmp_path / "poisson_taxi.pth", model,
         dataset_type="benchmark", dataset={"dataset_name": "taxi", "benchmark_root": "benchmarks"},
     )
     subprocess.run(
@@ -185,3 +209,60 @@ def test_fit_seed_fills_unset_arch_seed(monkeypatch):
     assert seen["arch_seed"] == 7
     fit(create_model("poisson", D=2, seed=0), seqs, seqs, config)
     assert seen["arch_seed"] == 0
+
+
+_SYNTHETIC = {"process": "mv_hawkes", "T": 20.0, "num_sequences": {"train": 4, "val": 2, "test": 6}, "seed": 0}
+
+
+def _run_evaluate(tmp_path, path, *extra):
+    return subprocess.run(
+        [sys.executable, str(_REPO_ROOT / "evaluate.py"), "-c", "default_eval", f"model_path={path}",
+         "eval.compute_marginal_type=false", "device=cpu", *extra],
+        capture_output=True, text=True, cwd=tmp_path,
+    )
+
+
+def test_evaluate_cli_loads_a_hand_composed_model(tmp_path):
+    from torchpp.data.registry import load_split
+    from torchpp.modules.intensity import ConstantBaselineModule, ExpKernelModule
+    from torchpp.tpp.hawkes import HawkesProcess
+
+    roles = load_split("synthetic", _SYNTHETIC, tmp_path, "test").token_roles
+    model = HawkesProcess(ConstantBaselineModule(D=3), ExpKernelModule(D=3), D=3, token_roles=roles)
+    path = save_model(tmp_path / "hand.pth", model, dataset_type="synthetic", dataset=_SYNTHETIC)
+    res = _run_evaluate(tmp_path, path, "arch.ci.n_points=33")
+    assert res.returncode == 0, res.stderr[-1500:]
+    assert "n_points" in res.stdout and "33" in res.stdout
+    out = json.loads(path.with_suffix(".eval.json").read_text())
+    assert out["model_type"].endswith(":HawkesProcess") and out["n_test_sequences"] == 6
+
+
+def test_evaluate_cli_rejects_architecture_overrides_and_bare_state_dicts(tmp_path):
+    model = create_model("poisson", D=3, seed=0)
+    path = save_model(tmp_path / "m.pth", model, dataset_type="synthetic", dataset=_SYNTHETIC)
+    res = _run_evaluate(tmp_path, path, "arch.baseline.num_knots=3")
+    assert res.returncode != 0 and "rebuilt from the checkpoint" in res.stderr
+    bare = tmp_path / "bare.pth"
+    torch.save(model.state_dict(), bare)
+    res = _run_evaluate(tmp_path, bare)
+    assert res.returncode != 0 and "not a checkpoint written by save_model" in res.stderr
+
+
+def test_load_model_keeps_saved_configs_and_merges_settings(tmp_path):
+    model = create_model("thp", D=2, seed=0)
+    model.ci_config = dataclasses.replace(model.ci_config, rule="trapezoidal", n_points=37)
+    model.sampling_config = dataclasses.replace(model.sampling_config, mode="thinning")
+    path = save_model(tmp_path / "m.pth", model)
+    loaded = load_model(path)
+    assert loaded.ci_config == model.ci_config and loaded.sampling_config == model.sampling_config
+    merged = load_model(path, ci={"n_points": 11})
+    assert merged.ci_config.rule == "trapezoidal" and merged.ci_config.n_points == 11
+    assert merged.sampling_config == model.sampling_config
+
+
+def test_evaluate_cli_rejects_an_arch_block_in_a_config_file(tmp_path):
+    model = create_model("poisson", D=3, seed=0)
+    path = save_model(tmp_path / "m.pth", model, dataset_type="synthetic", dataset=_SYNTHETIC)
+    (tmp_path / "bad.yaml").write_text("arch:\n  baseline:\n    num_knots: 3\n")
+    res = _run_evaluate(tmp_path, path, "-c", str(tmp_path / "bad.yaml"))
+    assert res.returncode != 0 and "rebuilt from the checkpoint" in res.stderr

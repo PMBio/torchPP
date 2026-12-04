@@ -10,7 +10,7 @@ import torch
 from torchpp import create_model
 from torchpp.tpp.base_tpp import DensityBasedTPP
 from torchpp.utils.event_data import MVEventData, scored_event_mask
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 
 D = 4
 MODELS = [

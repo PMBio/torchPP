@@ -200,11 +200,11 @@ The following sections are present only in the models built from the correspondi
 | `arch.kernel` | `lowrank_exp_hawkes` | `rank` (8): number of non-negative factors of the branching matrix |
 | `arch.kernel` | `inhibitive_spline_mlp_hawkes` | `emb_dim` (32), `time_emb_dim` (32), `n_hidden` (64), `n_layers` (2) |
 | `arch.kernel` | `inhibitive_spline_mlpspline_hawkes` | the spline-kernel fields plus `emb_dim`, `n_hidden`, `n_layers` |
-| `arch.link` | `inhibitive_*` | `softplus` (default), `relu`, `exp` (`clamping_fn` is a deprecated alias) |
+| `arch.link` | `inhibitive_*` | `softplus` (default), `relu`, `exp` |
 | `arch.encoder` | `neural_*`, `thp`, `sahp` | `n_layers` (4), `n_heads` (4), `n_embd` (64), `dropout` (0.1) |
 | `arch.encoder` | `intensity_free`, `quantile_tpp` | the transformer fields plus `type` (`gru` or `transformer`) |
 | `arch.encoder` | `attnhp` | the transformer fields plus `time_emb_dim` (16), `use_layer_norm` (false) |
-| `arch.encoder` | `nhp` | `hidden_dim` (64), `bos_event` (true; with an origin, run a `<bos>` event through the cell at time 0) |
+| `arch.encoder` | `nhp` | `hidden_dim` (64) |
 | `arch.encoder` | `odetpp` | `hidden_dim` (32), `func_hidden` (64), `func_layers` (2), `max_step` (0.25, RK4 step in scaled time), `max_steps` (32, cap per interval) |
 | `arch.encoder` | `s2p2` | `hidden_dim` (32), `state_dim` (32), `n_layers` (2), `input_dependent` (false), `act_func` (`full_glu` or `gelu`), `dropout` (0.0), `pre_norm` (true), `post_norm` (false) |
 | `arch.encoder` | `mamba_hawkes` | `n_embd` (32), `n_layers` (2), `d_state` (16), `d_conv` (4), `expand` (2), `delta_mode` (`time`, `selective` or `time_selective`), `zoh` (true), `delta_floor` (`learned` or `none`), `dropout` (0.0) |
@@ -224,9 +224,8 @@ The following sections are present only in the models built from the correspondi
 | flat fields | `ufm_tpp` | `n_forecast` (20), `steps` (10), `embed_dim`, `hidden_size`, `denoiser_width`, `denoiser_layers`, `alpha`, `base_rate`, `iet_scale` (null: training mean gap), `position_embedding` (a deviation from the paper) |
 
 The values a generative model takes from the training data where the field is null (`t_max`, `n_max` /
-`max_len`, `mean_count`, `iet_scale`) are recorded in the saved arch, so `load_model(path, **overrides)` and
-`create_model(..., arch=<saved arch>, load_path=...)` rebuild the model without dataset statistics
-(`create_model` takes the arch you pass; it does not read it from the checkpoint).
+`max_len`, `mean_count`, `iet_scale`) are resolved when the model is built and stored in its constructor arguments, so `load_model(path)`
+rebuilds the model without dataset statistics.
 
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the
 same structure as a dict (`arch={"kernel": {"num_knots": 8}}`) or as the model's config
@@ -238,12 +237,13 @@ See [Notation → Token roles](./notation.md#token-roles).
 
 ## Standalone evaluation: `StandaloneEvalConfig`
 
-`StandaloneEvalConfig` has the same dataset, arch and eval semantics as `FitConfig`. The only
-required field is `model_path`. A checkpoint written by `train.py` stores its `model_type`,
-architecture and dataset, and `evaluate.py` uses them unless the command line says otherwise.
-A data preset or a `dataset.*` key selects another dataset, and explicit `arch.*=...` arguments
-change single architecture fields (presets such as `default_eval` do not). A file holding only
-a `state_dict` needs `model_type` and the training architecture (e.g. `-c model/<type>`).
+`StandaloneEvalConfig` has the same dataset and eval semantics as `FitConfig`; its `arch` takes only `ci` and `sampling` fields. The only
+required field is `model_path`. A checkpoint written by `train.py` stores its model,
+architecture and dataset, and `evaluate.py` rebuilds the model from the file with `load_model`.
+A data preset or a `dataset.*` key selects another dataset, and explicit `arch.ci.*=...` or
+`arch.sampling.*=...` arguments change the integration or sampling settings of the loaded model
+(or an `arch:` block in a `-c` file). Any other `arch` key is an error, and so is a file
+that `save_model` did not write (such as a bare `state_dict`). `model_module` imports the module that defines a custom model class before the file is read.
 Metrics are written to `output_path`, which defaults to the checkpoint path with `.eval.json` in
 place of `.pth`.
 

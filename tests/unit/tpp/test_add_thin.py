@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from torchpp.tpp.add_thin import AddThin, cosine_betas, hpp, pack, superpose, thin
-from torchpp.training.dataset_registry import get_data_root
+from torchpp.data.registry import get_data_root
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 T = 10.0

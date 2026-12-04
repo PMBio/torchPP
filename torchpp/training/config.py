@@ -17,7 +17,7 @@ Both :class:`FitConfig` (training) and :class:`StandaloneEvalConfig`
 (evaluation) carry the same ``dataset_type`` / ``dataset`` pair, so they
 load splits through the same registry path::
 
-    from torchpp.training.dataset_registry import load_split
+    from torchpp.data.registry import load_split
     dataset = load_split(config.dataset_type, config.dataset, root, split="train")
     D = dataset.num_event_types
     terminating = dataset.terminating    # class-level attribute
@@ -64,7 +64,7 @@ from omegaconf import MISSING
 from torchpp.training._schema import ConfigError
 
 # Registry helpers re-exported for convenience.
-from torchpp.training.dataset_registry import (  # noqa: F401
+from torchpp.data.registry import (  # noqa: F401
     DATASET_REGISTRY,
     register_dataset,
 )
@@ -321,13 +321,13 @@ class FitConfig:
     """Compute device. ``auto`` resolves to ``cuda`` if available, else ``cpu``."""
 
     # Selects which dataset config class to use for validation and loading.
-    # The registered types are defined in torchpp.training.dataset_registry.
+    # The registered types are defined in torchpp.data.registry.
     # Built-in value: ``"benchmark"``.
     dataset_type: str = "benchmark"
 
     # Raw dataset parameters — merged over the dataset class's ClassVar defaults at
     # load time.  YAML presets write into this dict using the ``dataset:`` key; a split
-    # is loaded via ``dataset_registry.load_split(dataset_type, dataset, root, split)``.
+    # is loaded via ``torchpp.data.registry.load_split(dataset_type, dataset, root, split)``.
     dataset: dict = field(default_factory=dict)
 
     dataset_module: Optional[str] = None
@@ -371,9 +371,6 @@ class StandaloneEvalConfig:
     model_path: str = MISSING
     """Path to the saved model checkpoint (``.pth`` file)."""
 
-    model_type: Optional[str] = None
-    """Model identifier. Read from the checkpoint; required only for a bare ``state_dict``."""
-
     output_path: Optional[str] = None
     """Where to write the metrics JSON (default: ``<model_path>.eval.json`` beside the model)."""
 
@@ -392,10 +389,10 @@ class StandaloneEvalConfig:
     so a dataset registered with ``@register_dataset`` there can be used from the CLI."""
 
     model_module: Optional[str] = None
-    """Python module to import before ``model_type`` is resolved (e.g. ``my_pkg.my_model``),
-    so a model registered with ``register_model`` there can be used from the CLI."""
+    """Python module to import before the checkpoint is loaded (e.g. ``my_pkg.my_model``),
+    so that a model class defined there can be rebuilt from the file."""
 
     arch: Any = field(default_factory=dict)
-    """Architecture fields to change on the checkpoint's model (nested mapping), or the full
-    architecture for a bare ``state_dict``."""
+    """``ci`` and ``sampling`` fields to change on the checkpoint's model (nested mapping),
+    e.g. ``{"ci": {"n_points": 500}}``."""
     eval: EvalConfig = field(default_factory=EvalConfig)

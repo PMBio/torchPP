@@ -365,12 +365,6 @@ class TestDefaultsComposition:
         alias = load_config(FitConfig, argv=["-c", "default_fit", "model_type=hawkes"], configs_dir=CONFIGS_DIR)
         assert alias.training.learning_rate == 0.1
 
-    def test_training_preset_is_ignored_for_evaluation(self):
-        cfg = load_config(
-            StandaloneEvalConfig, argv=["-c", "default_eval", "-c", "model/thp", "model_path=x.pth"], configs_dir=CONFIGS_DIR
-        )
-        assert cfg.model_type == "thp"
-
     def test_data_preset_populates_dataset(self):
         # default_fit supplies no data; a data/ preset fills the dataset dict.
         argv = ["-c", "default_fit", "-c", "model/poisson", "-c", "data/taxi"]
@@ -402,10 +396,8 @@ class TestDefaultsComposition:
             "-c",
             "default_eval",
             "model_path=models/fake.pth",
-            "model_type=poisson",
         ]
         cfg = load_config(StandaloneEvalConfig, argv=argv, configs_dir=CONFIGS_DIR)
-        assert cfg.model_type == "poisson"
         assert cfg.model_path == "models/fake.pth"
         assert cfg.eval.limit_test_size is not None
 
@@ -421,27 +413,20 @@ class TestStandaloneEvalConfig:
             "-c",
             "default_eval",
             "model_path=models/my_model.pth",
-            "model_type=const_exp_hawkes",
         ]
         cfg = load_config(StandaloneEvalConfig, argv=argv, configs_dir=CONFIGS_DIR)
         assert isinstance(cfg, StandaloneEvalConfig)
         assert cfg.model_path == "models/my_model.pth"
-        assert cfg.model_type == "const_exp_hawkes"
 
     def test_missing_model_path_raises(self):
-        argv = ["-c", "default_eval", "model_type=poisson"]
+        argv = ["-c", "default_eval"]
         with pytest.raises((MissingMandatoryValue, Exception)):
             load_config(StandaloneEvalConfig, argv=argv, configs_dir=CONFIGS_DIR)
 
-    def test_model_type_optional(self):
-        """model_type is read from the checkpoint; it is only required for a bare state_dict."""
-        argv = ["-c", "default_eval", "model_path=models/my_model.pth"]
-        cfg = load_config(StandaloneEvalConfig, argv=argv, configs_dir=CONFIGS_DIR)
-        assert cfg.model_type is None
-
-    def test_unknown_model_type_raises(self):
-        argv = ["-c", "default_eval", "model_path=models/my_model.pth", "model_type=not_a_model"]
-        with pytest.raises(ValueError):
+    def test_model_type_is_not_an_evaluation_option(self):
+        """The model comes from the checkpoint."""
+        argv = ["-c", "default_eval", "model_path=models/my_model.pth", "model_type=poisson"]
+        with pytest.raises(ValueError, match="model_type"):
             load_config(StandaloneEvalConfig, argv=argv, configs_dir=CONFIGS_DIR)
 
     def test_device_resolved(self):
@@ -449,17 +434,16 @@ class TestStandaloneEvalConfig:
             "-c",
             "default_eval",
             "model_path=x.pth",
-            "model_type=poisson",
         ]
         cfg = load_config(StandaloneEvalConfig, argv=argv, configs_dir=CONFIGS_DIR)
         assert cfg.device in ("cuda", "cpu")
 
     def test_only_required_sub_configs(self):
         """StandaloneEvalConfig should have dataset, arch, eval but not training."""
-        argv = ["-c", "default_eval", "model_path=x.pth", "model_type=poisson"]
+        argv = ["-c", "default_eval", "model_path=x.pth"]
         cfg = load_config(StandaloneEvalConfig, argv=argv, configs_dir=CONFIGS_DIR)
         assert isinstance(cfg.dataset, dict)
-        assert isinstance(cfg.arch, dict)  # architecture overrides, applied to the checkpoint's model
+        assert isinstance(cfg.arch, dict)  # ci / sampling overrides, applied to the checkpoint's model
         assert isinstance(cfg.eval, EvalConfig)
         assert not hasattr(cfg, "training")
         assert not hasattr(cfg, "batching")

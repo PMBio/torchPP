@@ -68,14 +68,6 @@ def test_utils_lazy_evaluation_names():
     assert res.returncode == 0, res.stderr[-2000:]
 
 
-def test_dataset_registry_old_path_is_same_module():
-    from torchpp.data import registry
-    from torchpp.training import dataset_registry
-
-    assert dataset_registry is registry
-    assert dataset_registry.DATASET_REGISTRY is registry.DATASET_REGISTRY
-
-
 def test_data_layer_does_not_import_training():
     code = f"""
         import importlib, sys, types
@@ -101,8 +93,6 @@ ALLOWED = {
     "evaluation": {"utils", "data", "modules", "tpp"},
     "training": {"utils", "data", "modules", "tpp", "evaluation"},
 }
-
-ALIAS_MARK = "sys.modules[__name__]"
 
 
 def _module_level_imports(path: Path):
@@ -135,31 +125,14 @@ def _module_level_imports(path: Path):
     return found
 
 
-def _resolve_alias(name: str) -> str:
-    """Replace a compatibility path (or a name below it) by the module it aliases."""
-    aliases = {**OLD_TO_NEW, "torchpp.training.dataset_registry": "torchpp.data.registry"}
-    for old, new in aliases.items():
-        if name == old or name.startswith(old + "."):
-            return new + name[len(old):]
-    return name
-
-
-def test_resolve_alias_sees_upward_import_through_old_path():
-    assert _resolve_alias("torchpp.utils.evaluation.evaluate_tpp") == "torchpp.evaluation.next_event.evaluate_tpp"
-    assert _resolve_alias("torchpp.utils.math") == "torchpp.utils.math"
-
-
 def test_import_directions():
     violations = []
     for path in sorted(ROOT.rglob("*.py")):
         rel = path.relative_to(ROOT)
         if len(rel.parts) < 2 or rel.parts[0] not in ALLOWED:
             continue
-        if ALIAS_MARK in path.read_text():
-            continue
         layer = rel.parts[0]
         for name in _module_level_imports(path):
-            name = _resolve_alias(name)
             parts = name.split(".")
             if parts[0] != "torchpp" or len(parts) < 2:
                 continue
@@ -167,44 +140,6 @@ def test_import_directions():
             if target in ALLOWED and target != layer and target not in ALLOWED[layer]:
                 violations.append(f"{rel}: imports {name}")
     assert not violations, "\n".join(violations)
-
-
-OLD_TO_NEW = {
-    "torchpp.utils.evaluation": "torchpp.evaluation.next_event",
-}
-
-
-@pytest.mark.parametrize("old,new", sorted(OLD_TO_NEW.items()))
-def test_old_module_path_is_same_module(old, new):
-    import importlib
-
-    assert importlib.import_module(old) is importlib.import_module(new)
-
-
-def test_score_contiguous_split_old_path_resolves_lazily():
-    from torchpp.data import synthetic
-    from torchpp.evaluation import contiguous_split
-
-    assert synthetic.score_contiguous_split is contiguous_split.score_contiguous_split
-    with pytest.raises(AttributeError):
-        synthetic.no_such_name
-
-
-@pytest.mark.parametrize("old,new", sorted(OLD_TO_NEW.items()))
-def test_old_module_is_an_attribute_of_utils_after_import_torchpp(old, new):
-    name = old.rsplit(".", 1)[1]
-    code = f"""
-        import importlib, torchpp
-        try:
-            importlib.import_module({new!r})
-        except ImportError:
-            assert not hasattr(torchpp.utils, {name!r})  # optional dependency missing: AttributeError, not ImportError
-        else:
-            assert getattr(torchpp.utils, {name!r}) is importlib.import_module({new!r})
-            assert {name!r} in dir(torchpp.utils)
-    """
-    res = _run(code)
-    assert res.returncode == 0, res.stderr[-2000:]
 
 
 def test_intensity_grid_is_listed_on_the_math_module():

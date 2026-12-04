@@ -29,7 +29,7 @@ from torchpp.modules.nn.transformer import TransformerConfig
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 from torchpp.tpp.neural import NeuralPoissonProcess, AttNHPProcess
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
-from torchpp.utils.evaluation import _build_prediction_items
+from torchpp.evaluation.next_event import _build_prediction_items
 
 
 D_PRED = 3  # predictable event types (0..2); <bos> is encoder-internal, NOT a data token

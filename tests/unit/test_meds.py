@@ -10,7 +10,7 @@ pa = pytest.importorskip("pyarrow")
 import pyarrow.parquet as pq  # noqa: E402
 
 from torchpp.data.meds import MedsVocabulary, read_meds  # noqa: E402
-from torchpp.training.dataset_registry import DATASET_REGISTRY, load_split  # noqa: E402
+from torchpp.data.registry import DATASET_REGISTRY, load_split  # noqa: E402
 
 pytestmark = pytest.mark.unit
 

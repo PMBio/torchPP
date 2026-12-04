@@ -440,15 +440,12 @@ flowchart TB
     EVAL --> CKPT
 ```
 
-Within the library, `utils/` is the foundation and has no module-level dependencies on the other subpackages (its
-compatibility alias modules, below, resolve to `evaluation/` only when imported).
+Within the library, `utils/` is the foundation and has no module-level dependencies on the other subpackages.
 `data/` and `modules/` build on it, `tpp/` on `modules/`, `evaluation/` on `tpp/`, and `training/`
 connects everything to the config. `experiment.py` sits above `training/` and
 `evaluation/`: the run pipeline uses both, and `training/` imports no evaluation code. A test (`tests/unit/test_import_layering.py`)
 pins these directions for module-level imports. A new metric that scores a model belongs in
-`evaluation/`; code that `tpp/` or `modules/` needs belongs in `utils/`. The paths
-`torchpp.utils.evaluation` and `torchpp.training.dataset_registry` are aliases of
-`torchpp.evaluation.next_event` and `torchpp.data.registry`: the same module objects.
+`evaluation/`; code that `tpp/` or `modules/` needs belongs in `utils/`.
 
 ```mermaid
 flowchart LR
@@ -490,7 +487,7 @@ sequenceDiagram
         Fit->>Model: periodic val likelihood (early-stop best)
     end
     Fit-->>CLI: FitResult (best weights restored)
-    CLI->>CLI: save_model(path, model, model_type, arch, …)
+    CLI->>CLI: save_model(path, model, …)
     CLI->>Eval: evaluate_tpp(model, test_sequences)
     Eval-->>CLI: LL + next-event-type / next-time metrics
 ```

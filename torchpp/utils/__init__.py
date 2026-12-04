@@ -1,8 +1,8 @@
 """Foundation modules: event data containers, math helpers, batching and validation.
 
-``evaluate_tpp`` and ``format_metrics`` stay importable from here for backward compatibility. They
-live in the evaluation layer above the models, so they are resolved on first access (PEP 562) and
-importing this package never imports :mod:`torchpp.tpp`.
+``evaluate_tpp`` and ``format_metrics`` are importable from here. They live in the evaluation layer
+above the models, so they are resolved on first access (PEP 562) and importing this package never
+imports :mod:`torchpp.tpp`.
 """
 
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData, DatasetStats, TokenRoles
@@ -59,18 +59,9 @@ _LAZY = {
 }
 
 
-# Compatibility module of the evaluation layer, resolved on attribute access (``torchpp.utils.evaluation``).
-_ALIAS_MODULES = ("evaluation",)
-
-
 def __getattr__(name):
     import importlib
 
-    if name in _ALIAS_MODULES:
-        try:
-            return importlib.import_module(f"{__name__}.{name}")
-        except ImportError as exc:  # an optional dependency (scipy) is missing
-            raise AttributeError(f"module {__name__!r} has no attribute {name!r} ({exc})") from exc
     module = _LAZY.get(name)
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -81,4 +72,4 @@ def __getattr__(name):
 
 
 def __dir__():
-    return sorted(set(globals()) | set(_LAZY) | set(_ALIAS_MODULES))
+    return sorted(set(globals()) | set(_LAZY))

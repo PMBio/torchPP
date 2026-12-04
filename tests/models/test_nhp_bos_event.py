@@ -9,14 +9,12 @@ cell from the zero state at time 0, the state decays to each event, and the log-
 from __future__ import annotations
 
 import dataclasses
-import warnings
 
 import numpy as np
 import pytest
 import torch
 
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder
-from torchpp.tpp.base_tpp import CIConfig
 from torchpp.tpp.neural import NHPProcess
 from torchpp.training.checkpoint import load_model, save_model
 from torchpp.training.model_factory import create_model
@@ -93,9 +91,9 @@ def _batch(seed: int, n_events: int = 8):
     return t, k, T
 
 
-def _model(has_origin: bool, bos_event: bool = True, seed: int = 0) -> NHPProcess:
+def _model(has_origin: bool, seed: int = 0) -> NHPProcess:
     torch.manual_seed(seed)
-    enc = ContTimeLSTMEncoder(D, H, has_origin=has_origin, bos_event=bos_event)
+    enc = ContTimeLSTMEncoder(D, H, has_origin=has_origin)
     model = NHPProcess(enc, token_roles=TokenRoles(has_origin=has_origin)).double()
     with torch.no_grad():  # a non-trivial readout, so that lambda is not flat
         model.head.linear.weight.mul_(3.0)
@@ -123,13 +121,6 @@ def test_bos_changes_the_likelihood_against_the_zero_start():
     with_bos = ref.log_likelihood(t, k, T, bos=True)
     without = ref.log_likelihood(t, k, T, bos=False)
     assert abs(with_bos - without) > 0.01
-
-
-def test_zero_start_matches_the_reference_without_bos():
-    t, k, T = _batch(1)
-    model = _model(has_origin=True, bos_event=False)
-    ref = _Reference(model).log_likelihood(t, k, T, bos=False)
-    assert model.likelihood(_ts(t, k, T)).item() == pytest.approx(ref, abs=1e-7)
 
 
 def test_intensity_before_the_first_event_decays_from_the_bos_state():
@@ -161,109 +152,7 @@ def test_encoder_origin_column_is_the_bos_right_limit_state():
     np.testing.assert_allclose(enc(empty)[0, 0].detach().numpy(), np.concatenate(state), atol=1e-12)
 
 
-def test_without_origin_the_flag_has_no_effect():
-    t, k, T = _batch(0)
-    a = _model(has_origin=False, bos_event=True)
-    b = _model(has_origin=False, bos_event=False)
-    ts = _ts(t, k, T)
-    assert torch.equal(a.encoder(ts), b.encoder(ts))
-    assert torch.equal(a.likelihood(ts), b.likelihood(ts))
-
-
-def test_bos_row_receives_a_gradient_only_with_the_bos_event():
-    t, k, T = _batch(0)
-    for bos, expect in ((True, True), (False, False)):
-        model = _model(has_origin=True, bos_event=bos)
-        model.likelihood(_ts(t, k, T)).sum().backward()
-        grad = model.encoder.type_emb.weight.grad[D]
-        assert bool((grad != 0).any()) is expect
-
-
-def test_new_model_defaults_to_the_bos_event():
-    model = create_model("nhp", D, token_roles=TokenRoles(has_origin=True))
-    assert model.encoder.bos_event is True
-    assert model.arch_config.encoder.bos_event is True
-    model = create_model("nhp", D, arch={"encoder": {"bos_event": False}}, token_roles=TokenRoles(has_origin=True))
-    assert model.encoder.bos_event is False
-
-
-def test_bos_flag_round_trips_through_a_checkpoint(tmp_path):
-    for flag in (True, False):
-        model = create_model(
-            "nhp", D, arch={"encoder": {"hidden_dim": H, "bos_event": flag}}, token_roles=TokenRoles(has_origin=True)
-        ).double()
-        path = tmp_path / f"nhp_{flag}.pt"
-        save_model(path, model)
-        loaded = load_model(path)
-        assert loaded.encoder.bos_event is flag
-        assert loaded.arch_config.encoder.bos_event is flag
-        again = load_model(path, ci={"n_points": 50})
-        assert again.encoder.bos_event is flag
-
-
-def _as_saved_before_the_flag(path):
-    """Rewrite a checkpoint so that it lacks the ``bos_event`` field, like one saved by earlier code."""
-    ckpt = torch.load(path, weights_only=True)
-    ckpt["arch"]["encoder"].pop("bos_event")
-
-    def strip(value):
-        if isinstance(value, dict):
-            if value.get("__torchpp__") == "component" and value["cls"].endswith("ContTimeLSTMEncoder"):
-                value["args"]["items"].pop("bos_event", None)
-            for v in value.values():
-                strip(v)
-
-    strip(ckpt["init_args"])
-    torch.save(ckpt, path)
-
-
-def test_checkpoint_without_the_flag_keeps_the_zero_start(tmp_path):
-    t, k, T = _batch(3)
-    model = create_model(
-        "nhp", D, arch={"encoder": {"hidden_dim": H, "bos_event": False}}, token_roles=TokenRoles(has_origin=True)
-    ).double()
-    expected = model.likelihood(_ts(t, k, T)).item()
-    path = tmp_path / "old.pt"
-    save_model(path, model)
-    _as_saved_before_the_flag(path)
-    for loaded in (load_model(path), load_model(path, ci={"n_points": model.ci_config.n_points})):
-        assert loaded.encoder.bos_event is False
-        assert loaded.arch_config.encoder.bos_event is False
-        assert loaded.double().likelihood(_ts(t, k, T)).item() == pytest.approx(expected, abs=1e-12)
-
-
-def test_create_model_load_path_warns_for_a_checkpoint_without_the_flag(tmp_path):
-    model = create_model(
-        "nhp", D, arch={"encoder": {"hidden_dim": H, "bos_event": False}}, token_roles=TokenRoles(has_origin=True)
-    )
-    path = tmp_path / "old.pt"
-    save_model(path, model)
-    _as_saved_before_the_flag(path)
-    roles = TokenRoles(has_origin=True)
-    with pytest.warns(UserWarning, match="bos_event"):
-        create_model("nhp", D, arch={"encoder": {"hidden_dim": H}}, token_roles=roles, load_path=path)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        create_model(
-            "nhp", D, arch={"encoder": {"hidden_dim": H, "bos_event": False}}, token_roles=roles, load_path=path
-        )
-
-
-def test_checkpoint_without_bos_event_field_reproduces_its_likelihood():
-    """A checkpoint whose arch has no ``bos_event`` field (``has_origin=True``, H=6, D=3)."""
-    from pathlib import Path
-
-    path = Path(__file__).parent / "data" / "nhp_origin_saved_before_bos_event.pt"
-    model = load_model(path)
-    assert model.encoder.bos_event is False
-    model.ci_config = dataclasses.replace(model.ci_config, rule="trapezoidal")
-    ts = BatchedMVEventData(
-        [torch.tensor([0.4, 0.9, 1.7, 2.0])], [torch.tensor([0, 2, 1, 1])], T_obs=torch.tensor([2.5])
-    )
-    assert model.likelihood(ts).item() == pytest.approx(-7.387101650238037, abs=1e-6)
-
-
-def test_hand_built_encoder_without_the_flag_argument_round_trips(tmp_path):
+def test_hand_built_origin_model_round_trips(tmp_path):
     torch.manual_seed(0)
     enc = ContTimeLSTMEncoder(D, H, has_origin=True)
     model = NHPProcess(enc, token_roles=TokenRoles(has_origin=True)).double()
@@ -273,5 +162,30 @@ def test_hand_built_encoder_without_the_flag_argument_round_trips(tmp_path):
     path = tmp_path / "hand_built.pt"
     save_model(path, model)
     loaded = load_model(path)
-    assert loaded.encoder.bos_event is True
     assert loaded.double().likelihood(_ts(t, k, T)).item() == pytest.approx(expected, abs=1e-12)
+
+
+def test_bos_row_receives_a_gradient_only_with_an_origin():
+    t, k, T = _batch(0)
+    for has_origin in (True, False):
+        model = _model(has_origin=has_origin)
+        model.likelihood(_ts(t, k, T)).sum().backward()
+        grad = model.encoder.type_emb.weight.grad[D]
+        assert bool((grad != 0).any()) is has_origin
+
+
+def test_without_an_origin_the_encoder_has_no_origin_column():
+    t, k, T = _batch(1)
+    out = _model(has_origin=False).encoder(_ts(t, k, T))
+    assert out.shape == (1, len(t), 4 * H)
+
+
+def test_created_nhp_round_trips_through_a_checkpoint(tmp_path):
+    t, k, T = _batch(3)
+    model = create_model(
+        "nhp", D, arch={"encoder": {"hidden_dim": H}}, token_roles=TokenRoles(has_origin=True)
+    ).double()
+    path = tmp_path / "nhp.pt"
+    save_model(path, model)
+    loaded = load_model(path).double()
+    assert loaded.likelihood(_ts(t, k, T)).item() == pytest.approx(model.likelihood(_ts(t, k, T)).item(), abs=1e-12)

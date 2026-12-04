@@ -14,7 +14,7 @@ import torchpp as tpp
 from torchpp.modules.nn.s2p2 import S2P2Encoder, S2P2Head, _complex, _scan_decay
 from torchpp.tpp.base_tpp import CIConfig
 from torchpp.tpp.neural import S2P2Process
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData
 
 D = 3

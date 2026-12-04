@@ -97,7 +97,7 @@ def test_likelihood_and_density_apis_raise_naming_the_family(model_type):
 
 
 def test_evaluate_tpp_refuses_generative_models():
-    from torchpp.utils.evaluation import evaluate_tpp
+    from torchpp.evaluation.next_event import evaluate_tpp
 
     with pytest.raises(NotImplementedError, match="has no likelihood"):
         evaluate_tpp(_BUILDERS["add_thin"](1, 0, False), _sequences(2))
@@ -198,7 +198,7 @@ def test_checkpoint_round_trip(model_type, tmp_path):
 
     model = _forecasting(model_type)
     path = tmp_path / "m.pt"
-    save_model(path, model, model_type=model_type, arch=model.arch_config, D=1)
+    save_model(path, model)
     loaded = load_model(path)
     assert type(loaded) is type(model)
     for (k, a), (_, b) in zip(model.state_dict().items(), loaded.state_dict().items()):
@@ -206,23 +206,16 @@ def test_checkpoint_round_trip(model_type, tmp_path):
 
 
 @pytest.mark.parametrize("model_type", GEN)
-def test_rebuild_without_statistics_keeps_the_data_derived_extents(model_type, tmp_path):
-    from dataclasses import asdict, replace
+def test_load_model_needs_no_dataset_statistics(model_type, tmp_path):
     from torchpp.training import load_model, save_model
 
     model = _forecasting(model_type)
-    fields = {"add_thin": ["t_max", "n_max"], "eventflow": ["t_max", "n_max"], "edit_tpp": ["t_max", "max_len"],
-              "point_set_diffusion": ["t_max", "n_max", "mean_count"], "ufm_tpp": ["iet_scale"]}[model_type]
-    arch = asdict(model.arch_config)
-    assert all(arch[f] is not None for f in fields)
     path = tmp_path / "m.pt"
-    save_model(path, model, model_type=model_type, arch=replace(model.arch_config, **dict.fromkeys(fields)), D=1)  # extents unset, as in a config
-    rebuilt = [load_model(path, sampling={}), create_model(model_type, 1, arch=arch, load_path=path)]
-    for m in rebuilt:
-        assert {f: asdict(m.arch_config)[f] for f in fields} == {f: arch[f] for f in fields}
-        assert m.arch_config == model.arch_config
+    save_model(path, model)
+    loaded = load_model(path, sampling={})
+    assert loaded.arch_config == model.arch_config
     if model_type == "ufm_tpp":
-        assert model.iet_scale != 1.0 and all(m.iet_scale == model.iet_scale for m in rebuilt)
+        assert model.iet_scale != 1.0 and loaded.iet_scale == model.iet_scale
 
 
 @pytest.mark.parametrize("model_type", ["add_thin", "eventflow"])

@@ -1075,19 +1075,13 @@ def termination_times(ts: "BatchedMVEventData", D: int, terminating: bool) -> Te
 
 
 def termination_mask(
-    ts: "BatchedMVEventData", D: int, terminating: bool, t: Optional[Tensor] = None, full: bool = False
+    ts: "BatchedMVEventData", D: int, terminating: bool, t: Optional[Tensor] = None
 ) -> Tensor:
     """Boolean ``(B, D)``: True where an event type has NOT occurred yet.
 
     ``t`` restricts to events strictly before those times; non-terminating
     processes return all-True.
-
-    ``full`` is accepted for compatibility and does not change the result (without ``t`` every event
-    counts anyway); ``full=True`` together with ``t`` raises ``ValueError``.
     """
-    if full and t is not None:
-        raise ValueError("Cannot use full=True and provide t simultaneously.")
-
     if not terminating:
         B = ts.time_points.shape[0]
         return torch.ones(B, D, dtype=torch.bool, device=ts.time_points.device)

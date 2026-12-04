@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import re
 import subprocess
 import sys
@@ -12,7 +11,6 @@ import pytest
 
 from torchpp.tpp.base_tpp import CIConfig
 from torchpp.training import _schema
-from torchpp.training.arch import build_arch
 from torchpp.training.config_utils import ConfigError, _check_type
 
 
@@ -49,27 +47,6 @@ def typing_optional_int():
     from typing import Optional
 
     return Optional[int]
-
-
-def test_rename_deprecated_key_warns_once_and_keeps_existing_new_value():
-    values = {"clamping_fn": "softplus"}
-    with pytest.warns(DeprecationWarning, match="`arch.clamping_fn` is deprecated; use `arch.link`") as rec:
-        _schema.rename_deprecated_key(values, "clamping_fn", "link", prefix="arch.", stacklevel=1)
-    assert values == {"link": "softplus"} and len(rec) == 1
-    assert Path(rec[0].filename) == Path(__file__)  # attributed to the caller
-    both = {"clamping_fn": "a", "link": "b"}
-    with pytest.warns(DeprecationWarning):
-        _schema.rename_deprecated_key(both, "clamping_fn", "link", prefix="arch.", stacklevel=1)
-    assert both == {"link": "b"}
-
-
-def test_build_arch_still_accepts_the_old_key_with_a_warning():
-    from torchpp.training.registry import MODEL_REGISTRY
-
-    model_type = next(m for m, spec in MODEL_REGISTRY.items() if "link" in {f.name for f in dataclasses.fields(spec.config_cls)})
-    with pytest.warns(DeprecationWarning, match="`arch.clamping_fn` is deprecated; use `arch.link`"):
-        arch = build_arch(model_type, {"clamping_fn": "relu"})
-    assert arch.link == "relu"
 
 
 def test_schema_has_no_torchpp_imports():
@@ -128,12 +105,3 @@ def test_every_shipped_preset_passes_the_choices_check():
             if section == "training" and name in training:
                 assert training[name] in choices, path
     check_choices(object())  # sections that are absent are skipped
-
-
-def test_load_model_honours_the_deprecated_clamping_fn_override(tmp_path):
-    from torchpp.training import create_model, load_model, save_model
-
-    save_model(tmp_path / "m.pt", create_model("inhibitive_const_exp_hawkes", D=3, seed=0))
-    with pytest.warns(DeprecationWarning, match="clamping_fn"):
-        model = load_model(tmp_path / "m.pt", clamping_fn="relu")
-    assert model.arch_config.link == "relu"

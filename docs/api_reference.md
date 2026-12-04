@@ -145,8 +145,7 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   closed-form when both modules have a closed form. A link (`"softplus"`, `"relu"`, `"exp"` or a
   callable) makes the sum positive and allows negative kernels, and Λ is then numerical.
   `InhibitiveHawkesProcess(baseline, kernel, D, *, link='softplus', ...)` is the same with a
-  link, and the named inhibitive classes take `link=` too (`clamping_fn=` is a deprecated
-  alias). The named classes below are fixed pairs. The process uses these module methods:
+  link, and the named inhibitive classes take `link=` too. The named classes below are fixed pairs. The process uses these module methods:
   `intensities_at_queries(q (B, Q), ts) -> (B, Q, D)`,
   `cumulative_intensity_at(T (B, Q), ts) -> (B, Q, D)` and, for kernels,
   `interval_cumulative_intensity(t_lo, t_hi, ts) -> (B, L+1, D)`.
@@ -183,15 +182,15 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 
 ## `torchpp.training`: building, training, checkpoints
 
-- **`create_model(model_type, D, *, arch=None, terminating=False, seed=None, load_path=None, dataset_stats=None, token_roles=None, verbose=False)`**
+- **`create_model(model_type, D, *, arch=None, terminating=False, seed=None, dataset_stats=None, token_roles=None, verbose=False)`**
   ([`model_factory.py`](../torchpp/training/model_factory.py)): builds a model from its
   `model_type` and that model's architecture config. The config is a nested dict such as
   `{"kernel": {"num_knots": 8}}` or the dataclass from `build_arch`, and its `ci` / `sampling`
   entries override fields of the model's `CIConfig` / `SamplingConfig`. The initialization is
   data-driven, and the time unit comes from `dataset_stats`. `seed` seeds the initialization
-  without touching the global RNG. `load_path` takes a `save_model` checkpoint or a bare `state_dict` that stores
-  `time_scale`. The descriptive run name is `model.run_name`, and `model.model_type` and
-  `model.arch_config` record how the model was built.
+  without touching the global RNG. The descriptive run name is `model.run_name`, and
+  `model.model_type` and `model.arch_config` record how the model was built. To use saved
+  weights, call `load_model`, or build the model and call `model.load_state_dict(...)`.
 - **`MODEL_REGISTRY`**, **`MODEL_ALIASES`**, **`VALID_MODEL_TYPES`**, `resolve_model_type(name)`
   ([`registry.py`](../torchpp/training/registry.py)): one `ModelSpec` per `model_type`, with
   the class, description, builder, run-name rule, experimental flag and training `family`
@@ -216,16 +215,20 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   validation `-loss` (the log-likelihood when `likelihood_kind == "exact"`) and `None` without validation.
 - **`default_fit_config(num_steps=1000, learning_rate=0.01, eval_freq=100, batch_size=32, **training) -> FitConfig`**:
   a complete config for Python use.
-- **`save_model(path, model, *, model_type=None, D=None, arch=None, seed=None, dataset_type=None, dataset=None) -> Path`**
-  (`model_type`, `D` and `arch` default to what `create_model` recorded and are checked against
-  the model if given explicitly),
-  **`load_model(path, device='cpu', **arch_overrides)`**, **`read_checkpoint(path) -> dict`**
-  ([`checkpoint.py`](../torchpp/training/checkpoint.py)): checkpoints store the weights
-  with the model class and its constructor arguments, the active `CIConfig` /
-  `SamplingConfig`, and, for `create_model` models, the model type and architecture. They also
-  store `D`, the terminating and origin flags, `time_scale`, the seed, the dataset and the
-  TorchPP version. Any model is rebuilt exactly, however it was constructed. With
-  `arch_overrides`, the model is rebuilt through `create_model`.
+- **`save_model(path, model, *, seed=None, dataset_type=None, dataset=None, batching=None) -> Path`**,
+  **`load_model(path, device='cpu', *, ci=None, sampling=None, structure_penalty=None)`**,
+  **`read_checkpoint(path) -> dict`**
+  ([`checkpoint.py`](../torchpp/training/checkpoint.py)): a checkpoint is one self-describing
+  file. It stores the weights, the model class with its constructor arguments, the active
+  `CIConfig` / `SamplingConfig`, the structure penalty, the format version and the TorchPP
+  version, and, for `create_model` models, the model type and architecture. It also stores `D`,
+  the terminating and origin flags, the seed, the dataset and the training truncation. Any
+  model is rebuilt exactly from the file, however it was constructed. `load_model` changes only
+  settings that apply after construction: `ci` and `sampling` merge fields into the saved
+  `CIConfig` / `SamplingConfig`, and `structure_penalty` merges into the saved penalty (`{}`
+  removes it). The shape of the model cannot be changed at load time. `load_model` and
+  `read_checkpoint` raise `ValueError` for a file that is not a checkpoint of the current format
+  (a bare `state_dict`, or a file written by another release).
 - Config dataclasses ([`config.py`](../torchpp/training/config.py)): `FitConfig`,
   `StandaloneEvalConfig` and their groups `BatchingConfig`, `TrainingConfig`,
   `EvalConfig`, `WandbConfig`, `SaveConfig`, `DatasetStatsConfig`, `ProfilingConfig`,
@@ -238,7 +241,6 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   `AttNHPEncoderConfig`, `BinsHeadConfig`, `SplineHeadConfig`, `MLPHeadConfig`,
   `MixtureHeadConfig`. `build_arch(model_type, values=None)` validates a nested dict. Fields that
   the model does not have raise an error that lists the valid ones.
-  `merge_arch(model_type, arch, overrides)` applies overrides.
 - Dataset registry ([`data/registry.py`](../torchpp/data/registry.py)):
   `register_dataset(name)` (class decorator), `load_split(dataset_type, cfg, root, split)`,
   `get_data_root()` (`$TORCHPPDATA`, default `~/data/torchpp`).
@@ -317,15 +319,14 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 
 [`evaluation.py`](../torchpp/evaluation/next_event.py)
 
-- **`evaluate_tpp(model, sequences, *, num_event_types=None, device='cpu', roles=None, eval_batch_size=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None, verbose=False, method='auto') -> dict`**:
+- **`evaluate_tpp(model, sequences, *, device='cpu', roles=None, eval_batch_size=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None, verbose=False, method='auto') -> dict`**:
   the full-sequence log-likelihood per scored event (`ll_per_event`) and the next-event
   metrics over a dataset or a list of `MVEventData`, in native units. See
   [Metrics](./metrics.md) for the definitions. `method="single_pass"` scores every target from
   one run over each sequence, and `"per_prefix"` re-runs the model on the history of each
   target. `"auto"` picks the single pass where it is faster. Both give the same numbers (see
   [Metrics → How targets are scored](./metrics.md#how-targets-are-scored)). Arguments after
-  `sequences` are keywords; positional use emits a `FutureWarning`. `num_event_types` is
-  deprecated and ignored (`FutureWarning`). The function accepts `torch.compile`d models.
+  `sequences` are keyword-only. The function accepts `torch.compile`d models.
 - **`gof_time_rescaling(model, sequences, *, max_events=None, seed=0, per_type=True, num_levels=50, roles=None, batch_size=None, device=None) -> dict`**
   and **`mark_calibration(model, sequences, *, max_events=None, seed=0, num_bins=15, marginal=True, roles=None, batch_size=None, device=None) -> dict`**
   ([`goodness_of_fit.py`](../torchpp/evaluation/goodness_of_fit.py), also exported from `torchpp`):
@@ -390,7 +391,7 @@ composite Hawkes models.
 - `TransformerConfig(num_event_types, n_layer=4, n_head=4, n_embd=64, dropout=0.1, token_dropout=0.0, bias=False, add_bos=False)`,
   `Transformer(config, add_bos=False)`, `TransformerEncoder(config, has_origin=False)`.
 - `GRUEncoder(num_event_types, n_embd=32, num_layers=2, dropout=0.0, eps=1e-8, has_origin=False)`.
-- `ContTimeLSTMEncoder(num_event_types, hidden_dim=32, bias=True, has_origin=False, bos_event=True)` (NHP).
+- `ContTimeLSTMEncoder(num_event_types, hidden_dim=32, bias=True, has_origin=False)` (NHP).
 - `AttNHPEncoder(num_event_types, d_model=16, d_time=16, n_layers=2, n_head=2, dropout=0.0, use_norm=False, has_origin=False)`.
 - **`IntensityHead(n_in, num_event_types)`** ([`heads.py`](../torchpp/modules/nn/heads.py)):
   base class of the heads. A head defines `forward(h)` (encoder state → parameters),

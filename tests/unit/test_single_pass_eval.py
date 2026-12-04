@@ -5,7 +5,7 @@ import torch
 
 import torchpp as t
 from torchpp import MVEventData, TokenRoles
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 
 D = 3
 KEYS = ["joint_ll", "marginal_time_ll", "cond_type_ll", "cond_top1_accuracy", "cond_top5_accuracy",
@@ -91,7 +91,7 @@ def test_single_pass_matches_per_prefix_on_ties_and_t0(model_type, has_origin, d
 
 
 def test_auto_uses_single_pass_without_marginals(monkeypatch):
-    import torchpp.utils.evaluation as ev
+    import torchpp.evaluation.next_event as ev
 
     calls = []
     real = ev._single_pass_metrics

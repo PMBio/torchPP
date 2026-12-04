@@ -21,7 +21,7 @@ from torchpp.tpp.base_tpp import CIConfig, SamplingConfig
 from torchpp.training.model_factory import create_model as build_model
 from torchpp.tpp.baseline import LogLinearPoissonParams, LogLinearPoissonProcess, PoissonProcess, PoissonProcessParams
 from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
-from torchpp.utils.evaluation import _build_prediction_items, evaluate_at_time
+from torchpp.evaluation.next_event import _build_prediction_items, evaluate_at_time
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 DT = torch.float64

@@ -96,7 +96,7 @@ def test_short_fit_improves_likelihood():
 
 
 def test_short_fit_on_taxi_improves_likelihood():
-    from torchpp.training.dataset_registry import get_data_root, load_split
+    from torchpp.data.registry import get_data_root, load_split
 
     root = get_data_root()
     if not (root / "benchmarks" / "taxi" / "train.pt").exists():

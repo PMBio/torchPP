@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from helpers import build_test_data, create_model
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 
 pytestmark = pytest.mark.unit
 
@@ -28,28 +28,9 @@ def _setup():
     return model, [data["seq1"], data["seq2"]]
 
 
-def test_evaluate_tpp_positional_args_warn_and_match_keywords():
+def test_evaluate_tpp_options_are_keyword_only():
     model, seqs = _setup()
-    ref = evaluate_tpp(model, seqs, device="cpu", eval_batch_size=4, compute_marginals=False)
-    with pytest.warns(FutureWarning, match="positionally"):
-        out = evaluate_tpp(model, seqs, None, "cpu", None, 4, False)
-    assert out == ref
-
-
-def test_evaluate_tpp_positional_shim_errors():
-    model, seqs = _setup()
-    with pytest.raises(TypeError, match="multiple values"):
-        evaluate_tpp(model, seqs, None, "cpu", device="cpu")
-    with pytest.raises(TypeError, match="at most"):
-        evaluate_tpp(model, seqs, *range(10))
-
-
-def test_evaluate_tpp_num_event_types():
-    model, seqs = _setup()
-    ref = evaluate_tpp(model, seqs, compute_marginals=False)
-    with pytest.warns(FutureWarning, match="ignored"):
-        out = evaluate_tpp(model, seqs, num_event_types=model.D, compute_marginals=False)
-    assert out == ref
-    with pytest.warns(FutureWarning, match=rf"given {model.D + 1}.*D is {model.D}"):
-        out = evaluate_tpp(model, seqs, num_event_types=model.D + 1, compute_marginals=False)
-    assert out == ref
+    with pytest.raises(TypeError):
+        evaluate_tpp(model, seqs, "cpu")
+    with pytest.raises(TypeError):
+        evaluate_tpp(model, seqs, num_event_types=model.D)

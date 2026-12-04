@@ -17,7 +17,7 @@ from torchpp.tpp.baseline import CovariatePoissonProcess
 from torchpp.tpp.hawkes import CovConstBaselineExpKernelHawkesProcess
 from torchpp.training import create_model, default_fit_config, fit
 from torchpp.training.checkpoint import load_model, save_model
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData, DatasetStats, MVEventData
 
 pytestmark = pytest.mark.unit

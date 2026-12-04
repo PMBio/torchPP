@@ -21,7 +21,7 @@ from helpers import (
     ZERO_NO_HISTORY_INTENSITY_MODEL_TYPES,
     skip_if_density,
 )
-from torchpp.utils.evaluation import evaluate_at_time
+from torchpp.evaluation.next_event import evaluate_at_time
 
 
 class TestTerminatingIntensity:

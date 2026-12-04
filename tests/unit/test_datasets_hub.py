@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from torchpp import datasets
-from torchpp.training.dataset_registry import DATASET_REGISTRY, validate_dataset_cfg
+from torchpp.data.registry import DATASET_REGISTRY, validate_dataset_cfg
 from torchpp.utils.event_data import MVEventData
 
 pytestmark = pytest.mark.unit

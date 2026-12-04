@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from torchpp.tpp.eventflow import EventFlow
-from torchpp.training.dataset_registry import get_data_root
+from torchpp.data.registry import get_data_root
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 T, H, N_MAX = 24.0, 4.0, 60

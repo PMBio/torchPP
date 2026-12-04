@@ -445,7 +445,7 @@ shift or offset the splits per sequence. `true_nll_per_event(split)` is the mean
 the negative log density of the gap). The reported score is the difference
 `MNLL_model - MNLL_true` on the test events.
 
-`score_contiguous_split(model, full_seq, start_index)` (defined in `torchpp.evaluation.contiguous_split`, also importable from `torchpp.data.synthetic`) computes the model's side as
+`score_contiguous_split(model, full_seq, start_index)` (defined in `torchpp.evaluation.contiguous_split`) computes the model's side as
 `-(LL(events[:n]) - LL(events[:start])) / (n - start)`, each log-likelihood taken up to its last
 event with no tail beyond it. It needs the model to evaluate the likelihood of the whole sequence,
 which is practical for Poisson models and for exponential-kernel Hawkes models (for example
@@ -455,7 +455,8 @@ are limited to about 10^4 events. Neural models need windowing, which changes th
 and is not a canonical protocol, so it is not provided.
 
 ```python
-from torchpp.data.synthetic import simulate_omi, omi_sequences, score_contiguous_split
+from torchpp.data.synthetic import simulate_omi, omi_sequences
+from torchpp.evaluation import score_contiguous_split
 
 seq = simulate_omi("hawkes1", num_events=5_000, seed=0)       # times, true log lambda, compensators
 data = omi_sequences("hawkes1", num_events=5_000, seed=0)     # MVEventData: train, val, test_with_prefix, ...

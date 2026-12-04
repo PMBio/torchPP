@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from torchpp.data.unmarked_data import SPLIT_PROTOCOLS, UNMARKED_DATASETS, UnmarkedDataset
-from torchpp.training.dataset_registry import get_data_root, load_split
+from torchpp.data.registry import get_data_root, load_split
 
 # Sequence counts reported by Add-Thin (App. C), EventFlow (Table 4) and EdiTPP (Table 6).
 PAPER_N_SEQUENCES = {

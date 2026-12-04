@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from torchpp.data.synthetic import omi_sequences, score_contiguous_split, simulate_omi
+from torchpp.data.synthetic import omi_sequences, simulate_omi
+from torchpp.evaluation.contiguous_split import score_contiguous_split
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelModule, ExpKernelParams
 from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess, InhibitiveConstBaselineExpKernelHawkesProcess
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData

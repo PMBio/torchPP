@@ -13,7 +13,7 @@ import torchpp as tpp
 from torchpp.modules.nn.anhn import ANHNEncoder
 from torchpp.tpp.base_tpp import CIConfig
 from torchpp.tpp.neural import ANHNProcess
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData
 
 D = 3

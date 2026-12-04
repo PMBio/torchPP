@@ -65,7 +65,7 @@ from typing import Any, Optional, Sequence, Type, TypeVar
 
 from omegaconf import DictConfig, OmegaConf
 
-from torchpp.training._schema import ConfigError, check_overrides, check_type as _check_type, did_you_mean, rename_deprecated_key
+from torchpp.training._schema import ConfigError, check_overrides, check_type as _check_type, did_you_mean
 
 T = TypeVar("T")
 
@@ -171,18 +171,6 @@ def _resolve_config_path(raw: str, configs_dir: Path) -> Path:
     known = sorted(str(f.relative_to(configs_dir).with_suffix("")) for f in configs_dir.rglob("*.y*ml")) if configs_dir.is_dir() else []
     hint = did_you_mean(raw, known) or " See --help for the presets."
     raise FileNotFoundError(f"Preset '{raw}' not found under {configs_dir}.{hint}")
-
-
-#: Renamed config keys: (section, old name, new name).
-_DEPRECATED_KEYS = (("arch", "clamping_fn", "link"),)
-
-
-def _rename_deprecated_keys(layer: DictConfig) -> None:
-    """Rename deprecated keys in one config layer (before layers are merged, so precedence holds)."""
-    for section, old, new in _DEPRECATED_KEYS:
-        sub = layer.get(section) if isinstance(layer, DictConfig) else None
-        if isinstance(sub, DictConfig) and old in sub:
-            rename_deprecated_key(sub, old, new, prefix=f"{section}.", stacklevel=3)
 
 
 def _load_yaml_with_defaults(yaml_path: Path, configs_dir: Path) -> DictConfig:
@@ -343,8 +331,6 @@ def load_config(
         _load_yaml_with_defaults(_resolve_config_path(p, configs_root), configs_root) for p in config_paths
     ]
     cli_cfg: Optional[DictConfig] = OmegaConf.from_dotlist(overrides) if overrides else None  # type: ignore[assignment]
-    for layer in file_cfgs + ([cli_cfg] if cli_cfg is not None else []):
-        _rename_deprecated_keys(layer)
 
     # A model preset names its family's training defaults (``training_preset: neural``).
     # They are merged before every -c file, so an explicit -c training/... or
@@ -394,7 +380,7 @@ def load_config(
     dataset_type = OmegaConf.select(base_cfg, "dataset_type", default=None)
     dataset_cfg = OmegaConf.select(base_cfg, "dataset", default=None)
     if isinstance(dataset_type, str) and dataset_cfg is not None:
-        from torchpp.training.dataset_registry import validate_dataset_cfg
+        from torchpp.data.registry import validate_dataset_cfg
 
         validate_dataset_cfg(dataset_type, OmegaConf.to_container(dataset_cfg))
 

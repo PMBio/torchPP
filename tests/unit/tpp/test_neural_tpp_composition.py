@@ -14,7 +14,7 @@ from torchpp.modules.nn import (
     THPHead,
 )
 from torchpp.tpp.base_tpp import CIConfig
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.seeding import seeded_init
 
 D = 3
@@ -103,24 +103,6 @@ def test_named_models_are_compositions():
     for model_type, head_cls in [("neural_spline", SplineHead), ("thp", THPHead)]:
         model = t.create_model(model_type, D, seed=0)
         assert isinstance(model, t.NeuralTPP) and isinstance(model.head, head_cls)
-
-
-def test_legacy_state_dict_keys_load():
-    """Checkpoints written before heads owned their softplus / knots / NHP linear still load."""
-    for model_type in ("thp", "neural_spline", "nhp"):
-        model = t.create_model(model_type, D, seed=0)
-        legacy = {}
-        for key, value in model.state_dict().items():
-            for new, old in (("head.softplus.", "softplus."), ("head.knot_locs", "knot_locs")):
-                if key.startswith(new):
-                    key = old + key[len(new) :]
-            if model_type == "nhp" and key.startswith("head.linear."):
-                key = "linear." + key[len("head.linear.") :]
-            legacy[key] = value
-        fresh = t.create_model(model_type, D, seed=1)
-        fresh.load_state_dict(legacy)
-        for (k, a), b in zip(model.state_dict().items(), fresh.state_dict().values()):
-            assert torch.equal(a, b), k
 
 
 @pytest.mark.parametrize("make_head, raises", [

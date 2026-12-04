@@ -4,7 +4,7 @@ These are relation/shape/API contracts that take the same code path for every
 model, so they fan over the ARCHETYPE set.
 
 Note: ``evaluate_at_time`` is no longer a model method — it lives in
-:mod:`torchpp.utils.evaluation` as a free function, so it is exercised through
+:mod:`torchpp.evaluation.next_event` as a free function, so it is exercised through
 the evaluation/pipeline tests rather than here.
 """
 

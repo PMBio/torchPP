@@ -6,7 +6,7 @@ import pytest
 import torch
 
 import torchpp as t
-import torchpp.utils.evaluation as ev
+import torchpp.evaluation.next_event as ev
 from torchpp import MVEventData, TokenRoles, evaluate_tpp
 
 D = 3

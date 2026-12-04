@@ -243,26 +243,22 @@ class ContTimeLSTMEncoder(SequenceEncoder):
     dimensionality is therefore ``n_embd = 4 * hidden_dim``; the NHP model decays
     this state to a query time and applies its own intensity head.
 
-    With ``has_origin=True`` the first output column is the state at the origin, time 0.
-    With ``bos_event=True`` (the default) it is the right-limit state of a ``<bos>`` event
-    (type embedding row ``num_event_types``) fed to the cell from the zero state at time 0,
-    as in Mei & Eisner's reference code, so the intensity on ``[0, t_1]`` is the readout of a
-    decaying state and the first event's update starts from the decayed ``<bos>`` state. With
-    ``bos_event=False`` the first column is the all-zero state: the intensity is constant on
-    ``[0, t_1]`` and the embedding row of ``<bos>`` is unused. Checkpoints saved before the
-    ``<bos>`` step existed load with ``bos_event=False``.
+    With ``has_origin=True`` the first output column is the state at the origin, time 0: the
+    right-limit state of a ``<bos>`` event (type embedding row ``num_event_types``) fed to the
+    cell from the zero state at time 0, as in Mei & Eisner's reference code. The intensity on
+    ``[0, t_1]`` is then the readout of a decaying state and the first event's update starts from
+    the decayed ``<bos>`` state. Without an origin the recurrence starts from the all-zero state
+    and the embedding row of ``<bos>`` is unused.
 
     Args:
         num_event_types: Number of event types.
         hidden_dim: Width ``H`` of the cell state.
         bias: Bias of the cell's linear layer.
-        has_origin: Emit a column for the origin, time 0, before the first event.
-        bos_event: With ``has_origin``, run the ``<bos>`` event through the cell at time 0.
-            Without ``has_origin`` it has no effect.
+        has_origin: Emit a column for the origin, time 0, before the first event, and run
+            the ``<bos>`` event through the cell there.
     """
 
     causal = True
-    _args_missing_in_old_checkpoints = {"bos_event": False}
 
     def __init__(
         self,
@@ -270,12 +266,10 @@ class ContTimeLSTMEncoder(SequenceEncoder):
         hidden_dim: int = 32,
         bias: bool = True,
         has_origin: bool = False,
-        bos_event: bool = True,
     ) -> None:
         super().__init__(n_embd=4 * hidden_dim, num_event_types=num_event_types)
         self.hidden_dim = hidden_dim
         self.has_origin = bool(has_origin)
-        self.bos_event = bool(bos_event) and self.has_origin
         self.prepends_origin = self.has_origin
         self.type_emb = nn.Embedding(num_event_types + 1, hidden_dim)
         self.cell = ContTimeLSTMCell(hidden_dim, bias=bias)
@@ -291,12 +285,11 @@ class ContTimeLSTMEncoder(SequenceEncoder):
         dev = self.type_emb.weight.device
         dtype = self.type_emb.weight.dtype
         zeros = torch.zeros(B, H, device=dev, dtype=dtype)
-        if self.bos_event:
+        if self.has_origin:
             c, c_bar, delta, o = self._bos_state(B, zeros)
             origin = torch.cat((c, c_bar, delta, o), dim=-1).unsqueeze(1)  # (B, 1, 4H)
         else:
             c = c_bar = delta = o = zeros
-            origin = torch.zeros(B, 1, 4 * H, device=dev, dtype=dtype)
         if L == 0:
             return origin if self.has_origin else torch.zeros(B, 0, 4 * H, device=dev, dtype=dtype)
         dt = _inter_event_deltas(ts).to(dtype)  # (B, L)

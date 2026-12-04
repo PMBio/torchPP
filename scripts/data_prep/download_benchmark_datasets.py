@@ -89,7 +89,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from torchpp.training.dataset_registry import get_data_root
+from torchpp.data.registry import get_data_root
 from torchpp.utils.event_data import MVEventData
 
 # ── Dataset registry ──────────────────────────────────────────────────────────

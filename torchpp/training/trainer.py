@@ -121,19 +121,20 @@ def _load_checkpoint(path: Path, model, optim, scheduler, device, optimizer: str
     if not path.exists():
         return None
     ckpt = torch.load(path, map_location=device)
-    written_by = ckpt.get("optimizer", "adamw")
+    if "optimizer" not in ckpt or "rng_cpu" not in ckpt:
+        raise ValueError(f"{path} is not a resume file of this TorchPP; delete it or start without save.resume.")
+    written_by = ckpt["optimizer"]
     if written_by != optimizer:
         raise ValueError(f"{path} was written by the {written_by!r} optimiser; cannot resume it with {optimizer!r}.")
     _unwrap(model).load_state_dict(ckpt["model"])
-    saved, active = ckpt.get("objective", "mle"), getattr(_unwrap(model), "objective", "mle")
+    saved, active = ckpt["objective"], getattr(_unwrap(model), "objective", "mle")
     if saved != active:
         warnings.warn(f"{path} was written under objective {saved!r}; resuming under {active!r}.", stacklevel=2)
     optim.load_state_dict(ckpt["optim"])
     if scheduler is not None:
         scheduler.load_state_dict(ckpt["scheduler"])
-    if ckpt.get("rng_cpu") is not None:
-        torch.set_rng_state(ckpt["rng_cpu"].cpu())
-    if device.type == "cuda" and ckpt.get("rng_cuda") is not None:
+    torch.set_rng_state(ckpt["rng_cpu"].cpu())
+    if device.type == "cuda" and ckpt["rng_cuda"] is not None:
         torch.cuda.set_rng_state_all([s.cpu() for s in ckpt["rng_cuda"]])
     return ckpt
 
@@ -278,8 +279,8 @@ class _LoopState:
     """Bookkeeping shared by the AdamW and L-BFGS loops: counters, validation, early stopping, resume and finish.
 
     A loop owns its optimiser step. This object owns everything around it, so validation, early-stopping
-    and checkpoint semantics exist once. ``optimizer`` (``"adamw"`` or ``"lbfgs"``) selects the layout of the
-    resume checkpoint and the optimiser tag it accepts.
+    and checkpoint semantics exist once. ``optimizer`` (``"adamw"`` or ``"lbfgs"``) is the optimiser tag the
+    resume checkpoint carries and accepts.
     """
 
     def __init__(self, model, config: FitConfig, opts: _LoopOptions, test_events: Optional[DataLoader], optimizer: str):
@@ -308,13 +309,12 @@ class _LoopState:
             log(f"\n  save.resume=true but no checkpoint at {opts.checkpoint_path}; starting fresh.")
             return
         self.global_step = ckpt["global_step"]
-        if self.optimizer == "adamw":
-            self.epoch = ckpt["epoch"]
+        self.epoch = ckpt["epoch"]
         self.best_val_ll = ckpt["best_val_ll"]
         self.best_model_state = ckpt["best_model_state"]
         self.early_stop_counter = ckpt["early_stop_counter"]
-        self.likelihoods = ckpt.get("likelihoods", [])
-        self.test_likelihoods = ckpt.get("test_likelihoods", [])
+        self.likelihoods = ckpt["likelihoods"]
+        self.test_likelihoods = ckpt["test_likelihoods"]
         log(f"\n  Resumed from {opts.checkpoint_path} at step {self.global_step} "
             f"(best val {self.lbl} = {self.sign * self.best_val_ll:.6f}).")
 
@@ -373,29 +373,25 @@ class _LoopState:
             self.write_checkpoint(optim, scheduler)
 
     def write_checkpoint(self, optim, scheduler=None) -> None:
-        """Write the resume checkpoint. Layouts: AdamW adds scheduler, epoch and RNG state; L-BFGS tags the optimiser."""
+        """Write the resume checkpoint: model, optimiser (and scheduler), counters, early-stopping state and RNG."""
         base = _unwrap(self.model)
-        adamw = self.optimizer == "adamw"
-        state: dict[str, Any] = {} if adamw else {"optimizer": self.optimizer}
-        state["model"] = base.state_dict()
-        state["optim"] = optim.state_dict()
-        if adamw:
-            state["scheduler"] = scheduler.state_dict()
-        state["global_step"] = self.global_step
-        if adamw:
-            state["epoch"] = self.epoch
-        state.update(
+        _save_checkpoint(
+            self.opts.checkpoint_path,
+            optimizer=self.optimizer,
+            model=base.state_dict(),
+            optim=optim.state_dict(),
+            scheduler=scheduler.state_dict() if scheduler is not None else None,
+            global_step=self.global_step,
+            epoch=self.epoch,
             best_val_ll=self.best_val_ll,
             best_model_state=self.best_model_state,
             early_stop_counter=self.early_stop_counter,
             likelihoods=self.likelihoods,
             test_likelihoods=self.test_likelihoods,
             objective=getattr(base, "objective", "mle"),
+            rng_cpu=torch.get_rng_state(),
+            rng_cuda=torch.cuda.get_rng_state_all() if torch.device(self.device).type == "cuda" else None,
         )
-        if adamw:
-            state["rng_cpu"] = torch.get_rng_state()
-            state["rng_cuda"] = torch.cuda.get_rng_state_all() if torch.device(self.device).type == "cuda" else None
-        _save_checkpoint(self.opts.checkpoint_path, **state)
 
     def finish(self) -> FitResult:
         """Drop the resume checkpoint, restore the best weights and build the :class:`FitResult`."""

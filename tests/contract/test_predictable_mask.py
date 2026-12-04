@@ -167,7 +167,7 @@ def test_role_partition_invariant_across_registered_datasets():
     tokens that are still modelled (e.g. covariates), an intended strict subset.
     """
     import torchpp.data  # noqa: F401 — importing registers the built-in datasets
-    from torchpp.training.dataset_registry import DATASET_REGISTRY
+    from torchpp.data.registry import DATASET_REGISTRY
 
     assert DATASET_REGISTRY, "no datasets registered"
     Dtypes = 32  # arbitrary vocab size for the role stub

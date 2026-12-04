@@ -652,12 +652,3 @@ def true_ll_per_event(dataset: SyntheticDataset, *, has_origin: Optional[bool] =
     ``evaluate_tpp(model, dataset)["ll_per_event"]`` of a model with the same ``has_origin``.
     """
     return dataset.true_ll_per_event(has_origin=has_origin)
-
-
-def __getattr__(name):
-    # The model-scoring function lives in the evaluation layer above ``tpp``, which this module may not import at load time.
-    if name == "score_contiguous_split":
-        from torchpp.evaluation.contiguous_split import score_contiguous_split
-
-        return score_contiguous_split
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

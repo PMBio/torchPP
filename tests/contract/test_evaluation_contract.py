@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from helpers import D, build_test_data, create_model
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 
 # Core metrics always emitted, plus the four (renamed) time-error keys.
 _REQUIRED_KEYS = {

@@ -9,7 +9,6 @@ The concrete classes pair one baseline (constant, log-linear, spline, piecewise)
 ``branching_matrix`` read a fitted model in native units.
 """
 from typing import Optional, Tuple
-import warnings
 
 import torch
 import torch.nn.functional as F
@@ -48,14 +47,6 @@ from ..modules.intensity import (
 
 #: Valid ``link`` names for inhibitive Hawkes processes.
 VALID_LINKS: list[str] = ["softplus", "relu", "exp"]
-
-
-def _link_arg(link, clamping_fn):
-    """``link``, or the deprecated ``clamping_fn`` when that is given."""
-    if clamping_fn is None:
-        return link
-    warnings.warn("`clamping_fn` is deprecated; use `link`.", DeprecationWarning, stacklevel=3)
-    return clamping_fn
 
 
 def resolve_link(name: str):
@@ -324,7 +315,6 @@ class InhibitiveHawkesProcess(HawkesProcess):
         kernel: Kernel module.
         D: Number of event types.
         link: Positivity map, a name (``"softplus"``, ``"relu"``, ``"exp"``) or a callable.
-        clamping_fn: Deprecated name of ``link``.
     """
 
     def __init__(
@@ -340,13 +330,12 @@ class InhibitiveHawkesProcess(HawkesProcess):
         token_roles: Optional[TokenRoles] = None,
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
-        clamping_fn=None,
     ):
         super().__init__(
             baseline,
             kernel,
             D,
-            link=_link_arg(link, clamping_fn),
+            link=link,
             seed=seed,
             terminating=terminating,
             time_scale=time_scale,
@@ -750,7 +739,7 @@ class InhibitiveConstBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
 
     Total intensity: λ(t) = link(μ + kernel(t))
 
-    Both baseline μ and kernel α are unconstrained; the clamping function is applied
+    Both baseline μ and kernel α are unconstrained; the link is applied
     only to the final combined intensity, avoiding gradient attenuation from nested
     positivity constraints.
 
@@ -771,7 +760,6 @@ class InhibitiveConstBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
         link: str = "softplus",
-        clamping_fn: Optional[str] = None,
         constrain_kernel: bool = False,
         dataset_stats: Optional[DatasetStats] = None,
     ):
@@ -784,12 +772,10 @@ class InhibitiveConstBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
             terminating: If True, each event type can only occur once
             link: Positivity function applied to the raw intensity sum.
                 One of "softplus" (default), "relu", "exp".
-            clamping_fn: Deprecated name of ``link``.
             constrain_kernel: If True, kernel alpha is constrained positive (excitation only).
                 Useful as a debug/sanity-check mode to compare against analytical Hawkes.
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        link = _link_arg(link, clamping_fn)
         kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(
             D,
@@ -821,7 +807,7 @@ class InhibitiveSplineBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
 
     Total intensity: λ(t) = link(spline(t) + kernel(t))
 
-    Both the spline heights and kernel α are unconstrained; the clamping function
+    Both the spline heights and kernel α are unconstrained; the link
     is applied only to the combined intensity.
 
     Kernel α can be negative (inhibition) or positive (excitation).
@@ -843,7 +829,6 @@ class InhibitiveSplineBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
         link: str = "softplus",
-        clamping_fn: Optional[str] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
         """
@@ -858,10 +843,8 @@ class InhibitiveSplineBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
             terminating: If True, each event type can only occur once
             link: Positivity function applied to the raw intensity sum.
                 One of "softplus" (default), "relu", "exp".
-            clamping_fn: Deprecated name of ``link``.
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        link = _link_arg(link, clamping_fn)
         kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
@@ -893,7 +876,7 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
 
     Total intensity: λ(t) = link(spline(t) + kernel(t))
 
-    Both the spline heights and kernel α are unconstrained; the clamping function
+    Both the spline heights and kernel α are unconstrained; the link
     is applied only to the combined intensity.
 
     Kernel α can be negative (inhibition) or positive (excitation).
@@ -917,7 +900,6 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
         link: str = "softplus",
-        clamping_fn: Optional[str] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
         """
@@ -935,10 +917,8 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
             terminating: If True, each event type can only occur once
             link: Positivity function applied to the raw intensity sum.
                 One of "softplus" (default), "relu", "exp".
-            clamping_fn: Deprecated name of ``link``.
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        link = _link_arg(link, clamping_fn)
         kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
@@ -993,7 +973,6 @@ class InhibitiveSplineBaselineMLPKernelHawkesProcess(InhibitiveHawkesProcess):
         baseline_params: Optional spline baseline init params.
         seed: Random seed.
         link: Positivity function (``"softplus"``, ``"relu"``, ``"exp"``).
-        clamping_fn: Deprecated name of ``link``.
         terminating: If True, each event type can occur at most once.
         dataset_stats: Empirical statistics for data-driven initialisation.
         kernel_emb_dim: Event-type embedding dimension in the neural kernel.
@@ -1016,14 +995,12 @@ class InhibitiveSplineBaselineMLPKernelHawkesProcess(InhibitiveHawkesProcess):
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
         link: str = "softplus",
-        clamping_fn: Optional[str] = None,
         dataset_stats: Optional[DatasetStats] = None,
         kernel_emb_dim: int = 32,
         kernel_time_emb_dim: int = 32,
         kernel_n_hidden: int = 64,
         kernel_n_layers: int = 2,
     ):
-        link = _link_arg(link, clamping_fn)
         kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
@@ -1088,7 +1065,6 @@ class InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(InhibitiveHawkesProce
         baseline_params: Optional baseline init.
         seed: Random seed.
         link: Positivity function (``"softplus"``, ``"relu"``, ``"exp"``).
-        clamping_fn: Deprecated name of ``link``.
         terminating: If True, each event type can occur at most once.
         dataset_stats: Empirical statistics for data-driven initialisation.
         kernel_emb_dim: Event-type embedding dimension in the kernel MLP.
@@ -1112,13 +1088,11 @@ class InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(InhibitiveHawkesProce
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
         link: str = "softplus",
-        clamping_fn: Optional[str] = None,
         dataset_stats: Optional[DatasetStats] = None,
         kernel_emb_dim: int = 32,
         kernel_n_hidden: int = 64,
         kernel_n_layers: int = 2,
     ):
-        link = _link_arg(link, clamping_fn)
         kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
