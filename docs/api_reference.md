@@ -340,12 +340,14 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   per-event log-likelihood contributions grouped by the gap to the previous event (ties and
   near-zero gaps), and the data-only tie statistics. Keys in
   [Metrics → Ties and where the log-likelihood comes from](./metrics.md#ties-and-where-the-log-likelihood-comes-from).
-- **`forecast_samples(model, sequences, *, horizon, num_samples=50, min_context=1, seed=0, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None) -> list[ForecastRecord]`**
-  and **`forecast_metrics(model, sequences, *, horizon, num_samples=50, seed=0, min_context=1, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None, auroc_score='prob', min_positives=1) -> dict`**
+- **`forecast_samples(model, sequences, *, horizon, num_samples=50, min_context=1, seed=0, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None, cuts_per_sequence=1) -> list[ForecastRecord]`**
+  and **`forecast_metrics(model, sequences, *, horizon, num_samples=50, seed=0, min_context=1, cut='uniform_time', max_events=1000, sampling_config=None, max_sequences=None, auroc_score='prob', min_positives=1, cuts_per_sequence=1, curve_grid=10, otd_insert_cost=None, otd_delete_cost=None, auroc_bootstrap=200) -> dict`**
   ([`forecast.py`](../torchpp/evaluation/forecast.py), also exported from `torchpp`): draw `num_samples`
   continuations of each sequence over `(t_cut, t_cut + horizon]` with `model.sample(t_max=...)`,
   and score them against the observed window (fair CRPS of the per-type counts and of the
-  first-occurrence times, AUROC of the occurrence of each type). `horizon` is in native units.
+  first-occurrence times, CRPS of the count curve, AUROC of the occurrence of each type, OTD between the
+  observed and the sampled windows), each mean with a standard error over sequences; `cuts_per_sequence`
+  windows per sequence. `horizon` is in native units.
   A `ForecastRecord` holds the truth and the samples of one window. See
   [Metrics → Long-horizon forecasting](./metrics.md#long-horizon-forecasting).
 - `evaluate_at_time(model, T, ts, ignored_types=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None) -> dict`:

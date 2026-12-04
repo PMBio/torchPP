@@ -377,3 +377,201 @@ def test_forecast_exports_and_input_checks():
     assert callable(t.forecast_metrics) and callable(t.forecast_samples)
     with pytest.raises(ValueError):
         forecast_metrics(_poisson([0.5]), [_seq([1.0, 2.0], [0, 0], T_obs=9.0)], horizon=1.0, num_samples=1)
+
+
+# --------------------------------------------------------------------------- count curve, OTD, cuts, standard errors
+
+
+def _rec_at(index, truth, samples, h=1.0, t_cut=5.0, hist_types=(0,)):
+    """Record with explicit window events given as (relative time, type) lists."""
+    hist = _seq(np.arange(1, len(hist_types) + 1, dtype=float), list(hist_types), T_obs=t_cut)
+
+    def split(ev):
+        return (
+            t_cut + np.array([e[0] for e in ev], dtype=float),
+            np.array([e[1] for e in ev], dtype=int),
+        )
+
+    tt, ty = split(truth)
+    ss = [split(s) for s in samples]
+    return ForecastRecord(
+        index=index,
+        t_cut=t_cut,
+        horizon=h,
+        history=hist,
+        truth_times=tt,
+        truth_types=ty,
+        sample_times=[s[0] for s in ss],
+        sample_types=[s[1] for s in ss],
+        capped=[False] * len(ss),
+    )
+
+
+def _mfr(recs, D=1, **kw):
+    args = dict(terminating=False, auroc_score="prob", min_positives=1, curve_grid=2, otd_insert_cost=1.0, otd_delete_cost=1.0)
+    args.update(kw)
+    return _metrics_from_records(recs, D, np.ones(D, bool), **args)
+
+
+def test_count_curve_crps_hand_value():
+    # truth: one event at 0.7. Grid 0.5, 1.0. Samples: events at 0.4 in two of three, none in the third.
+    # t=0.5: y=0, x=(1,1,0): mean|x-y|=2/3, ordered pair sum 4 -> 4/12 = 1/3 -> CRPS 1/3
+    # t=1.0: y=1, x=(1,1,0): mean|x-y|=1/3, minus 1/3 -> 0.   Mean over the grid: 1/6.
+    r = _rec_at(0, [(0.7, 0)], [[(0.4, 0)], [(0.4, 0)], []])
+    out = _mfr([r])
+    assert out["count_curve_crps_mean"] == pytest.approx(1 / 6)
+    assert out["count_curve_crps_total"] == pytest.approx(1 / 6)
+    assert out["count_curve_crps_per_type"] == pytest.approx([1 / 6])
+    assert out["count_crps_mean"] == pytest.approx(0.0)  # the window-end count alone
+    assert _mfr([r], curve_grid=1)["count_curve_crps_mean"] == pytest.approx(out["count_crps_mean"])
+
+
+def test_count_curve_total_pools_types():
+    # two types; truth one event of type 1 at 0.2. Samples carry one type-0 event each at 0.3, 0.3, 0.9 and nothing else.
+    r = _rec_at(0, [(0.2, 1)], [[(0.3, 0)], [(0.3, 0)], [(0.9, 0)]])
+    out = _mfr([r], D=2, curve_grid=1)
+    # type 1: y=1, x=(0,0,0): CRPS 1.  type 0: y=0, x=(1,1,1): CRPS 1.  total: y=1, x=(1,1,1): 0.
+    assert out["count_curve_crps_per_type"] == pytest.approx([1.0, 1.0])
+    assert out["count_curve_crps_total"] == pytest.approx(0.0)
+
+
+def test_otd_on_samples_hand_value_and_direction():
+    truth = [(0.7, 0)]
+    near = _rec_at(0, truth, [[(0.4, 0)], [(0.4, 0)], []])
+    # |0.7-0.4| = 0.3 twice, an empty sample costs one insertion (1.0): mean (0.3 + 0.3 + 1) / 3
+    assert _mfr([near])["otd_mean"] == pytest.approx(1.6 / 3)
+    far = _rec_at(0, truth, [[(0.1, 0)], [(0.1, 0)], []])
+    assert _mfr([far])["otd_mean"] == pytest.approx(2.2 / 3)
+    assert _mfr([far])["otd_mean"] > _mfr([near])["otd_mean"]
+    # a wrong type costs insert + delete
+    wrong = _rec_at(0, truth, [[(0.7, 1)], [(0.7, 1)]])
+    assert _mfr([wrong], D=2)["otd_mean"] == pytest.approx(2.0)
+
+
+def test_perfect_forecast_scores_zero():
+    ev = [(0.2, 0), (0.6, 1), (0.9, 0)]
+    r = _rec_at(0, ev, [ev, ev, ev, ev])
+    out = _mfr([r, _rec_at(1, ev, [ev, ev, ev, ev])], D=2, curve_grid=4)
+    for key in ("count_crps_mean", "count_crps_total", "count_curve_crps_mean", "count_curve_crps_total", "otd_mean"):
+        assert out[key] == pytest.approx(0.0), key
+    shifted = [(0.5, 0), (0.6, 1), (1.0, 0)]
+    s = _rec_at(0, ev, [shifted] * 4)
+    o2 = _mfr([s, _rec_at(1, ev, [shifted] * 4)], D=2, curve_grid=4)
+    assert o2["otd_mean"] == pytest.approx((0.3 + 0.0 + 0.1) / 1.0)
+    assert o2["count_curve_crps_mean"] > 0  # the curves differ although the final counts agree
+    assert o2["count_crps_mean"] == pytest.approx(0.0)
+
+
+def test_per_sequence_clustering_and_standard_errors():
+    # sequences 0 and 1 have two windows each, sequence 2 one; per-window total CRPS is 0, 1 / 1, 3 / 2
+    a = _rec_at(0, [(0.5, 0)], [[(0.5, 0)]] * 3)  # CRPS 0
+    b = _rec_at(0, [(0.5, 0)], [[]] * 3)  # y=1, x=0: CRPS 1
+    c = _rec_at(1, [(0.5, 0)], [[]] * 3)
+    d = _rec_at(1, [(0.5, 0), (0.6, 0), (0.7, 0)], [[]] * 3)  # y=3 : CRPS 3
+    e = _rec_at(2, [(0.5, 0), (0.6, 0)], [[]] * 3)  # y=2: CRPS 2
+    out = _mfr([a, b, c, d, e], curve_grid=1)
+    assert out["n_windows"] == 5
+    assert out["per_sequence"]["index"].tolist() == [0, 1, 2]
+    assert out["per_sequence"]["count_crps_total"] == pytest.approx([0.5, 2.0, 2.0])
+    assert out["count_crps_total"] == pytest.approx(7 / 5)  # window mean
+    # SE of the pooled mean, clustered: S = [1, 4, 2], n = [2, 2, 1], mean 1.4
+    # sqrt(3/2 * (1.8^2 + 1.2^2 + 0.6^2)) / 5
+    assert out["count_crps_total_se"] == pytest.approx(0.54991, abs=1e-5)
+    assert math.isnan(_mfr([a])["count_crps_total_se"])
+
+
+def test_mean_se_is_pair_weighted_when_the_risk_set_varies():
+    # terminating, D=2: sequence 0 has type 0 in its history (one pair at risk), sequence 1 has both at risk.
+    # pair CRPS: seq 0 type 1: 1; seq 1 type 0: 1, type 1: 0. pooled mean 2/3, S = [1, 1], n = [1, 2]
+    # SE = sqrt(2 * ((1/3)^2 + (1/3)^2)) / 3 = 2/9 (the SE of the mean of sequence means would be 0.25)
+    r0 = _rec_at(0, [(0.5, 1)], [[]] * 3, hist_types=(0,))
+    r1 = _rec_at(1, [(0.5, 0)], [[]] * 3, hist_types=())
+    out = _mfr([r0, r1], D=2, terminating=True, curve_grid=1)
+    assert out["count_crps_mean"] == pytest.approx(2 / 3)
+    assert out["count_crps_mean_se"] == pytest.approx(2 / 9)
+
+
+def test_otd_uses_the_risk_set_of_a_terminating_model():
+    # type 0 is in the history, so a terminating model cannot emit it; its observed event is not scored
+    r = _rec_at(0, [(0.5, 0), (0.6, 1)], [[(0.6, 1)], [(0.6, 1)]], hist_types=(0,))
+    assert _mfr([r], D=2, terminating=True)["otd_mean"] == pytest.approx(0.0)
+    assert _mfr([r], D=2, terminating=False)["otd_mean"] == pytest.approx(1.0)
+
+
+def test_curve_grid_end_is_the_window_end_in_floating_point():
+    # (0.1 + 0.2) - 0.1 > 0.2 in floating point: an event at t_cut + h must still count at the last grid point
+    r = _rec_at(0, [(0.2, 0)], [[]] * 3, h=0.2, t_cut=0.1)
+    assert r.truth_times[0] == r.t_cut + r.horizon
+    out = _mfr([r], curve_grid=1)
+    assert out["count_crps_mean"] == pytest.approx(1.0)
+    assert out["count_curve_crps_mean"] == pytest.approx(1.0)
+
+
+def test_auroc_bootstrap_keeps_the_full_data_types_and_is_deterministic():
+    rng = np.random.default_rng(0)
+    recs = []
+    for i in range(12):
+        truth = ([(0.5, 0)] if i < 6 else []) + ([(0.6, 1)] if i in (0, 7) else [])  # type 1: 2 positive sequences
+        samples = [
+            ([(0.4, 0)] if rng.random() < (0.7 if i < 6 else 0.3) else []) + ([(0.5, 1)] if rng.random() < 0.3 else [])
+            for _ in range(4)
+        ]
+        recs.append(_rec_at(i, truth, samples, hist_types=()))
+    kw = dict(D=2, min_positives=2, n_boot=40, seed=3)
+    out = _mfr(recs, **kw)
+    assert out["auroc_n_types"] == 2 and out["auroc_macro_se_n_boot"] > 0
+    assert out["auroc_macro_se"] == _mfr(recs, **kw)["auroc_macro_se"]
+    # reference: resample sequences, per-type AUROC for both full-data types, mean over those that are defined
+    Y = np.array([[sum(1 for e in r_.truth_types if e == k) for k in range(2)] for r_ in recs])
+    P = np.array([[np.mean([k in st for st in r_.sample_types]) for k in range(2)] for r_ in recs])
+    ref_rng = np.random.default_rng([3, 0xA0])
+    macros = []
+    for _ in range(40):
+        pick = ref_rng.integers(0, 12, 12)
+        a = [auroc(Y[pick, k] >= 1, P[pick, k]) for k in range(2)]
+        if not all(np.isnan(a)):
+            macros.append(np.nanmean(a))
+    assert out["auroc_macro_se"] == pytest.approx(np.std(macros, ddof=1))
+    assert out["auroc_macro_se_n_boot"] == len(macros)
+
+
+def test_cuts_per_sequence_windows_and_seeding():
+    model = _poisson([0.5, 0.3])
+    seqs = _poisson_data([0.5, 0.3], T=30.0, n=6, seed=1)
+    kw = dict(horizon=3.0, num_samples=6, seed=2)
+    one = forecast_samples(model, seqs, **kw)
+    three = forecast_samples(model, seqs, cuts_per_sequence=3, **kw)
+    assert len(three) == 3 * len(one)
+    first = [r for r in three if r.cut_index == 0]
+    assert [r.t_cut for r in first] == [r.t_cut for r in one]  # the first cut and its samples do not depend on the count
+    for r, q in zip(first, one):
+        assert all(np.array_equal(x, y) for x, y in zip(r.sample_times, q.sample_times))
+    for i in {r.index for r in three}:
+        cuts = [r.t_cut for r in three if r.index == i]
+        assert len(set(cuts)) == 3
+    ev = forecast_samples(model, seqs, cut="event", cuts_per_sequence=3, **kw)
+    for i in {r.index for r in ev}:
+        cuts = [r.t_cut for r in ev if r.index == i]
+        assert len(set(cuts)) == len(cuts) == 3
+    with pytest.raises(ValueError):
+        forecast_samples(model, seqs, cuts_per_sequence=0, **kw)
+
+
+def test_forecast_metrics_multiple_cuts_report_windows_and_se():
+    model = _poisson([0.5, 0.3])
+    seqs = _poisson_data([0.5, 0.3], T=30.0, n=8, seed=1)
+    kw = dict(horizon=3.0, num_samples=8, seed=2)
+    base = forecast_metrics(model, seqs, **kw)
+    assert base["cuts_per_sequence"] == 1 and base["n_windows"] == base["n_eligible"] == 8
+    assert base["curve_grid"] == 10 and np.isfinite(base["otd_mean"])
+    multi = forecast_metrics(model, seqs, cuts_per_sequence=3, **kw)
+    assert multi["n_eligible"] == 8 and multi["n_windows"] == 24
+    assert len(multi["per_sequence"]["index"]) == 8
+    ps = multi["per_sequence"]["count_curve_crps_total"]
+    assert multi["count_curve_crps_total_se"] == pytest.approx(ps.std(ddof=1) / math.sqrt(8))
+    po = multi["per_sequence"]["otd"]
+    assert multi["otd_se"] == pytest.approx(po.std(ddof=1) / math.sqrt(8))
+    assert np.isfinite(multi["auroc_macro_se"])
+    off = forecast_metrics(model, seqs, auroc_bootstrap=0, **kw)
+    assert math.isnan(off["auroc_macro_se"])
+    assert off["auroc_macro"] == base["auroc_macro"]

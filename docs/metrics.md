@@ -231,8 +231,10 @@ window. Sampled events are fed back into the history, so the forecast reflects s
 `sample(..., t_max=...)` stops when the next event would fall strictly after `t_max`; with the same
 `rng` the result equals the unlimited draw cut at `t_max`, and `num_steps` stays a cap.
 
-**Cut protocol.** One cut per sequence, so sequences are independent and a bootstrap over sequences
-is valid. A sequence is eligible when $t_c + h \le T_\text{end}$ ($T_\text{obs}$, or the last event
+**Cut protocol.** `cuts_per_sequence` cuts per sequence (default 1). Distinct cut times are drawn from
+a generator seeded with `(seed, sequence index)`; the first cut and its samples do not depend on
+`cuts_per_sequence`. Windows of one sequence may overlap. With `cut="event"` a sequence with fewer distinct admissible event times than `cuts_per_sequence` gets fewer windows. Sequences stay independent of each other, so
+uncertainty is computed over sequences (below). A sequence is eligible when $t_c + h \le T_\text{end}$ ($T_\text{obs}$, or the last event
 when there is none; for the latter the requirement conditions on one more event at or after the
 window end) and its history holds at least `min_context` events (at least 1). With
 `cut="uniform_time"`, $t_c \sim U[t_{lo}, T_\text{end} - h]$ where $t_{lo}$ is the time of the
@@ -240,7 +242,7 @@ window end) and its history holds at least `min_context` events (at least 1). Wi
 chosen event, which conditions on an event having just occurred and is a different protocol.
 The history is every event with time $\le t_c$ (a tie group at $t_c$ belongs to it) with
 $T_\text{obs} = t_c$; the window is $(t_c, t_c + h]$. Cuts and samples are seeded from
-`(seed, sequence index, sample index)`, so the result is deterministic. All times, $h$ included,
+`(seed, sequence index, sample index)` (plus the cut number from the second cut on), so the result is deterministic. All times, $h$ included,
 are native units. Choose $h$ on a data scale, for example a multiple of the median inter-event time.
 
 **Metrics**, per (sequence, type $k$), with $Y_k$ the observed and $X_k^{(s)}$ the sampled number of
@@ -260,26 +262,63 @@ type-$k$ events in the window:
   macro mean is over types with both classes present and at least `min_positives` positives (default 1); `auroc_n_types` and `auroc_excluded_types`
   say which entered. $\hat p_k$ takes only $S+1$ values, so use $S \ge 50$.
 
+- *Count-curve CRPS.* The count curve $N_k(t)$ is the number of type-$k$ events in $(t_c, t]$. With
+  a grid $t_g = t_c + h\,g/G$, $g = 1,\dots,G$ (`curve_grid`, default 10; the last point is the
+  window end and counts every event of the window), the score of a window and type is
+  $\frac1G\sum_g \mathrm{CRPS}_\text{fair}\big(\{N_k^{(s)}(t_g)\}_s,\, N_k^{\text{obs}}(t_g)\big)$. It
+  compares the sampled curves with the observed one over the whole window, whereas the count CRPS sees only
+  the final count; it equals the count CRPS for $G=1$. The total uses $\sum_k N_k$ over the scored types.
+  Reported per type, as the mean over (window, type) pairs and for the total.
+- *OTD on samples.* $\frac1S\sum_s \mathrm{OTD}(\text{observed window}, \text{sampled window } s)$,
+  with the OTD of the next section on the events of the types at risk (scored, and for a terminating model not yet in the history), times relative to $t_c$. The
+  costs are `otd_insert_cost` and `otd_delete_cost` (native time units, default $h$ each, so a
+  type mismatch costs $2h$). A lower value is better; its scale grows with the number of events in the
+  window, so compare it between models on the same windows and costs.
+
+**Averaging and uncertainty.** Every metric is the mean over all windows (sequences times cuts); the
+`*_mean` keys pool the (window, type) pairs. Next to each mean the result has a standard error, `*_se`:
+the cluster-robust standard error of that pooled mean with the windows of one sequence as a cluster,
+$\sqrt{\frac{m}{m-1}\sum_i (S_i - \bar x\, n_i)^2}\,/\sum_i n_i$, where $S_i$ and $n_i$ are the sum and
+the number of the terms of sequence $i$, $m$ the number of sequences and $\bar x$ the pooled mean. With the
+same $n_i$ for every sequence it equals the standard deviation of the per-sequence means over $\sqrt m$;
+overlapping windows of one sequence do not shrink it. The `per_sequence` arrays hold those per-sequence
+means for paired comparisons; their plain mean equals the headline only when every sequence contributes
+the same number of terms (it differs for a terminating model, whose risk set varies, and for `cut="event"`
+with fewer cuts). `auroc_macro_se` is the standard deviation of the macro AUROC over `auroc_bootstrap`
+(default 200) resamples of sequences, seeded; windows of a sequence move together, and every resample
+averages the types of the full data (`nan` types skipped). `auroc_macro_se_n_boot` is the number of valid
+resamples. `n_windows` and `n_eligible` (sequences) say how many entered; the standard errors need at
+least two sequences. Several cuts per sequence average out the sampling noise of the window position
+within a sequence, not the variation between sequences. The number of rollouts $S$ per window is a
+separate knob, and the cost is $S \times$ cuts $\times$ events per window passes per sequence.
+
+**T-mAP is not computed from samples.** It needs predicted events with confidences (a
+`HorizonPrediction` with `label_scores` or `probs`, see the next section). Sample-only models
+(EditTPP, Add-Thin and other generative models) give sampled windows without a confidence per event, so
+`forecast_metrics` does not report it. A probabilistic autoregressive rollout for intensity and density
+models that produces scored events is a possible later addition.
+
 Only predictable types are scored. For a terminating model a (sequence, type) pair whose type is
 already in the history cannot occur again and is dropped from all metrics; including it would add
 trivially correct negatives. Terminating intensity-based models are sampled by thinning, because
 inversion is approximate there. A sampled window with no events is a valid outcome and counted in
 `n_empty_samples`; `n_capped_samples` counts samples that hold `max_events` events in the window. A model with context
 types gets a warning: the forecast assumes no future context events. The result also carries
-`per_sequence` arrays for a paired bootstrap over sequences, and the protocol fields (`horizon`,
-`num_samples`, `seed`, `cut`, `min_context`, `estimator`, `sampling_mode`, eligible and total
+`per_sequence` arrays (one value per sequence) for a paired bootstrap over sequences, and the protocol fields (`horizon`,
+`num_samples`, `seed`, `cut`, `min_context`, `cuts_per_sequence`, `curve_grid`, `estimator`, `sampling_mode`, eligible and total
 sequences) that identify the evaluation.
 
 **Cost.** $S$ rollouts per sequence, each one model pass per sampled event, so about $S \times$
-(events per window) passes per sequence; this is far slower than the next-event metrics. Use
+(events per window) passes per cut; this is far slower than the next-event metrics. Use
 `max_sequences` and a moderate $S$ while exploring.
 
 ```python
 import torchpp as tpp
 
-out = tpp.forecast_metrics(model, test_sequences, horizon=5.0, num_samples=50, seed=0)
+out = tpp.forecast_metrics(model, test_sequences, horizon=5.0, num_samples=50, seed=0, cuts_per_sequence=3)
 print(out["count_crps_total"], out["first_crps_over_h_mean"])
-print(out["auroc_macro"], out["auroc_n_types"], out["n_eligible"])
+print(out["auroc_macro"], out["auroc_macro_se"], out["auroc_n_types"], out["n_eligible"])
+print(out["count_curve_crps_total"], out["count_curve_crps_total_se"], out["otd_mean"], out["otd_se"])
 records = tpp.forecast_samples(model, test_sequences, horizon=5.0, num_samples=10)  # the windows
 ```
 
