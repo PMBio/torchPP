@@ -45,8 +45,15 @@ def _build(model_type, arch, mean_gap):
 @pytest.mark.parametrize("time_scale", TIME_SCALES)
 @pytest.mark.parametrize("model_type,arch", [
     ("intensity_free", {"encoder": {"type": "gru", "n_layers": 1, "n_embd": 16}, "head": {"num_mix_components": 8}}),
+    ("quantile_tpp", {"encoder": {"type": "gru", "n_layers": 1, "n_embd": 16}, "head": {"num_bins": 6}}),
     ("poisson", None),
     ("nhp", {"encoder": {"hidden_dim": 16}}),
+    ("fullynn", {"encoder": {"n_embd": 16}, "head": {"n_hidden": 8}}),
+    ("odetpp", {"encoder": {"hidden_dim": 8, "func_hidden": 16, "max_steps": 8}}),
+    ("s2p2", {"encoder": {"hidden_dim": 8, "state_dim": 8}}),
+    ("anhn", {"encoder": {"hidden_dim": 8}}),
+    ("mamba_hawkes", {"encoder": {"n_embd": 8, "d_state": 4}}),
+    ("local_thp", {"encoder": {"n_embd": 8, "n_heads": 2, "window": 3}}),
 ])
 def test_sampled_events_are_uniform_under_the_models_own_cdf(model_type, arch, time_scale):
     model = _build(model_type, arch, mean_gap=time_scale)

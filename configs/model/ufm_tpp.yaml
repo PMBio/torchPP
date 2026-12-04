@@ -1,0 +1,20 @@
+# UFM-TPP (Shou, 2025): marked flow matching, forecasts a fixed number of future events from the context;
+# generative, no likelihood (docs/models.md). Implemented from the paper alone, not checked against its
+# numbers; the denoiser architecture and sampler settings are choices documented in torchpp/tpp/ufm_tpp.py.
+# iet_scale null: the training mean inter-event time (inter-event times are standardised by it).
+model_type: ufm_tpp
+training_preset: generative   # training/generative.yaml
+arch:
+  n_forecast: 20
+  steps: 10
+  embed_dim: 32
+  hidden_size: 64
+  denoiser_width: 64
+  denoiser_layers: 3
+  alpha: 1.0
+  base_rate: context
+  iet_scale: null
+  eps_time: 1.0e-6
+  eps_prob: 1.0e-8
+  position_embedding: false
+  min_context: 1

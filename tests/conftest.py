@@ -33,6 +33,7 @@ from helpers import (  # noqa: F401
     EPSILON,
     MODEL_TYPES,
     ARCHETYPES,
+    EXTRA_CONTRACT_MODEL_TYPES,
     STEP_INTENSITY_MODEL_TYPES,
     HEAVY_TAIL_DENSITY_MODEL_TYPES,
     NO_PER_TYPE_INTENSITY_MODEL_TYPES,
@@ -141,9 +142,9 @@ def model_pair(model_type):
 # =============================================================================
 
 
-@pytest.fixture(params=ARCHETYPES, scope="module")
+@pytest.fixture(params=[*ARCHETYPES, *EXTRA_CONTRACT_MODEL_TYPES], scope="module")
 def archetype(request):
-    """A representative model type per distinct base-class branch."""
+    """A representative model type per distinct base-class branch, plus the extra contract models."""
     return request.param
 
 

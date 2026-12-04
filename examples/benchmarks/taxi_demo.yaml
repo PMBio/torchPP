@@ -1,0 +1,24 @@
+# A small head-to-head benchmark: 3 models x Taxi x 2 seeds, short training, one evaluation protocol.
+# Run from the repository root:
+#   python -m torchpp.benchmark -c examples/benchmarks/taxi_demo.yaml
+# Results: <out_dir>/runs.jsonl (one record per run), summary.csv and summary.md (mean ± sd over seeds).
+# Finished runs are skipped when the command is repeated; delete out_dir (or pass --no-resume) to rerun.
+models:
+  poisson: {}
+  const_exp_hawkes: {}
+  neural_spline:
+    arch:
+      encoder: {n_layers: 1, n_heads: 2, n_embd: 16}
+datasets: [taxi]
+dataset_cfg:            # added to every registered dataset; drop the limits for a full run
+  limit_train_size: 300
+  limit_val_size: 100
+  limit_test_size: 200
+seeds: [0, 1]
+training:               # shared; a model without learning_rate gets its family default (0.1 / 0.01)
+  num_steps: 300
+  eval_freq: 50
+  batch_size: 32
+eval:
+  compute_marginals: false   # true adds marginal Acc, log p(d) and RMSE (grid-based, much slower)
+out_dir: benchmark_results/taxi_demo

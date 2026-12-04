@@ -133,3 +133,55 @@ def test_fit_trains_on_the_models_device_by_default():
     model = create_model("poisson", D=2, seed=0)
     result = fit(model, _toy_sequences(8), None, default_fit_config(num_steps=2, eval_freq=1))
     assert all(p.device.type == "cpu" for p in result.model.parameters())
+
+
+def _dropout_thp(seed: int = 0):
+    from helpers import _tiny_transformer
+
+    cfg = _tiny_transformer(2)
+    cfg.dropout = 0.3
+    from torchpp.tpp.neural import THPProcess
+
+    return THPProcess(config=cfg, terminating=False, seed=seed)
+
+
+def test_fit_seed_is_reproducible_and_restores_global_rng():
+    train, val = _toy_sequences(24), _toy_sequences(8, seed=1)
+    config = default_fit_config(num_steps=6, eval_freq=3, batch_size=4)
+
+    def run(seed):
+        torch.manual_seed(123)
+        model = _dropout_thp()
+        torch.manual_seed(999)
+        before = torch.get_rng_state().clone()
+        fit(model, train, val, config, device="cpu", seed=seed)
+        after = torch.get_rng_state()
+        return model.state_dict(), torch.equal(before, after)
+
+    sd_a, same_a = run(0)
+    sd_b, same_b = run(0)
+    assert same_a and same_b
+    assert all(torch.equal(sd_a[k], sd_b[k]) for k in sd_a)
+    sd_c, _ = run(1)
+    assert any(not torch.equal(sd_a[k], sd_c[k]) for k in sd_a)
+
+
+def test_fit_seed_fills_unset_arch_seed(monkeypatch):
+    import torchpp.training.trainer as trainer
+    from torchpp import MVEventData
+
+    seen = {}
+    real = trainer._as_loaders
+
+    def spy(train, val, config, *args, **kwargs):
+        seen["arch_seed"] = config.arch.seed
+        return real(train, val, config, *args, **kwargs)
+
+    monkeypatch.setattr(trainer, "_as_loaders", spy)
+    config = default_fit_config(num_steps=1, eval_freq=1)
+    config.arch.seed = None
+    seqs = [MVEventData(torch.tensor([0.5, 1.0]), torch.tensor([0, 1])) for _ in range(4)]
+    fit(create_model("poisson", D=2, seed=0), seqs, seqs, config, seed=7)
+    assert seen["arch_seed"] == 7
+    fit(create_model("poisson", D=2, seed=0), seqs, seqs, config)
+    assert seen["arch_seed"] == 0

@@ -1,7 +1,25 @@
-"""Sequence encoders for encoder-parametrized TPPs."""
+"""Sequence encoders and intensity heads for encoder-parametrized TPPs."""
 
+from torchpp.modules.nn.anhn import ANHNEncoder, ANHNHead
 from torchpp.modules.nn.attnhp import AttNHPEncoder
-from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, SequenceEncoder
+from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder, SequenceEncoder
+from torchpp.modules.nn.heads import (
+    CTLSTMHead,
+    IntensityHead,
+    LogLinearHead,
+    MLPHead,
+    ODEHead,
+    PiecewiseConstantHead,
+    PoissonHead,
+    FullyNNHead,
+    RMTPPHead,
+    SharedSlopeHead,
+    SAHPHead,
+    ScaledSoftplus,
+    SplineHead,
+    THPHead,
+)
+from torchpp.modules.nn.s2p2 import S2P2Encoder, S2P2Head
 from torchpp.modules.nn.transformer import Transformer, TransformerConfig, TransformerEncoder
 
 __all__ = [
@@ -12,4 +30,23 @@ __all__ = [
     "GRUEncoder",
     "ContTimeLSTMEncoder",
     "AttNHPEncoder",
+    "IntensityHead",
+    "PoissonHead",
+    "LogLinearHead",
+    "FullyNNHead",
+    "RMTPPHead",
+    "SharedSlopeHead",
+    "SplineHead",
+    "PiecewiseConstantHead",
+    "MLPHead",
+    "THPHead",
+    "SAHPHead",
+    "CTLSTMHead",
+    "ScaledSoftplus",
+    "ODEEncoder",
+    "ODEHead",
+    "S2P2Encoder",
+    "S2P2Head",
+    "ANHNEncoder",
+    "ANHNHead",
 ]

@@ -1,0 +1,6 @@
+# Quantile TPP (Ben Taieb, AISTATS 2022) — the inter-event-time quantile function is a monotone
+# rational-quadratic spline with an exponential tail; the CDF is its closed-form inverse and
+# sampling evaluates it at a uniform draw. Mark categorical independent of time given history,
+# GRU encoder. Trained by likelihood by default; training.objective=crps gives the paper's CRPS loss.
+model_type: quantile_tpp
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)

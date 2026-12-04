@@ -1,7 +1,7 @@
 # Tests
 
 We organize the tests in three layers. Each property is tested in the layer where it belongs,
-instead of running every check over all 26 models.
+instead of running every check over all registered models.
 
 ```
 unit/         modules in isolation — instantiate directly, no model factory, CPU-stable

@@ -19,13 +19,13 @@ from typing import Any, Optional, Union
 import torch
 
 from torchpp.training.arch import ArchConfig, build_arch, merge_arch
+from torchpp.utils.compile_utils import unwrap_compiled
 from torchpp.utils.init_record import resolve_ref, decode_init, encode_init
 
 CHECKPOINT_FORMAT = 2
 
 
-def _unwrap(model: torch.nn.Module) -> torch.nn.Module:
-    return getattr(model, "_orig_mod", model)
+_unwrap = unwrap_compiled
 
 
 def _torchpp_version() -> str:
@@ -42,6 +42,18 @@ def _registered_type_of(model: torch.nn.Module) -> Optional[str]:
     return matches[0] if len(matches) == 1 else None
 
 
+def _penalty_spec(model) -> Optional[dict[str, Any]]:
+    """The model's excitation-matrix penalty as a dict, or ``None``."""
+    spec = getattr(model, "structure_penalty", None)
+    return dataclasses.asdict(spec) if spec is not None else None
+
+
+def _restore_penalty(model, ckpt: dict[str, Any]) -> None:
+    spec = ckpt.get("structure_penalty")
+    if spec:
+        model.set_structure_penalty(**spec)
+
+
 def save_model(
     path: Union[str, Path],
     model: torch.nn.Module,
@@ -52,13 +64,15 @@ def save_model(
     seed: Optional[int] = None,
     dataset_type: Optional[str] = None,
     dataset: Optional[dict] = None,
+    batching: Optional[dict] = None,
 ) -> Path:
     """Write ``model`` and everything needed to rebuild it to ``path``; return the path.
 
     The model's recorded constructor arguments and its integration / sampling configs are
     stored, so :func:`load_model` rebuilds any model exactly, however it was constructed.
     ``model_type``, ``D`` and ``arch`` default to what :func:`create_model` recorded (``D`` to
-    ``model.D``); given explicitly, they are checked against the model.
+    ``model.D``); given explicitly, they are checked against the model. ``batching`` records
+    the training truncation settings (``max_sequence_length``, ``truncation_strategy``).
     """
     from torchpp.training.registry import resolve_model_type
 
@@ -81,8 +95,12 @@ def save_model(
         arch = build_arch(model_type, arch)
     if arch is None:
         arch = recorded_arch
-    elif recorded_arch is not None and dataclasses.asdict(arch) != dataclasses.asdict(recorded_arch):
-        raise ValueError("arch does not match the architecture the model was built with.")
+    elif recorded_arch is not None:
+        given, recorded = dataclasses.asdict(arch), dataclasses.asdict(recorded_arch)
+        # Fields the builder derived from the training statistics are None in a config and set in the record.
+        if any(v is not None and v != recorded.get(k) for k, v in given.items()) or given.keys() != recorded.keys():
+            raise ValueError("arch does not match the architecture the model was built with.")
+        arch = recorded_arch
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
@@ -92,6 +110,7 @@ def save_model(
         "init_args": encode_init(model._init_args),
         "ci_config": encode_init(getattr(model, "_ci_config_override", None)),
         "sampling_config": encode_init(getattr(model, "_sampling_config_override", None)),
+        "structure_penalty": _penalty_spec(model),
         "model_type": model_type,
         "arch": dataclasses.asdict(arch) if arch is not None else None,
         "run_name": getattr(model, "run_name", None),
@@ -102,6 +121,7 @@ def save_model(
         "seed": seed,
         "dataset_type": dataset_type,
         "dataset": dict(dataset) if dataset is not None else None,
+        "batching": dict(batching) if batching is not None else None,
         "torchpp_version": _torchpp_version(),
     }
     torch.save(payload, str(path))
@@ -117,6 +137,20 @@ def _token_roles(ckpt: dict[str, Any]):
     return TokenRoles(has_origin=bool(ckpt.get("has_origin", False)))
 
 
+def truncation_warning(ckpt: dict[str, Any]) -> Optional[str]:
+    """Message naming the training truncation setting of ``ckpt``, or ``None`` if it set none."""
+    batching = ckpt.get("batching") or {}
+    max_len = batching.get("max_sequence_length")
+    if max_len is None:
+        return None
+    return (
+        f"the model was trained with batching.max_sequence_length={max_len} "
+        f"(truncation_strategy={batching.get('truncation_strategy', 'right')!r}), which evaluate.py does not "
+        "apply to the test sequences; the metrics are on full sequences and can differ from the "
+        "test metrics train.py reported."
+    )
+
+
 def read_checkpoint(path: Union[str, Path]) -> dict[str, Any]:
     """Load a checkpoint file. A bare ``state_dict`` is returned as ``{"state_dict": ...}``."""
     path = Path(path)
@@ -130,6 +164,13 @@ def read_checkpoint(path: Union[str, Path]) -> dict[str, Any]:
 
 def arch_from_dict(model_type: str, values: Optional[dict]) -> ArchConfig:
     """The arch config of ``model_type`` from a stored (nested) dict."""
+    from torchpp.training.registry import resolve_model_type
+
+    if resolve_model_type(model_type) == "nhp" and values is not None:
+        encoder = values.get("encoder")
+        if isinstance(encoder, dict) and "bos_event" not in encoder:
+            # Saved before the <bos> event existed: the model has no <bos> step.
+            values = {**values, "encoder": {**encoder, "bos_event": False}}
     try:
         return build_arch(model_type, values or None)
     except ValueError as exc:
@@ -165,7 +206,9 @@ def load_model(path: Union[str, Path], device: Union[str, torch.device] = "cpu",
         **arch_overrides: Architecture fields to change at load time, as top-level fields
             or nested sections, e.g. ``ci={"n_points": 500}`` for a finer evaluation
             quadrature. The model is then rebuilt through :func:`create_model`, which needs
-            a registered ``model_type`` and a recorded architecture.
+            a registered ``model_type`` and a recorded architecture. Nested sections merge field
+            by field, including ``structure_penalty`` (``structure_penalty={}`` removes it), and without
+            that override the checkpoint's penalty is kept.
 
     Returns:
         The model in eval mode.
@@ -181,6 +224,7 @@ def load_model(path: Union[str, Path], device: Union[str, torch.device] = "cpu",
     if "class" in ckpt and not arch_overrides:
         model = _rebuild(ckpt)
         model.load_state_dict(ckpt["state_dict"])
+        _restore_penalty(model, ckpt)
         for name in ("model_type", "run_name"):
             if ckpt.get(name) is not None:
                 setattr(model, name, ckpt[name])
@@ -201,4 +245,6 @@ def load_model(path: Union[str, Path], device: Union[str, torch.device] = "cpu",
         token_roles=_token_roles(ckpt),
         load_path=path,
     )
+    if "structure_penalty" not in arch_overrides:
+        _restore_penalty(model, ckpt)
     return model.to(device).eval()

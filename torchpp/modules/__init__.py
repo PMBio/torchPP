@@ -17,7 +17,10 @@ from torchpp.modules.intensity import (
     PiecewiseConstantKernelModule,
     MLPKernelModule,
     MLPSplineKernelModule,
+    LowRankExpKernelModule,
 )
+
+from torchpp.modules.covariates import CovariateBaseline, CovariateEncoder, CovariateField
 
 __all__ = [
     # Abstract interfaces
@@ -34,4 +37,9 @@ __all__ = [
     "PiecewiseConstantKernelModule",
     "MLPKernelModule",
     "MLPSplineKernelModule",
+    "LowRankExpKernelModule",
+    # Covariates
+    "CovariateField",
+    "CovariateEncoder",
+    "CovariateBaseline",
 ]

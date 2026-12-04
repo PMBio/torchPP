@@ -8,15 +8,17 @@ The concrete classes pair one baseline (constant, log-linear, spline, piecewise)
 (exponential, spline, piecewise, MLP); ``baseline_values``, ``kernel_values`` and
 ``branching_matrix`` read a fitted model in native units.
 """
-from abc import ABC
-from contextlib import contextmanager
-from typing import Callable, Iterator, Optional, Sequence, Tuple, cast
+from typing import Optional, Tuple
+import warnings
+
 import torch
 import torch.nn.functional as F
 
 from . import _inspection
 from .base_tpp import CIConfig, IntensityBasedTPP, SamplingConfig
 from ..utils.event_data import BatchedMVEventData, DatasetStats, TokenRoles
+from ..modules.covariates import CovariateBaseline, CovariateEncoder
+from ..modules.structure_penalty import StructurePenalty, penalty_value
 from ..modules.intensity import (
     BaselineIntensityModule,
     KernelIntensityModule,
@@ -36,18 +38,28 @@ from ..modules.intensity import (
     PiecewiseConstantKernelModule,
     MLPKernelModule,
     MLPSplineKernelModule,
+    LowRankExpKernelModule,
+    LowRankExpKernelParams,
 )
 
 # ---------------------------------------------------------------------------
-# Clamping-function registry
+# Links (positivity maps of the inhibitive models)
 # ---------------------------------------------------------------------------
 
-#: Valid ``clamping_fn`` string names for inhibitive Hawkes processes.
-VALID_CLAMPING_FNS: list[str] = ["softplus", "relu", "exp"]
+#: Valid ``link`` names for inhibitive Hawkes processes.
+VALID_LINKS: list[str] = ["softplus", "relu", "exp"]
 
 
-def resolve_clamping_fn(name: str):
-    """Return the callable corresponding to a clamping-function name.
+def _link_arg(link, clamping_fn):
+    """``link``, or the deprecated ``clamping_fn`` when that is given."""
+    if clamping_fn is None:
+        return link
+    warnings.warn("`clamping_fn` is deprecated; use `link`.", DeprecationWarning, stacklevel=3)
+    return clamping_fn
+
+
+def resolve_link(name: str):
+    """Return the callable corresponding to a link name.
 
     Args:
         name: One of ``"softplus"``, ``"relu"``, ``"exp"``.
@@ -66,19 +78,47 @@ def resolve_clamping_fn(name: str):
     elif name == "exp":
         return torch.exp
     else:
-        raise ValueError(f"Unknown clamping_fn '{name}'. Valid choices: {VALID_CLAMPING_FNS}")
+        raise ValueError(f"Unknown link '{name}'. Valid choices: {VALID_LINKS}")
 
 
-class HawkesProcess(IntensityBasedTPP, ABC):
+def _link_name(link) -> Optional[str]:
+    """Name of a link given as a string or one of the registered callables (``None`` if additive)."""
+    if link is None or isinstance(link, str):
+        return None if link is None else link.lower()
+    for name in VALID_LINKS:
+        if resolve_link(name) is link:
+            return name
+    return getattr(link, "__name__", "custom")
+
+
+def _kernel_seed(seed: Optional[int]) -> Optional[int]:
+    """Seed of the kernel module: one after the baseline's, so the two draw different weights."""
+    return seed + 1 if seed is not None else None
+
+
+class HawkesProcess(IntensityBasedTPP):
+    """Hawkes process built from a baseline module and a kernel module.
+
+    .. math::
+        \\lambda_d(t) = g\\Big(\\mu_d(t) + \\sum_{t_i < t} \\phi_{d,m_i}(t - t_i)\\Big)
+
+    With ``link=None`` (``g`` the identity) the process is additive: the kernels must be
+    non-negative and the cumulative intensity is closed-form when both modules have one.
+    With a link (``"softplus"``, ``"relu"``, ``"exp"`` or a callable) the kernels may be
+    negative (inhibition); the link makes the sum positive, and the cumulative intensity is
+    integrated numerically.
+
+    The named classes below pair one baseline with one kernel; any other pairing is
+    ``HawkesProcess(baseline, kernel, D, link=...)``.
+
+    Args:
+        baseline: Baseline module (history-free part).
+        kernel: Kernel module (the effect of past events).
+        D: Number of event types.
+        link: Positivity map applied to the sum, or ``None`` for an additive process.
     """
-    Abstract base class for Hawkes processes with modular baseline and kernel.
 
-    A Hawkes process combines:
-    - A baseline module (exogenous intensity)
-    - A kernel module (endogenous self-exciting component)
-
-    The total intensity is: λ(t) = baseline(t) + kernel(t)
-    """
+    _defines_contract = ("baseline_values", "kernel_values", "branching_matrix")
 
     def __init__(
         self,
@@ -86,6 +126,7 @@ class HawkesProcess(IntensityBasedTPP, ABC):
         kernel: KernelIntensityModule,
         D: int,
         *,
+        link=None,
         seed: Optional[int] = None,
         terminating: bool = False,
         time_scale: float = 1.0,
@@ -93,14 +134,6 @@ class HawkesProcess(IntensityBasedTPP, ABC):
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
     ):
-        """
-        Args:
-            baseline: BaselineIntensityModule instance
-            kernel: KernelIntensityModule instance
-            D: Number of event types
-            seed: Random seed
-            terminating: If True, each event type can only occur once
-        """
         super().__init__(
             D,
             seed=seed,
@@ -112,60 +145,151 @@ class HawkesProcess(IntensityBasedTPP, ABC):
         )
         self.baseline = baseline
         self.kernel = kernel
+        self.link_name = _link_name(link)
+        self.link_fn = resolve_link(link) if isinstance(link, str) else link
+        self.structure_penalty: Optional[StructurePenalty] = None
 
         if self.baseline.D != D or self.kernel.D != D:
             raise ValueError(f"baseline (D={self.baseline.D}) and kernel (D={self.kernel.D}) must both have D={D}.")
+        if self.link_fn is None:
+            for name, module in (("baseline", baseline), ("kernel", kernel)):
+                if not getattr(module, "constrained", True):
+                    raise ValueError(
+                        f"An additive HawkesProcess (link=None) needs a non-negative {name}; "
+                        f"{type(module).__name__} is unconstrained. Pass link='softplus' (or another link)."
+                    )
+
+    @property
+    def is_additive(self) -> bool:
+        """True without a link: λ is the plain sum of baseline and kernel terms."""
+        return self.link_fn is None
+
+    def _apply_link(self, raw: torch.Tensor) -> torch.Tensor:
+        return raw if self.link_fn is None else self.link_fn(raw)
+
+    def _default_ci_config(self) -> CIConfig:
+        """Closed form for additive processes. With a link the clamped sum may kink inside an
+        interval, so it is integrated over the whole window (global placement)."""
+        if self.is_additive:
+            return super()._default_ci_config()
+        return CIConfig("numerical", "global", "mc_trapezoidal", n_points=100)
 
     def baseline_values(self, t) -> torch.Tensor:
-        """Baseline intensity ``μ_d(t)`` at native times ``t`` ``(Q,)``, in native units.  ``(Q, D)``."""
-        return _inspection.baseline_values(self, t)
+        """Baseline ``μ_d(t)`` at native times ``t`` ``(Q,)``.  ``(Q, D)``.
+
+        A rate in native units for additive processes; with a link, the pre-link term
+        (``λ_d = link(μ_d + Σ φ) / time_scale``).
+        """
+        return _inspection.baseline_values(self, t, rate_scale=self.is_additive)
 
     def kernel_values(self, dt) -> torch.Tensor:
-        """Kernel ``φ_{d,j}(Δt)`` at native lags ``dt`` ``(Q,)``, in native units.  ``(Q, D, D)``.
+        """Kernel ``φ_{d,j}(Δt)`` at native lags ``dt`` ``(Q,)``.  ``(Q, D, D)``, ``[q, target d, source j]``.
 
-        Indexed ``[q, target d, source j]``: the rate added to type ``d`` at lag ``Δt`` after an
-        event of type ``j`` (the layout of the exponential kernel's ``alpha``).
+        Additive: the rate added to type ``d`` at lag ``Δt`` after a type-``j`` event (the layout
+        of the exponential kernel's ``alpha``). With a link: the signed pre-link term.
         """
-        return _inspection.kernel_values(self, dt)
+        return _inspection.kernel_values(self, dt, rate_scale=self.is_additive)
 
     def branching_matrix(self, t_max=None) -> torch.Tensor:
-        """Expected number of type-``d`` events triggered by one type-``j`` event, ``∫_0^∞ φ_{d,j}``.
+        """``∫_0^∞ φ_{d,j}`` over native lags.  ``(D, D)``, ``[target, source]``.
 
-        ``(D, D)`` indexed ``[target, source]``. Exact for exponential, spline and piecewise
-        kernels; kernels without a closed-form integral need ``t_max`` (native units).
+        Additive: the expected number of type-``d`` events triggered by one type-``j`` event.
+        With a link: the signed integral of the pre-link term, not an offspring count. Kernels
+        without a closed-form integral need ``t_max`` (native units).
         """
-        return _inspection.branching_matrix(self, rate_scale=True, t_max=t_max)
+        return _inspection.branching_matrix(self, rate_scale=self.is_additive, t_max=t_max)
+
+    @property
+    def _smooth_in_time(self) -> bool:
+        """Smooth only if both the baseline and the kernel module are."""
+        baseline, kernel = self._modules.get("baseline"), self._modules.get("kernel")
+        return all(m is None or m.smooth_in_time for m in (baseline, kernel))
 
     def transform_params(self) -> Tuple[torch.Tensor, ...]:
-        """
-        Return all parameters in constrained form.
+        """Constrained parameters ``(*baseline_params, *kernel_params)``."""
+        return (*self.baseline.transform_params(), *self.kernel.transform_params())
 
-        Returns:
-            (baseline_params, *kernel_params)
+    def set_structure_penalty(
+        self,
+        kind: Optional[str],
+        lam: float = 0.0,
+        *,
+        groups: str = "source",
+        exclude_diagonal: bool = False,
+    ) -> None:
+        """Penalise the excitation matrix (:meth:`branching_matrix`, ``(D, D)`` ``[target, source]``) in training.
+
+        ``lam * penalty(A)`` is added to the per-scored-event loss, so ``lam`` is comparable across
+        dataset sizes; the penalty acts on the kernel integral in internal time units (the native
+        :meth:`branching_matrix` for additive processes), so it does not depend on the time unit.
+        It works with AdamW and L-BFGS (as a differentiable term) and needs the kernel integral in
+        closed form (exponential, low-rank exponential, spline, piecewise kernels). It is not
+        used by :func:`~torchpp.training.fit_hawkes_em`.
+
+        Args:
+            kind: ``"l1"``, ``"group"``, ``"nuclear"`` (see
+                :mod:`torchpp.modules.structure_penalty`), or ``None`` to remove the penalty.
+            lam: Strength; ``0`` leaves training bit-identical to an unpenalised model.
+            groups: ``"source"`` (columns) or ``"target"`` (rows) groups for ``"group"``.
+            exclude_diagonal: Leave self-excitation out of the penalty.
         """
-        baseline_params = self.baseline.transform_params()
-        kernel_params = self.kernel.transform_params()
-        return (*baseline_params, *kernel_params)
+        if kind is None or lam == 0:
+            self.structure_penalty = None if kind is None else StructurePenalty(kind, 0.0, groups, exclude_diagonal)
+            return
+        spec = StructurePenalty(kind, float(lam), groups, exclude_diagonal)
+        try:
+            self._excitation_matrix()
+        except (ValueError, NotImplementedError) as err:
+            raise ValueError(
+                f"{type(self.kernel).__name__} has no closed-form kernel integral (or it cannot be formed), "
+                f"so its excitation matrix cannot be penalised: {err}"
+            ) from err
+        self.structure_penalty = spec
+
+    def _excitation_matrix(self) -> torch.Tensor:
+        """Matrix the structure penalty acts on, ``(D, D)`` ``[target, source]``, differentiable.
+
+        The kernel integral in internal time units: ``alpha`` for exponential kernels, otherwise
+        :meth:`branching_matrix` (divided by ``time_scale`` for pre-link kernels, whose native
+        integral scales with the time unit). For additive processes this is the native
+        :meth:`branching_matrix`.
+        """
+        if isinstance(self.kernel, ExpKernelModule):
+            return self.kernel.transform_params()[0]
+        A = _inspection.branching_matrix(self, rate_scale=self.is_additive)
+        return A if self.is_additive else A / self.time_scale.to(A.dtype)
+
+    def _regularization(self, ts: BatchedMVEventData) -> torch.Tensor:
+        spec = self.structure_penalty
+        if spec is None or spec.lam == 0:
+            return super()._regularization(ts)
+        A = self._excitation_matrix()
+        return spec.lam * penalty_value(A, spec)
 
     def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Flat multi-query raw intensity = baseline + kernel, vectorised over queries.
-
-        ``(B, Q)`` -> ``(B, Q, D)``.  Composes the modules' ``intensities_at_queries`` (fast
-        for constant-baseline + exp-kernel; loop-default otherwise), so the eval grid /
-        numerical CI evaluate the whole grid in one pass instead of per point.
-        """
-        return self.baseline.intensities_at_queries(query_times, ts) + self.kernel.intensities_at_queries(
+        """``λ`` at ``(B, Q)`` query times from the modules' batched forms.  ``(B, Q, D)``."""
+        raw = self.baseline.intensities_at_queries(query_times, ts) + self.kernel.intensities_at_queries(
             query_times, ts
         )
+        return self._apply_link(raw)
+
+    def _event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """``λ_{m_i}(t_i)`` at every observed event.  ``(B, L)``; masking is done by the caller."""
+        return self._apply_link(self.baseline.event_intensities(ts) + self.kernel.event_intensities(ts))
+
+    def _require_additive(self, what: str) -> None:
+        if not self.is_additive:
+            raise NotImplementedError(
+                f"{type(self).__name__} applies a link ({self.link_name}); {what} has no closed form. "
+                "Use a numerical CIConfig."
+            )
 
     def _closed_form_ci(self, ts: BatchedMVEventData, T_low, T: torch.Tensor) -> torch.Tensor:
-        """Efficient ``O(N·D)`` closed-form CI via the global module CI.
+        """Closed-form Λ over ``[T_low or 0, T]`` from the modules' global cumulative intensity.
 
-        Overrides the per-interval default: the per-interval kernel CI is ``O(L²)``,
-        whereas the global ``baseline+kernel.cumulative_intensity`` is one ``O(N·D)``
-        vectorised pass.  Windowing is exact subtraction (closed-form, no quadrature
-        error); termination folds into the per-type ``_effective_T``.
+        One ``O(N·D)`` pass per end time; termination folds into the per-type end times.
         """
+        self._require_additive("the cumulative intensity")
 
         def total(t):
             eff = self._effective_T(t, ts)  # (B, D)
@@ -176,55 +300,53 @@ class HawkesProcess(IntensityBasedTPP, ABC):
             ci = ci - total(T_low)
         return ci
 
-    def _event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Intensity of the observed event type at each position.  Shape: (B, L).
+    def _interval_ci(self, ts: BatchedMVEventData, t_lo: torch.Tensor, t_hi: torch.Tensor) -> torch.Tensor:
+        """Λ over every interval ``[t_lo_i, t_hi_i]`` at once.  ``(B, L+1)`` bounds -> ``(B, L+1, D)``.
 
-        Uses ``event_intensities`` from the baseline and kernel modules
-        to compute the total intensity at each observed event in a single efficient pass.
-        All masking is handled by the base ``_event_log_intensity_sum``.
+        ``Λ(hi) − Λ(lo)`` from the modules' batched cumulative intensity. No event lies strictly
+        inside an inter-event interval, so the difference is the integral over the interval.
         """
-        baseline_intensities = self.baseline.event_intensities(ts)  # (B, L)
-        interaction_terms = self.kernel.event_intensities(ts)  # (B, L)
-        total = baseline_intensities + interaction_terms  # (B, L)
-        return total
+        self._require_additive("the per-interval cumulative intensity")
+        kernel_ci = self.kernel.interval_cumulative_intensity(t_lo, t_hi, ts)
+        return self.baseline.cumulative_intensity_at(t_hi, ts) - self.baseline.cumulative_intensity_at(
+            t_lo, ts
+        ) + kernel_ci
 
 
-class InhibitiveHawkesProcess(IntensityBasedTPP, ABC):
-    """
-    Abstract base class for Inhibitive Hawkes processes with modular baseline and kernel.
+class InhibitiveHawkesProcess(HawkesProcess):
+    """Hawkes process with a link: ``λ_d(t) = link(μ_d(t) + Σ φ_{d,m_i}(t − t_i))``.
 
-    The kernels may be negative (inhibition), so the sum is passed through a positivity
-    map: λ(t) = clamping_fn(baseline(t) + kernel(t)). The map makes the cumulative
-    intensity non-decomposable, so it is integrated numerically.
-    Grid-accelerated CI inversion (_inverse_CDF, _inverse_marginal_cumulative_intensity)
-    is provided by the base class for the numerical CIConfig.
+    The kernels may be negative (inhibition). Kept as a named base for the inhibitive models;
+    equivalent to ``HawkesProcess(baseline, kernel, D, link=link)``.
+
+    Args:
+        baseline: Baseline module.
+        kernel: Kernel module.
+        D: Number of event types.
+        link: Positivity map, a name (``"softplus"``, ``"relu"``, ``"exp"``) or a callable.
+        clamping_fn: Deprecated name of ``link``.
     """
 
     def __init__(
         self,
-        clamping_fn: Callable,
         baseline: BaselineIntensityModule,
         kernel: KernelIntensityModule,
         D: int,
         *,
+        link="softplus",
         seed: Optional[int] = None,
         terminating: bool = False,
         time_scale: float = 1.0,
         token_roles: Optional[TokenRoles] = None,
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
+        clamping_fn=None,
     ):
-        """
-        Args:
-            clamping_fn: Positivity map applied to the summed intensity (e.g. softplus).
-            baseline: BaselineIntensityModule instance
-            kernel: KernelIntensityModule instance
-            D: Number of event types
-            seed: Random seed
-            terminating: If True, each event type can only occur once
-        """
         super().__init__(
-            D=D,
+            baseline,
+            kernel,
+            D,
+            link=_link_arg(link, clamping_fn),
             seed=seed,
             terminating=terminating,
             time_scale=time_scale,
@@ -232,76 +354,6 @@ class InhibitiveHawkesProcess(IntensityBasedTPP, ABC):
             ci_config=ci_config,
             sampling_config=sampling_config,
         )
-        self.baseline = baseline
-        self.kernel = kernel
-        self.clamping_fn = clamping_fn
-
-        if self.baseline.D != D or self.kernel.D != D:
-            raise ValueError(f"baseline (D={self.baseline.D}) and kernel (D={self.kernel.D}) must both have D={D}.")
-
-    def _default_ci_config(self) -> CIConfig:
-        """Whole-window numerical CI: the clamped ``clamping_fn(baseline + kernel)`` may
-        kink within an interval, so the global placement (not event-knotted) is used."""
-        return CIConfig("numerical", "global", "mc_trapezoidal", n_points=100)
-
-    def baseline_values(self, t) -> torch.Tensor:
-        """Baseline term ``μ_d(t)`` at native times ``t`` ``(Q,)``.  ``(Q, D)``.
-
-        A pre-link term in the model's internal parametrisation, not a rate:
-        ``λ_d(t) = clamping_fn(μ_d(t) + Σ φ_{d,m_i}(t − t_i)) / time_scale``.
-        """
-        return _inspection.baseline_values(self, t, rate_scale=False)
-
-    def kernel_values(self, dt) -> torch.Tensor:
-        """Kernel term ``φ_{d,j}(Δt)`` at native lags ``dt`` ``(Q,)``.  ``(Q, D, D)``, ``[q, target, source]``.
-
-        Signed pre-link terms (negative = inhibition), in the same parametrisation as
-        :meth:`baseline_values`.
-        """
-        return _inspection.kernel_values(self, dt, rate_scale=False)
-
-    def branching_matrix(self, t_max=None) -> torch.Tensor:
-        """Signed integral ``∫_0^∞ φ_{d,j}(Δt) dΔt`` over native lags.  ``(D, D)``, ``[target, source]``.
-
-        Not an expected offspring count: the terms act before the link function.
-        """
-        return _inspection.branching_matrix(self, rate_scale=False, t_max=t_max)
-
-    def transform_params(self) -> Tuple[torch.Tensor, ...]:
-        """
-        Return all parameters in constrained form.
-
-        Returns:
-            (baseline_params, *kernel_params)
-        """
-        baseline_params = self.baseline.transform_params()
-        kernel_params = self.kernel.transform_params()
-        return (*baseline_params, *kernel_params)
-
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Flat multi-query raw intensity, vectorised over queries.  ``(B, Q)`` -> ``(B, Q, D)``.
-
-        The inhibitive analogue of :meth:`HawkesProcess._intensities_at_queries`: composes the
-        modules' vectorised ``intensities_at_queries`` and applies the element-wise
-        ``clamping_fn`` to the whole grid at once, evaluating the eval /
-        numerical-CI grid in a single pass.
-        """
-        return self.clamping_fn(
-            self.baseline.intensities_at_queries(query_times, ts)
-            + self.kernel.intensities_at_queries(query_times, ts)
-        )
-
-    def _event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Intensity of the observed event type at each position.  Shape: (B, L).
-
-        Applies the positivity constraint, matching the behaviour of
-        ``_intensities_at_queries`` for inhibitive Hawkes processes.
-        All masking is handled by the base ``_event_log_intensity_sum``.
-        """
-        baseline_intensities = self.baseline.event_intensities(ts)  # (B, L)
-        interaction_terms = self.kernel.event_intensities(ts)  # (B, L)
-        total = self.clamping_fn(baseline_intensities + interaction_terms)  # (B, L)
-        return total
 
 
 class ConstBaselineExpKernelHawkesProcess(HawkesProcess):
@@ -343,7 +395,7 @@ class ConstBaselineExpKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
         kernel = ExpKernelModule(D, kernel_params, kernel_seed, dataset_stats=dataset_stats)
 
@@ -392,7 +444,7 @@ class LogLinearBaselineExpKernelHawkesProcess(HawkesProcess):
             terminating: If True, each event type can only occur once
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = LogLinearBaselineModule(baseline_params, D, seed, dataset_stats=dataset_stats)
         kernel = ExpKernelModule(D, kernel_params, kernel_seed, dataset_stats=dataset_stats)
 
@@ -431,7 +483,7 @@ class PiecewiseBaselineExpKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = PiecewiseConstantBaselineModule(
             D, num_knots=baseline_num_knots, delta_t=baseline_delta_t, params=baseline_params, seed=seed, dataset_stats=dataset_stats
         )
@@ -478,14 +530,15 @@ class SplineBaselineExpKernelHawkesProcess(HawkesProcess):
         Args:
             D: Number of event types
             baseline_num_knots: Number of spline-baseline knots.
-            baseline_delta_t: Spacing between baseline knots (scalar or tensor).
+            baseline_delta_t: Spacing between baseline knots (float for uniform, or a tensor of
+                ``baseline_num_knots`` entries whose cumsum gives the knots; the first entry must be 0).
             baseline_params: Spline-baseline parameters. If None, initialized randomly.
             kernel_params: Exponential-kernel parameters. If None, initialized randomly.
             seed: Random seed
             terminating: If True, each event type can only occur once
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D, num_knots=baseline_num_knots, delta_t=baseline_delta_t, params=baseline_params, seed=seed, dataset_stats=dataset_stats
         )
@@ -530,7 +583,7 @@ class ConstBaselinePiecewiseKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
         kernel = PiecewiseConstantKernelModule(
             D,
@@ -594,7 +647,7 @@ class ConstBaselineSplineKernelHawkesProcess(HawkesProcess):
             terminating: If True, each event type can only occur once
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
         kernel = SplineKernelModule(
             D,
@@ -661,7 +714,7 @@ class SplineBaselineSplineKernelHawkesProcess(HawkesProcess):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
@@ -695,7 +748,7 @@ class InhibitiveConstBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
     """
     Inhibitive Hawkes process with constant baseline and unconstrained exponential kernel.
 
-    Total intensity: λ(t) = clamping_fn(μ + kernel(t))
+    Total intensity: λ(t) = link(μ + kernel(t))
 
     Both baseline μ and kernel α are unconstrained; the clamping function is applied
     only to the final combined intensity, avoiding gradient attenuation from nested
@@ -717,7 +770,8 @@ class InhibitiveConstBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
         token_roles: Optional[TokenRoles] = None,
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
-        clamping_fn: str = "softplus",
+        link: str = "softplus",
+        clamping_fn: Optional[str] = None,
         constrain_kernel: bool = False,
         dataset_stats: Optional[DatasetStats] = None,
     ):
@@ -728,28 +782,30 @@ class InhibitiveConstBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
             kernel_params: Kernel parameters. If None, initialized randomly.
             seed: Random seed
             terminating: If True, each event type can only occur once
-            clamping_fn: Positivity function applied to the raw intensity sum.
+            link: Positivity function applied to the raw intensity sum.
                 One of "softplus" (default), "relu", "exp".
+            clamping_fn: Deprecated name of ``link``.
             constrain_kernel: If True, kernel alpha is constrained positive (excitation only).
                 Useful as a debug/sanity-check mode to compare against analytical Hawkes.
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        link = _link_arg(link, clamping_fn)
+        kernel_seed = _kernel_seed(seed)
         baseline = ConstantBaselineModule(
             D,
             baseline_params,
             seed=seed,
-            constrained=clamping_fn.lower() == "relu",
+            constrained=link.lower() == "relu",
             dataset_stats=dataset_stats,
         )
         kernel = ExpKernelModule(
             D, kernel_params, kernel_seed, constrained=constrain_kernel, dataset_stats=dataset_stats
         )
         super().__init__(
-            resolve_clamping_fn(clamping_fn),
             baseline,
             kernel,
             D,
+            link=resolve_link(link),
             seed=seed,
             terminating=terminating,
             time_scale=time_scale,
@@ -763,7 +819,7 @@ class InhibitiveSplineBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
     """
     Inhibitive Hawkes process with spline baseline and unconstrained exponential kernel.
 
-    Total intensity: λ(t) = clamping_fn(spline(t) + kernel(t))
+    Total intensity: λ(t) = link(spline(t) + kernel(t))
 
     Both the spline heights and kernel α are unconstrained; the clamping function
     is applied only to the combined intensity.
@@ -786,38 +842,42 @@ class InhibitiveSplineBaselineExpKernelHawkesProcess(InhibitiveHawkesProcess):
         token_roles: Optional[TokenRoles] = None,
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
-        clamping_fn: str = "softplus",
+        link: str = "softplus",
+        clamping_fn: Optional[str] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
         """
         Args:
             D: Number of event types
             baseline_num_knots: Number of knots for the spline baseline
-            baseline_delta_t: Spacing between knots (float for uniform, tensor for variable)
+            baseline_delta_t: Spacing between knots (float for uniform, or a tensor of ``baseline_num_knots``
+                entries whose cumsum gives the knots; the first entry must be 0)
             baseline_params: Spline baseline parameters. If None, initialized randomly.
             kernel_params: Kernel parameters. If None, initialized randomly.
             seed: Random seed
             terminating: If True, each event type can only occur once
-            clamping_fn: Positivity function applied to the raw intensity sum.
+            link: Positivity function applied to the raw intensity sum.
                 One of "softplus" (default), "relu", "exp".
+            clamping_fn: Deprecated name of ``link``.
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        link = _link_arg(link, clamping_fn)
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
             delta_t=baseline_delta_t,
             params=baseline_params,
             seed=seed,
-            constrained=clamping_fn.lower() == "relu",
+            constrained=link.lower() == "relu",
             dataset_stats=dataset_stats,
         )
         kernel = ExpKernelModule(D, kernel_params, kernel_seed, constrained=False, dataset_stats=dataset_stats)
         super().__init__(
-            resolve_clamping_fn(clamping_fn),
             baseline,
             kernel,
             D,
+            link=resolve_link(link),
             seed=seed,
             terminating=terminating,
             time_scale=time_scale,
@@ -831,7 +891,7 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
     """
     Inhibitive Hawkes process with spline baseline and unconstrained spline kernel.
 
-    Total intensity: λ(t) = clamping_fn(spline(t) + kernel(t))
+    Total intensity: λ(t) = link(spline(t) + kernel(t))
 
     Both the spline heights and kernel α are unconstrained; the clamping function
     is applied only to the combined intensity.
@@ -856,7 +916,8 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
         token_roles: Optional[TokenRoles] = None,
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
-        clamping_fn: str = "softplus",
+        link: str = "softplus",
+        clamping_fn: Optional[str] = None,
         dataset_stats: Optional[DatasetStats] = None,
     ):
         """
@@ -865,24 +926,27 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
             baseline_num_knots: Number of spline baseline knots.
             kernel_num_knots: Number of spline kernel knots.
             baseline_delta_t: Baseline knot spacing in the internal time unit (float for uniform,
-                tensor of gaps for variable spacing).
+                tensor of ``baseline_num_knots`` entries for variable spacing: the knots sit at
+                its cumsum, so the first entry must be 0).
             kernel_delta_t: Kernel knot gaps in the internal time unit.
             baseline_params: Spline baseline parameters. If None, initialized randomly.
             kernel_params: Kernel parameters. If None, initialized randomly.
             seed: Random seed
             terminating: If True, each event type can only occur once
-            clamping_fn: Positivity function applied to the raw intensity sum.
+            link: Positivity function applied to the raw intensity sum.
                 One of "softplus" (default), "relu", "exp".
+            clamping_fn: Deprecated name of ``link``.
             dataset_stats: Optional empirical statistics for data-driven init.
         """
-        kernel_seed = seed + 1 if seed is not None else None
+        link = _link_arg(link, clamping_fn)
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
             delta_t=baseline_delta_t,
             params=baseline_params,
             seed=seed,
-            constrained=clamping_fn.lower() == "relu",
+            constrained=link.lower() == "relu",
             dataset_stats=dataset_stats,
         )
         kernel = SplineKernelModule(
@@ -895,10 +959,10 @@ class InhibitiveSplineBaselineSplineKernelHawkesProcess(InhibitiveHawkesProcess)
             dataset_stats=dataset_stats,
         )
         super().__init__(
-            resolve_clamping_fn(clamping_fn),
             baseline,
             kernel,
             D,
+            link=resolve_link(link),
             seed=seed,
             terminating=terminating,
             time_scale=time_scale,
@@ -924,10 +988,12 @@ class InhibitiveSplineBaselineMLPKernelHawkesProcess(InhibitiveHawkesProcess):
         D: Number of event types.
         baseline_num_knots: Number of spline baseline knots.
         baseline_delta_t: Baseline knot spacing in the internal time unit (float for uniform,
-            tensor of gaps for variable spacing).
+            tensor of ``baseline_num_knots`` entries for variable spacing: the knots sit at
+            its cumsum, so the first entry must be 0).
         baseline_params: Optional spline baseline init params.
         seed: Random seed.
-        clamping_fn: Positivity function (``"softplus"``, ``"relu"``, ``"exp"``).
+        link: Positivity function (``"softplus"``, ``"relu"``, ``"exp"``).
+        clamping_fn: Deprecated name of ``link``.
         terminating: If True, each event type can occur at most once.
         dataset_stats: Empirical statistics for data-driven initialisation.
         kernel_emb_dim: Event-type embedding dimension in the neural kernel.
@@ -949,21 +1015,23 @@ class InhibitiveSplineBaselineMLPKernelHawkesProcess(InhibitiveHawkesProcess):
         token_roles: Optional[TokenRoles] = None,
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
-        clamping_fn: str = "softplus",
+        link: str = "softplus",
+        clamping_fn: Optional[str] = None,
         dataset_stats: Optional[DatasetStats] = None,
         kernel_emb_dim: int = 32,
         kernel_time_emb_dim: int = 32,
         kernel_n_hidden: int = 64,
         kernel_n_layers: int = 2,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        link = _link_arg(link, clamping_fn)
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
             delta_t=baseline_delta_t,
             params=baseline_params,
             seed=seed,
-            constrained=clamping_fn.lower() == "relu",
+            constrained=link.lower() == "relu",
             dataset_stats=dataset_stats,
         )
         kernel = MLPKernelModule(
@@ -975,10 +1043,10 @@ class InhibitiveSplineBaselineMLPKernelHawkesProcess(InhibitiveHawkesProcess):
             seed=kernel_seed,
         )
         super().__init__(
-            resolve_clamping_fn(clamping_fn),
             baseline,
             kernel,
             D,
+            link=resolve_link(link),
             seed=seed,
             terminating=terminating,
             time_scale=time_scale,
@@ -1019,7 +1087,8 @@ class InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(InhibitiveHawkesProce
         kernel_delta_t: Kernel knot gaps in the internal time unit.
         baseline_params: Optional baseline init.
         seed: Random seed.
-        clamping_fn: Positivity function (``"softplus"``, ``"relu"``, ``"exp"``).
+        link: Positivity function (``"softplus"``, ``"relu"``, ``"exp"``).
+        clamping_fn: Deprecated name of ``link``.
         terminating: If True, each event type can occur at most once.
         dataset_stats: Empirical statistics for data-driven initialisation.
         kernel_emb_dim: Event-type embedding dimension in the kernel MLP.
@@ -1042,20 +1111,22 @@ class InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(InhibitiveHawkesProce
         token_roles: Optional[TokenRoles] = None,
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
-        clamping_fn: str = "softplus",
+        link: str = "softplus",
+        clamping_fn: Optional[str] = None,
         dataset_stats: Optional[DatasetStats] = None,
         kernel_emb_dim: int = 32,
         kernel_n_hidden: int = 64,
         kernel_n_layers: int = 2,
     ):
-        kernel_seed = seed + 1 if seed is not None else None
+        link = _link_arg(link, clamping_fn)
+        kernel_seed = _kernel_seed(seed)
         baseline = SplineBaselineModule(
             D,
             num_knots=baseline_num_knots,
             delta_t=baseline_delta_t,
             params=baseline_params,
             seed=seed,
-            constrained=clamping_fn.lower() == "relu",
+            constrained=link.lower() == "relu",
             dataset_stats=dataset_stats,
         )
         kernel = MLPSplineKernelModule(
@@ -1068,10 +1139,10 @@ class InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(InhibitiveHawkesProce
             seed=kernel_seed,
         )
         super().__init__(
-            resolve_clamping_fn(clamping_fn),
             baseline,
             kernel,
             D,
+            link=resolve_link(link),
             seed=seed,
             terminating=terminating,
             time_scale=time_scale,
@@ -1085,40 +1156,114 @@ class InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(InhibitiveHawkesProce
         events → event-knotted per-interval numerical compensator (not the family global default)."""
         return CIConfig("numerical", "interval", "mc_trapezoidal", n_points=100)
 
-    # ------------------------------------------------------------------
-    # Kernel-cache plumbing
-    # ------------------------------------------------------------------
-    # ``MLPSplineKernelModule`` exposes a ``fix_context(ts)`` that runs the
-    # MLP once per unique trigger type and caches outputs for the duration of
-    # the block.  Wrapping ``likelihood``, ``cumulative_intensity`` and
-    # ``intensity`` ensures the MLP runs once per call instead of once per
-    # numerical-CI grid point (~100×).
-    #
-    # The cache must be primed on the SCALED batch: the public shells here take
-    # native times, but the base methods run the core on ``_scaled_ts(ts)``, so the
-    # kernel is queried in scaled units.  Priming on native left the (content-keyed)
-    # cache unmatched at ``time_scale != 1`` — the guard then raised on every real
-    # dataset.  ``_prime_kernel_scaled`` scales once, so no contract override repeats
-    # ``_scaled_ts`` at its call site.
 
-    @contextmanager
-    def _prime_kernel_scaled(self, ts: BatchedMVEventData) -> Iterator[None]:
-        """Prime the neural-spline kernel cache on the SCALED batch for one contract call.
+class CovConstBaselineExpKernelHawkesProcess(HawkesProcess):
+    """Hawkes process with a covariate-scaled constant baseline and an exponential kernel.
 
-        ``_scaled_ts`` is deterministic, so the primed content key matches the scaled
-        core's kernel queries (MLP runs once per call instead of once per CI grid point).
-        """
-        with cast(MLPSplineKernelModule, self.kernel).fix_context(self._scaled_ts(ts)):
-            yield
+    .. math::
+        \\lambda_d(t \\mid x) = \\mu_d\\,e^{x^\\top \\beta_d} + \\sum_{i:\\, t_i < t}
+        \\alpha_{d,m_i}\\,\\beta^{\\mathrm{k}}_{d,m_i}\\,e^{-\\beta^{\\mathrm{k}}_{d,m_i}(t - t_i)}
 
-    def likelihood(self, ts, T=None, *, log: bool = True):  # type: ignore[override]
-        with self._prime_kernel_scaled(ts):
-            return super().likelihood(ts, T, log=log)
+    ``x`` is the encoded covariate vector of the sequence; without covariates it is 0 and the
+    process equals :class:`ConstBaselineExpKernelHawkesProcess`. The covariates act on the
+    baseline only, so the cumulative intensity stays closed-form.
 
-    def cumulative_intensity(self, T, ts, T_low=None, ci_config=None):  # type: ignore[override]
-        with self._prime_kernel_scaled(ts):
-            return super().cumulative_intensity(T, ts, T_low=T_low, ci_config=ci_config)
+    Args:
+        D: Number of event types.
+        covariates: Encoder of the covariates (also holds the standardisation buffers).
+        baseline_params: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+        kernel_params: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+        seed: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+        terminating: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+        dataset_stats: As in :class:`ConstBaselineExpKernelHawkesProcess`.
+    """
 
-    def intensity(self, t, ts):  # type: ignore[override]
-        with self._prime_kernel_scaled(ts):
-            return super().intensity(t, ts)
+    def __init__(
+        self,
+        D: int,
+        *,
+        covariates: CovariateEncoder,
+        baseline_params: Optional[ConstantBaselineParams] = None,
+        kernel_params: Optional[ExpKernelParams] = None,
+        seed: Optional[int] = None,
+        terminating: bool = False,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+        dataset_stats: Optional[DatasetStats] = None,
+    ):
+        kernel_seed = _kernel_seed(seed)
+        base = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
+        kernel = ExpKernelModule(D, kernel_params, kernel_seed, dataset_stats=dataset_stats)
+        super().__init__(
+            CovariateBaseline(base, covariates),
+            kernel,
+            D,
+            seed=seed,
+            terminating=terminating,
+            time_scale=time_scale,
+            token_roles=token_roles,
+            ci_config=ci_config,
+            sampling_config=sampling_config,
+        )
+
+
+class LowRankExpKernelHawkesProcess(HawkesProcess):
+    """Hawkes process with a constant baseline and a non-negative low-rank exponential kernel.
+
+    .. math::
+        \\lambda_d(t) = \\mu_d + \\sum_{i:\\, t_i < t} (UV^\\top)_{d,m_i}\\,\\beta\\,e^{-\\beta(t - t_i)}
+
+    For many event types: the branching matrix :math:`\\alpha = UV^\\top` is never formed, so
+    memory is :math:`O(Dr)` and the event intensities cost :math:`O(Nr)` per sequence
+    (see :class:`~torchpp.modules.intensity.LowRankExpKernelModule`). One decay rate :math:`\\beta`
+    is shared by all type pairs.
+
+    Parameters (internal time unit): ``baseline.mu`` ``(D,)``, ``kernel.log_U``, ``kernel.log_V``
+    ``(D, rank)``, ``kernel.log_beta`` scalar. :meth:`branching_factors` returns ``(U, V)``;
+    :meth:`branching_matrix` materialises ``UV^T`` only for ``D <= kernel.max_dense_types``.
+
+    Args:
+        D: Number of event types.
+        rank: Number of factors.
+        baseline_params: Initial baseline parameters; random (or data-driven) if ``None``.
+        kernel_params: Initial factors and decay; random (or data-driven) if ``None``.
+        seed: Seed for the parameter initialisation.
+        terminating: Each event type occurs at most once per sequence.
+        dataset_stats: Statistics of the training data for a data-driven initialisation.
+    """
+
+    def __init__(
+        self,
+        D: int,
+        *,
+        rank: int = 8,
+        baseline_params: Optional[ConstantBaselineParams] = None,
+        kernel_params: Optional[LowRankExpKernelParams] = None,
+        seed: Optional[int] = None,
+        terminating: bool = False,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+        dataset_stats: Optional[DatasetStats] = None,
+    ):
+        kernel_seed = _kernel_seed(seed)
+        baseline = ConstantBaselineModule(D, baseline_params, seed=seed, dataset_stats=dataset_stats)
+        kernel = LowRankExpKernelModule(D, rank, kernel_params, kernel_seed, dataset_stats=dataset_stats)
+        super().__init__(
+            baseline,
+            kernel,
+            D,
+            seed=seed,
+            terminating=terminating,
+            time_scale=time_scale,
+            token_roles=token_roles,
+            ci_config=ci_config,
+            sampling_config=sampling_config,
+        )
+
+    def branching_factors(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Non-negative factors ``(U, V)``, each ``(D, rank)``, with ``branching_matrix() = U @ V.T``."""
+        return self.kernel.branching_factors()

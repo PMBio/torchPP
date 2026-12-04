@@ -39,11 +39,12 @@ keys are applied on top.
 configs/
 ├── default_fit.yaml   # base training stack (batching, eval on the first 1000 test sequences)
 ├── default_eval.yaml  # base evaluation stack
-├── demo.yaml          # every field with its default and a one-line comment
-├── model/             # one YAML per model_type (26 files); each names its training family
-├── data/              # the seven benchmark datasets: taxi, stackoverflow, retweet, amazon,
-│                      #   taobao, earthquake, volcano
-├── training/          # classical | neural (picked by the model preset) | smoke (10 steps)
+├── demo.yaml          # every field with a typical value and a one-line comment
+├── model/             # one YAML per model_type (44 files); each names its training family
+├── data/              # the seven benchmark datasets (taxi, stackoverflow, retweet, amazon,
+│                      #   taobao, earthquake, volcano) and the 13 unmarked_* ones,
+│                      #   the synthetic_* ground-truth processes and a meds_example template
+├── training/          # classical | neural | generative (picked by the model preset) | smoke (10 steps) | lbfgs
 ├── eval/              # fast (200 test sequences) | full (all)
 └── wandb/             # disabled (default) | offline | online
 ```
@@ -57,9 +58,21 @@ Each model preset names the training defaults of its family with `training_prese
 | `training/classical` | Poisson and Hawkes models (additive and inhibitive) | 0.1 | 40k steps, 500-step warmup, cosine to lr/100, early stopping (patience 4, eval every 250 steps) |
 | `training/neural` | neural TPPs and the MLP-kernel Hawkes models | 0.01 (weight decay 1e-4) | same |
 
+`training/lbfgs` switches the optimizer to full-batch L-BFGS (`training.optimizer: lbfgs`) for models
+with a closed-form cumulative intensity or density (the Poisson and Hawkes families, `rmtpp`, `fullynn`,
+`neural_spline`, `intensity_free`, ...); stack it after the model
+preset, e.g. `-c default_fit -c model/const_exp_hawkes -c data/synthetic_mv_hawkes -c training/lbfgs`.
+`training.num_steps` then counts outer L-BFGS steps, each up to `training.lbfgs_max_iter` (20)
+iterations with a strong-Wolfe line search, and each iteration evaluates the whole training set, so
+use tens of steps, not thousands. The scheduler, `grad_clip`, `weight_decay` and
+`batching.accumulate_gradients` are ignored (with a warning when set), and a model that integrates
+its intensity numerically is refused with a `ValueError`. Validation, early stopping and the
+best-weights restore work per step as with AdamW. A resume checkpoint records its optimizer and
+cannot be resumed with the other one.
+
 So `-c default_fit -c model/thp -c data/taxi` trains THP with the neural defaults, and no third
-preset is needed. `training/smoke` changes only the length and schedule and keeps the learning
-rate of the family. Any other schedule takes a few `training.*=` overrides (see
+preset is needed. `training/smoke` changes the length and schedule, keeps the learning
+rate of the family, and also caps the splits (500 train, 100 validation and 10 test sequences). Any other schedule takes a few `training.*=` overrides (see
 `configs/demo.yaml`).
 
 The precedence, from lowest to highest, is:
@@ -84,9 +97,28 @@ arch:
     T_factor: 1.25
 ```
 
+A model preset and the Python defaults can differ. `create_model("nhp", D)` and
+`train.py -c model/nhp` use different numbers of numerical integration points (100 versus 20), and
+the spline-baseline presets use `baseline.T_factor: 1.25` where the dataclass default is 1.0. In
+total 17 of the model presets set an `arch` value that differs from the arch dataclass default
+(`T_factor`, `head.num_bins`, `ci.n_points`, `ci.chunk_size`). Results from the command line and from
+the Python API are comparable only when the arch fields are set explicitly. A test
+(`tests/unit/test_preset_defaults_pinned.py`) lists the differences, so a new one has to be added on
+purpose.
+
+Neither the presets nor the defaults are the settings of the paper
+([Flexible Intensities Matter](https://arxiv.org/abs/2611.06348)). Its runs set the integration points,
+knot counts and `T_factor` per model and dataset; the settings of every run are in
+`paper/checkpoints_manifest.csv` on the
+[`neurips2026`](https://github.com/PMBio/torchPP/tree/neurips2026) branch, which holds the code to
+reproduce the paper.
+
+String-valued fields with a fixed set of values (`training.optimizer`, `training.scheduler_type`,
+`batching.truncation_strategy`) are checked when the config is loaded and again when `fit` starts.
+
 `data/<name>.yaml` sets `dataset_type` and the `dataset:` dict that the loader for that type
 expects. The registered loaders and their schemas are in
-[`torchpp/training/dataset_registry.py`](../torchpp/training/dataset_registry.py).
+[`torchpp/data/registry.py`](../torchpp/data/registry.py).
 
 ## Stacking presets
 
@@ -131,7 +163,7 @@ source for the complete schema and the docstring of each field.
 | `dataset.context_types` | Optional list of type indices read as history but never predicted. Overrides the `context_types` of the dataset's `default_token_roles`. |
 | `dataset.ignored_types` | Optional list of type indices excluded from the evaluation targets. Overrides the `ignored_types` of the dataset's `default_token_roles`. |
 | `batching` | `batch_size`, `use_bucket_batching`, `dynamic_batch_size`, `target_total_events`, `max_sequence_length`, `truncation_strategy`. |
-| `training` | `num_steps`, `learning_rate`, `weight_decay`, `eval_freq`, `scheduler_type`, `grad_clip`, `early_stopping_patience`. |
+| `training` | `optimizer` (`adamw` or `lbfgs`), `lbfgs_max_iter`, `lbfgs_history_size`, `num_steps`, `learning_rate`, `weight_decay`, `objective` (`mle`, `nce`, `score_matching`; `crps` for `quantile_tpp`), `objective_kwargs`, `eval_freq`, `scheduler_type`, `grad_clip`, `early_stopping_patience`. |
 | `arch` | The architecture of `model_type`. Its fields depend on the model (see [Architecture fields](#architecture-fields)). |
 | `eval` | `limit_test_size`, `compute_marginal_type`, `eval_batch_size`, `integrate_marginal_via_grid`, `grid_points_per_unit_time`. |
 | `wandb` | `enable`, `project`, `entity`, `run_name`, `mode`. |
@@ -165,16 +197,36 @@ The following sections are present only in the models built from the correspondi
 |---|---|---|
 | `arch.baseline` | spline / piecewise baselines (`spline_*`, `piecewise_*`, `inhibitive_spline_*`) | `num_knots` (5), `T_factor` (1.0): extent = `T_factor × sequence_time_p95` |
 | `arch.kernel` | spline / piecewise kernels (`*_spline_hawkes`, `const_piecewise_hawkes`) | `num_knots` (4), `T_factor` (5.0): extent = `T_factor × inter_event_time_p95`, `knot_schedule` (`geometric`), `knot_power` (2.0) |
+| `arch.kernel` | `lowrank_exp_hawkes` | `rank` (8): number of non-negative factors of the branching matrix |
 | `arch.kernel` | `inhibitive_spline_mlp_hawkes` | `emb_dim` (32), `time_emb_dim` (32), `n_hidden` (64), `n_layers` (2) |
 | `arch.kernel` | `inhibitive_spline_mlpspline_hawkes` | the spline-kernel fields plus `emb_dim`, `n_hidden`, `n_layers` |
-| `arch.clamping_fn` | `inhibitive_*` | `softplus` (default), `relu`, `exp` |
+| `arch.link` | `inhibitive_*` | `softplus` (default), `relu`, `exp` (`clamping_fn` is a deprecated alias) |
 | `arch.encoder` | `neural_*`, `thp`, `sahp` | `n_layers` (4), `n_heads` (4), `n_embd` (64), `dropout` (0.1) |
-| `arch.encoder` | `intensity_free` | the transformer fields plus `type` (`gru` or `transformer`) |
+| `arch.encoder` | `intensity_free`, `quantile_tpp` | the transformer fields plus `type` (`gru` or `transformer`) |
 | `arch.encoder` | `attnhp` | the transformer fields plus `time_emb_dim` (16), `use_layer_norm` (false) |
-| `arch.encoder` | `nhp` | `hidden_dim` (64) |
+| `arch.encoder` | `nhp` | `hidden_dim` (64), `bos_event` (true; with an origin, run a `<bos>` event through the cell at time 0) |
+| `arch.encoder` | `odetpp` | `hidden_dim` (32), `func_hidden` (64), `func_layers` (2), `max_step` (0.25, RK4 step in scaled time), `max_steps` (32, cap per interval) |
+| `arch.encoder` | `s2p2` | `hidden_dim` (32), `state_dim` (32), `n_layers` (2), `input_dependent` (false), `act_func` (`full_glu` or `gelu`), `dropout` (0.0), `pre_norm` (true), `post_norm` (false) |
+| `arch.encoder` | `mamba_hawkes` | `n_embd` (32), `n_layers` (2), `d_state` (16), `d_conv` (4), `expand` (2), `delta_mode` (`time`, `selective` or `time_selective`), `zoh` (true), `delta_floor` (`learned` or `none`), `dropout` (0.0) |
+| `arch.encoder` | `local_thp` | `n_embd` (32, even), `n_layers` (2), `n_heads` (4), `window` (32: preceding events each event attends to), `dropout` (0.0) |
+| `arch.encoder` | `anhn` | `hidden_dim` (32) |
+| `arch.encoder` | `rmtpp`, `fullynn` | GRU: `n_embd` (32), `n_layers` (1), `dropout` (0.0) |
 | `arch.head` | `neural_spline`, `neural_piecewise_constant` | `num_bins` (4), `T_factor` (5.0), `knot_schedule`, `knot_power`, and for `neural_spline` also `smoothness_reg` (0.0) |
 | `arch.head` | `neural_mlp` | `n_hidden` (128), `n_layers` (2), `time_emb_dim` (null → the encoder's `n_embd`) |
 | `arch.head` | `intensity_free` | `num_mix_components` (8) |
+| `arch.head` | `quantile_tpp` | `num_bins` (8), `tail_start` (0.95): probability level where the spline hands over to the exponential tail |
+| `arch.head` | `rmtpp` | `w_init` (0.1): initial time slope |
+| `arch.head` | `fullynn` | `n_hidden` (32): width of the monotone network per type |
+| `arch.head` | `s2p2` | `bias` (true) |
+| `arch.head` | `anhn` | `n_heads` (2, divides `hidden_dim`), `dropout` (0.0, on the attention weights) |
+| `arch.head` | `odetpp` | `readout` (`linear` or `mlp`), `readout_hidden` (64) |
+| flat fields | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion` | `t_max` and `n_max` / `max_len` (null: from the training data; `point_set_diffusion` also `mean_count`, `backbone` (`transformer`, `mamba`, `local_attention`) and `window`) plus the model's own fields (`forecast_window` or `horizon` for the window; see `torchpp/training/arch.py`) |
+| flat fields | `ufm_tpp` | `n_forecast` (20), `steps` (10), `embed_dim`, `hidden_size`, `denoiser_width`, `denoiser_layers`, `alpha`, `base_rate`, `iet_scale` (null: training mean gap), `position_embedding` (a deviation from the paper) |
+
+The values a generative model takes from the training data where the field is null (`t_max`, `n_max` /
+`max_len`, `mean_count`, `iet_scale`) are recorded in the saved arch, so `load_model(path, **overrides)` and
+`create_model(..., arch=<saved arch>, load_path=...)` rebuild the model without dataset statistics
+(`create_model` takes the arch you pass; it does not read it from the checkpoint).
 
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the
 same structure as a dict (`arch={"kernel": {"num_knots": 8}}`) or as the model's config

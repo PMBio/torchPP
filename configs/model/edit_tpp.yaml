@@ -1,0 +1,23 @@
+# EdiTPP (Luedke, Lienen, Kollovieh, Guennemann; ICLR 2026): unmarked edit-based flow matching
+# (insert / delete / substitute CTMC from Poisson noise); generative, no likelihood (docs/models.md).
+# Defaults are the paper's shared hyperparameters (Table 5). t_max and max_len default to the training
+# data. Pair it with the data option `split_protocol: editpp`. Evaluation uses EMA weights; install numba
+# to speed up the alignment of noise and data.
+model_type: edit_tpp
+training_preset: generative   # training/generative.yaml
+arch:
+  t_max: null
+  max_len: null
+  hidden_size: 64
+  num_layers: 2
+  num_heads: 4
+  num_head_layers: 1
+  n_ins_bins: 64
+  n_sub_bins: 64
+  delta: 0.01
+  max_log_lambda: 32.0
+  noise_rate: 1.0
+  kappa: cosine
+  num_steps: 100
+  ema_beta: 0.9999
+  per_sequence_mean: true

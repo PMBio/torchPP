@@ -15,7 +15,7 @@ from __future__ import annotations
 import torch
 
 import torchpp.modules.nn.encoder as encoder_mod
-import torchpp.tpp.neural as neural_mod
+import torchpp.modules.nn.heads as heads_mod
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder
 from torchpp.tpp.neural import NHPProcess
 from torchpp.utils.event_data import BatchedMVEventData
@@ -40,7 +40,7 @@ def _build_nhp(D=5, hidden=16, seed=0, weight_scale=1.0, log_beta=None):
                 for p in model.parameters():
                     p.mul_(weight_scale)
             if log_beta is not None:
-                model.softplus.log_beta.fill_(log_beta)
+                model.head.softplus.log_beta.fill_(log_beta)
     return model
 
 
@@ -83,15 +83,15 @@ def test_normal_batch_unchanged_vs_unguarded():
 
     # Disable the two tunable bounds; the log_beta clamp is an identity here
     # (log_beta = 0 > -30), so this is the unguarded computation.
-    assert model.softplus.log_beta.min().item() > -30.0
-    orig_int = neural_mod._NHP_INTENSITY_MAX
+    assert model.head.softplus.log_beta.min().item() > -30.0
+    orig_int = heads_mod._CTLSTM_INTENSITY_MAX
     orig_state = encoder_mod._CT_LSTM_STATE_BOUND
     try:
-        neural_mod._NHP_INTENSITY_MAX = float("inf")
+        heads_mod._CTLSTM_INTENSITY_MAX = float("inf")
         encoder_mod._CT_LSTM_STATE_BOUND = float("inf")
         ll_prefix = model.likelihood(batch)
     finally:
-        neural_mod._NHP_INTENSITY_MAX = orig_int
+        heads_mod._CTLSTM_INTENSITY_MAX = orig_int
         encoder_mod._CT_LSTM_STATE_BOUND = orig_state
 
     assert torch.equal(ll_fixed, ll_prefix)

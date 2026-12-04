@@ -39,3 +39,7 @@ profiler_logs/
 
 # Jupyter
 .ipynb_checkpoints/
+/benchmark_results/
+site/
+.cache/
+notebooks_executed/

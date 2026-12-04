@@ -343,7 +343,7 @@ class TestDefaultsComposition:
     def test_every_model_preset_has_a_training_preset(self):
         for path in sorted((CONFIGS_DIR / "model").glob("*.yaml")):
             cfg = load_config(FitConfig, argv=["-c", "default_fit", "-c", f"model/{path.stem}"], configs_dir=CONFIGS_DIR)
-            assert cfg.training.learning_rate in (0.1, 0.01), path.stem
+            assert cfg.training.learning_rate in (0.1, 0.01, 5.0e-4), path.stem  # classical, neural, generative
 
     def test_training_preset_precedence(self):
         """model default < any -c training/... (before or after the model) < key=value."""

@@ -23,6 +23,7 @@ import torch.nn as nn
 
 from torchpp.utils.event_data import BatchedMVEventData, bos_time
 from .encoder import SequenceEncoder
+from torchpp.modules.time_encoding import interleave_sin_cos, sinusoidal_div_term
 
 
 def _attention(query, key, value, mask, dropout=None):
@@ -99,6 +100,8 @@ class AttNHPEncoder(SequenceEncoder):
         use_norm: bool = False,
         has_origin: bool = False,
     ):
+        if d_time % 2 != 0:
+            raise ValueError(f"d_time must be even, got {d_time}.")
         super().__init__(n_embd=d_model + d_time, num_event_types=num_event_types)
         self.d_model = d_model
         self.d_time = d_time
@@ -111,8 +114,7 @@ class AttNHPEncoder(SequenceEncoder):
         self.has_origin = bool(has_origin)
         self.prepends_origin = False
         self.type_emb = nn.Embedding(num_event_types + 1, d_model)
-        div_term = torch.exp(torch.arange(0, d_time, 2) * -(math.log(10000.0) / d_time)).reshape(1, 1, -1)
-        self.register_buffer("div_term", div_term)
+        self.register_buffer("div_term", sinusoidal_div_term(d_time).reshape(1, 1, -1))
         self.heads = nn.ModuleList(
             [
                 nn.ModuleList(
@@ -137,11 +139,7 @@ class AttNHPEncoder(SequenceEncoder):
         """Sinusoidal temporal embedding. ``time`` (B, S) -> (B, S, d_time)."""
         dtype = self.type_emb.weight.dtype
         time = time.to(dtype)
-        pe = torch.zeros(*time.shape, self.d_time, device=time.device, dtype=dtype)
-        arg = time.unsqueeze(-1) * self.div_term.to(dtype)
-        pe[..., 0::2] = torch.sin(arg)
-        pe[..., 1::2] = torch.cos(arg)
-        return pe
+        return interleave_sin_cos(time.unsqueeze(-1) * self.div_term.to(dtype), dtype=dtype)
 
     def forward(self, ts: BatchedMVEventData) -> torch.Tensor:
         B, L = ts.time_points.shape
@@ -153,11 +151,11 @@ class AttNHPEncoder(SequenceEncoder):
         return torch.cat([type_emb, time_emb], dim=-1)  # (B, L, d_model + d_time)
 
     def _prepend_bos(self, event_emb, ev_times, ev_mask):
-        """Prepend the learned ``<bos>`` event (position 0) strictly before every real event.
+        """Prepend the learned ``<bos>`` origin event (position 0) at time 0.
 
-        ``<bos>`` embedding is ``[bos_emb (d_model); temporal_embedding(t_bos) (d_time)]``,
-        placed at ``t_bos`` (:func:`bos_time`) so the causal event/query masks give it to
-        every real event and query while it attends only to itself.  Returns the augmented
+        ``<bos>`` embedding is ``[bos_emb (d_model); temporal_embedding(0) (d_time)]``. The
+        event and query masks make it visible to every real event and query (also at
+        ``t = 0``) while it attends only to itself.  Returns the augmented
         ``(event_emb, ev_times, ev_mask)`` with sequence length ``L+1``.
         """
         dtype = self.type_emb.weight.dtype
@@ -188,12 +186,15 @@ class AttNHPEncoder(SequenceEncoder):
         dtype = self.type_emb.weight.dtype
         ev_times = ev_times.to(dtype)
         if self.has_origin:
-            # has_origin: prepend a learned <bos> event strictly before the first real event.
+            # has_origin: prepend a learned <bos> origin event at time 0.
             # Every real event and every query then attends to it; it attends only to itself.
             event_emb, ev_times, ev_mask = self._prepend_bos(event_emb, ev_times, ev_mask)
         time_emb = event_emb[..., self.d_model :]  # (B, L, d_time)
         # event -> event: causal, attend to real events at time <= own time (incl. simultaneous)
-        ee = (~(ev_mask.unsqueeze(1) & (ev_times.unsqueeze(1) <= ev_times.unsqueeze(2)))).to(dtype)  # (B, L, L)
+        visible = ev_mask.unsqueeze(1) & (ev_times.unsqueeze(1) <= ev_times.unsqueeze(2))  # (B, L, L)
+        if self.has_origin:
+            visible[:, 0, 1:] = False  # <bos> (at t = 0) attends only to itself
+        ee = (~visible).to(dtype)
 
         kv = []
         emb = event_emb  # carried across heads
@@ -216,7 +217,7 @@ class AttNHPEncoder(SequenceEncoder):
         """
         dtype = self.type_emb.weight.dtype
         Bq, Q = query_times.shape
-        B, L = cache["B"], cache["L"]
+        B = cache["B"]
         f = Bq // B
         query_times = query_times.to(dtype)
         query_time_emb = self.temporal_embedding(query_times)  # (B', Q, d_time)
@@ -224,7 +225,10 @@ class AttNHPEncoder(SequenceEncoder):
         ev_times = cache["ev_times"].repeat_interleave(f, dim=0)  # (B', L)
         ev_mask = cache["ev_mask"].repeat_interleave(f, dim=0)  # (B', L)
         # query -> event: real events strictly before the query time; query -> query: diagonal
-        qe = ~(ev_mask.unsqueeze(1) & (ev_times.unsqueeze(1) < query_times.unsqueeze(2)))  # (B', Q, L)
+        visible = ev_mask.unsqueeze(1) & (ev_times.unsqueeze(1) < query_times.unsqueeze(2))  # (B', Q, L)
+        if self.has_origin:
+            visible[:, :, 0] = True  # the <bos> origin is visible to every query, also at t = 0
+        qe = ~visible
         qq = ~torch.eye(Q, dtype=torch.bool, device=query_times.device).unsqueeze(0).expand(Bq, Q, Q)
         bot = torch.cat([qe, qq], dim=2).to(dtype)  # (B', Q, L+Q)
 

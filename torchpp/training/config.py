@@ -61,6 +61,8 @@ from typing import Any, Dict, List, Optional
 
 from omegaconf import MISSING
 
+from torchpp.training._schema import ConfigError
+
 # Registry helpers re-exported for convenience.
 from torchpp.training.dataset_registry import (  # noqa: F401
     DATASET_REGISTRY,
@@ -97,17 +99,68 @@ class BatchingConfig:
     accumulate_gradients: int = 1
 
 
+#: Valid values of string-valued config fields, keyed by dotted path. Checked by :func:`check_choices` when a
+#: config is loaded and when :func:`~torchpp.training.trainer.fit` starts. (``training.objective`` is
+#: validated by the objective registry; ``wandb.mode`` and ``compile.mode`` are passed through.)
+CHOICES: Dict[str, tuple] = {
+    "training.optimizer": ("adamw", "lbfgs"),
+    "training.scheduler_type": ("step", "cosine", "linear_warmup_cosine", "none"),
+    "batching.truncation_strategy": ("right", "left", "random"),
+}
+
+
+def check_choices(config: Any) -> None:
+    """Raise :class:`~torchpp.training._schema.ConfigError` for a field of :data:`CHOICES` with an invalid value.
+
+    Sections the config does not have are skipped, so it applies to a :class:`FitConfig` and to any config
+    that carries a subset of the sections.
+    """
+    for dotted, choices in CHOICES.items():
+        section, name = dotted.split(".")
+        value = getattr(getattr(config, section, None), name, None)
+        if value is not None and value not in choices:
+            raise ConfigError(
+                f"Unknown {name.replace('_', ' ')} {value!r}; expected one of {list(choices)} (config key '{dotted}')."
+            )
+
+
 @dataclass
 class TrainingConfig:
     """Optimiser and training loop settings."""
 
     num_steps: int = MISSING
-    """Number of gradient steps. Must be set in a YAML preset."""
+    """Number of optimiser steps. Must be set in a YAML preset. With ``optimizer="lbfgs"`` one
+    step is one outer L-BFGS step of up to ``lbfgs_max_iter`` iterations, each a full pass
+    over the training data."""
 
     learning_rate: float = MISSING
     """Optimiser learning rate. Must be set in a YAML preset."""
 
+    optimizer: str = "adamw"
+    """``adamw`` (mini-batch, default) or ``lbfgs`` (full-batch, strong-Wolfe line search; only for
+    models with a closed-form cumulative intensity). L-BFGS ignores ``scheduler_*``,
+    ``grad_clip``, ``weight_decay`` and ``batching.accumulate_gradients``; ``learning_rate`` is
+    its initial step length (1.0 is the usual choice)."""
+
+    lbfgs_max_iter: int = 20
+    """L-BFGS iterations per outer step (each iteration evaluates the full training objective at
+    least once)."""
+
+    lbfgs_history_size: int = 20
+    """Number of curvature pairs L-BFGS keeps."""
+
     weight_decay: float = 0.0
+
+    objective: str = "mle"
+    """Training objective of intensity-based models: ``mle`` (negative log-likelihood, default),
+    ``nce`` (noise-contrastive estimation) or ``score_matching`` (weighted autoregressive score
+    matching; ``crps`` for ``quantile_tpp``). ``nce`` and ``score_matching`` need no cumulative intensity; validation, early stopping and the
+    reported train log-likelihood stay log-likelihoods. ``mle`` leaves a model that was set to another objective
+    with ``set_objective`` on it. See :mod:`torchpp.tpp.objectives`."""
+
+    objective_kwargs: Dict[str, Any] = field(default_factory=dict)
+    """Keyword arguments of the objective, e.g. ``{num_noise: 5}`` for ``nce``."""
+
     eval_freq: int = MISSING
     """Validation frequency (steps). Must be set in a YAML preset."""
 
@@ -289,7 +342,8 @@ class FitConfig:
     training: TrainingConfig = field(default_factory=TrainingConfig)
     arch: Any = field(default_factory=dict)
     """Architecture of ``model_type``: a nested mapping in YAML, the model's arch config
-    (:mod:`torchpp.training.arch`) after loading. Only that model's fields are accepted."""
+    (:mod:`torchpp.training.arch`) after loading. Only that model's fields are accepted. ``fit`` takes
+    either form: a dict (a hand-built config) contributes only its ``seed``."""
     eval: EvalConfig = field(default_factory=EvalConfig)
     wandb: WandbConfig = field(default_factory=WandbConfig)
     save: SaveConfig = field(default_factory=SaveConfig)
@@ -334,9 +388,12 @@ class StandaloneEvalConfig:
     dataset: dict = field(default_factory=dict)
 
     dataset_module: Optional[str] = None
-    model_module: Optional[str] = None
     """Python module to import before the dataset is resolved (e.g. ``my_pkg.my_data``),
     so a dataset registered with ``@register_dataset`` there can be used from the CLI."""
+
+    model_module: Optional[str] = None
+    """Python module to import before ``model_type`` is resolved (e.g. ``my_pkg.my_model``),
+    so a model registered with ``register_model`` there can be used from the CLI."""
 
     arch: Any = field(default_factory=dict)
     """Architecture fields to change on the checkpoint's model (nested mapping), or the full

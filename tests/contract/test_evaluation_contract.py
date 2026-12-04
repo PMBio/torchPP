@@ -31,7 +31,7 @@ def test_evaluate_tpp_metric_key_contract(model_type):
     data = build_test_data(torch.device("cpu"))
     seqs = [data["seq1"], data["seq2"]]  # ≥2 events each → valid prediction items
 
-    metrics = evaluate_tpp(model, seqs, num_event_types=D, device="cpu", compute_marginals=True)
+    metrics = evaluate_tpp(model, seqs, device="cpu", compute_marginals=True)
     keys = set(metrics)
 
     assert _REQUIRED_KEYS <= keys, f"missing required metrics: {_REQUIRED_KEYS - keys}"

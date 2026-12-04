@@ -1,0 +1,143 @@
+site_name: TorchPP
+site_description: Multivariate temporal point processes in PyTorch
+site_url: https://pmbio.github.io/torchPP/
+repo_url: https://github.com/PMBio/torchPP
+repo_name: PMBio/torchPP
+docs_dir: docs
+exclude_docs: |
+  examples/benchmarks/
+  examples/README.md
+  examples/survival/README.md
+  examples/survival/survival_tools.py
+
+hooks:
+  - scripts/mkdocs_hooks.py
+
+theme:
+  name: material
+  logo: assets/icon.svg
+  favicon: assets/icon-256.png
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - toc.follow
+    - content.code.copy
+    - search.highlight
+
+extra_css:
+  - stylesheets/extra.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+extra_javascript:
+  - https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.js
+
+plugins:
+  - search
+  - mkdocs-jupyter:
+      execute: !ENV [TORCHPP_DOCS_EXECUTE, false]
+      allow_errors: false
+      include_source: true
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [.]
+          options:
+            docstring_style: google
+            docstring_options:
+              warn_missing_types: false
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: false
+            members_order: source
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: false
+            merge_init_into_class: true
+
+nav:
+  - Home: index.md
+  - User guide:
+      - Introduction: introduction.md
+      - Getting started: getting_started.md
+      - Models: models.md
+      - Hawkes structure learning: hawkes_structure_learning.md
+      - Model cards: model_cards.md
+      - Data: data.md
+      - Datasets: datasets.md
+      - Metrics: metrics.md
+      - Benchmark: benchmark.md
+      - Uncertainty: uncertainty.md
+      - Plotting: plotting.md
+      - Configs: configs.md
+  - Developer guide:
+      - Extending: extending.md
+      - Architecture: architecture.md
+      - Notation: notation.md
+  - Notebooks:
+      - notebooks.md
+      - examples/00_tpp_introduction.ipynb
+      - examples/01_quickstart.ipynb
+      - examples/02_fit_evaluate.ipynb
+      - examples/03_intensity_and_sampling.ipynb
+      - examples/04_add_a_model.ipynb
+      - examples/05_neural_piecewise_constant.ipynb
+      - examples/06_compare_models.ipynb
+      - examples/07_model_checking.ipynb
+      - Survival analysis:
+          - examples/survival/01_cox_competing_risks.ipynb
+          - examples/survival/02_spline_hazard.ipynb
+          - examples/survival/03_density_route.ipynb
+          - examples/survival/04_neural_covariates.ipynb
+  - API reference:
+      - api_reference.md
+      - torchpp: api/torchpp.md
+      - torchpp.tpp: api/tpp.md
+      - Heads: api/heads.md
+      - Encoders: api/encoder.md
+      - Intensity modules: api/intensity.md
+      - Covariates: api/covariates.md
+      - Evaluation: api/evaluation.md
+      - Goodness of fit: api/goodness_of_fit.md
+      - Likelihood decomposition: api/ll_decomposition.md
+      - Graph recovery: api/graph_recovery.md
+      - Laplace posterior: api/laplace.md
+      - Forecasting: api/forecast.md
+      - Data: api/data.md
+      - Synthetic data: api/synthetic.md
+      - MEDS: api/meds.md
+      - Benchmark: api/benchmark.md
+      - Training: api/training.md
+      - Run pipeline: api/experiment.md
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn

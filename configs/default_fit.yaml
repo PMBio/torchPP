@@ -4,10 +4,10 @@
 #   model/      one file per model type; it also selects the family's training defaults
 #               (training/classical or training/neural)
 #   data/       a benchmark dataset (taxi, stackoverflow, retweet, amazon, taobao, earthquake, volcano)
-#   training/   classical | neural | smoke
+#   training/   classical | neural | generative | smoke | lbfgs
 #   eval/       fast | full
 #   wandb/      disabled | offline | online
-# Every field with its default and a short explanation: configs/demo.yaml.
+# Every field with a typical value and a short explanation: configs/demo.yaml.
 #
 # Example:
 #   python train.py -c default_fit -c model/spline_exp_hawkes -c data/taxi

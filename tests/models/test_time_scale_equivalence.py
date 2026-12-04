@@ -30,17 +30,15 @@ K = 2.0  # power-of-two scale factor (exact ×/÷)
 ATOL = 1e-4  # generous; scaling bugs are off by a factor of K
 
 # ScaledSoftplus (numerical), closed-form, and density controls; terminating both ways.
-# The three closed-form neural heads (log_linear / spline / piecewise_constant) are
-# included to guard the positive-term cache seam: their ``_sequence_intensities`` must
-# read the content-key-validated cache (``_get_cached_params``) so the native-primed
-# cache is never applied to the scaled relative times — otherwise ll is off by a factor
-# at ``time_scale != 1`` (a bug the earlier omission of these three let through).
+# The three closed-form neural heads (log_linear / spline / piecewise_constant) guard the
+# positive-term path: their ``_sequence_intensities`` read the per-call encoder cache, which
+# must hold the SCALED batch's params — otherwise ll is off by a factor at ``time_scale != 1``.
 #
-# ``inhibitive_spline_mlpspline_hawkes`` guards the *kernel* cache seam: its ``fix_context`` MLP
-# cache is primed on the scaled batch and content-keyed, so the scaled core hits it
-# instead of tripping the wrong-batch guard — the model was uncomputable at ``s != 1``.
+# ``inhibitive_spline_mlpspline_hawkes`` guards the kernel's per-call type table, built on the
+# scaled batch the core queries.
 _MODELS = [
     "nhp",
+    "fullynn",
     "thp",
     "neural_mlp",
     "const_exp_hawkes",
@@ -50,6 +48,15 @@ _MODELS = [
     "neural_spline",
     "neural_piecewise_constant",
     "inhibitive_spline_mlpspline_hawkes",
+    "odetpp",
+    "s2p2",
+    "anhn",
+    "mamba_hawkes",
+    "local_thp",
+    "cov_poisson",
+    "cov_rmtpp",  # covariates set the initial GRU state; they are not time-scaled
+    "cov_intensity_free",
+    "cov_const_exp_hawkes",  # covariates are not time-scaled: the baseline factor is constant in time
 ]
 
 # Distinct event types per sequence (no repeat → valid terminating history) AND at
@@ -69,7 +76,11 @@ _BASE_TYPES = [
 def _batch(scale: float) -> BatchedMVEventData:
     times = [torch.tensor([x * scale for x in seq], dtype=torch.float64) for seq in _BASE_TIMES]
     types = [torch.tensor(seq, dtype=torch.long) for seq in _BASE_TYPES]
-    return BatchedMVEventData(times, types).to("cpu")
+    covariates = {  # read only by the covariate-aware models; never rescaled with time
+        "x": [torch.tensor([0.8], dtype=torch.float64), torch.tensor([-1.1], dtype=torch.float64)],
+        "g": [torch.tensor([2.0], dtype=torch.float64), torch.tensor([1.0], dtype=torch.float64)],
+    }
+    return BatchedMVEventData(times, types, covariates=covariates).to("cpu")
 
 
 def _set_scale(model, s: float) -> None:
@@ -82,6 +93,13 @@ def _set_scale(model, s: float) -> None:
 def test_forward_identity_roundtrip(model_type, terminating):
     """A fixed model at (s=1, τ) and (s=k, k·τ) must agree per the unit table."""
     model = create_model(model_type, terminating=terminating).to("cpu")
+    if model_type in ("cov_rmtpp", "cov_intensity_free"):  # nonzero projection, so the covariates act
+        with torch.no_grad():
+            for p in (model.encoder.h0_weight, model.encoder.h0_bias):
+                p.copy_(torch.linspace(-0.6, 0.6, p.numel()).view_as(p))
+    elif model_type.startswith("cov_"):  # nonzero coefficients, so the covariates act
+        with torch.no_grad():
+            model.baseline.beta.copy_(torch.linspace(-0.6, 0.6, model.baseline.beta.numel()).view_as(model.baseline.beta))
     model.eval()
 
     tsA, tsB = _batch(1.0), _batch(K)

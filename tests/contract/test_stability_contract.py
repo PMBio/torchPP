@@ -15,7 +15,7 @@ from torchpp.utils.event_data import BatchedMVEventData
 
 # transform_params is ill-posed for neural models (history-dependent params);
 # among the archetypes these are the neural backends.
-NEURAL_ARCHETYPES = {"nhp", "intensity_free", "neural_log_linear"}
+NEURAL_ARCHETYPES = {"nhp", "intensity_free", "quantile_tpp", "neural_log_linear"}
 
 
 class TestParameterTransformation:

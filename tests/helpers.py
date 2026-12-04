@@ -13,14 +13,18 @@ import torch
 
 from torchpp.training.config import VALID_MODEL_TYPES
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData
+from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.baseline import (
+    CovariatePoissonProcess,
     PoissonProcess,
     LogLinearPoissonProcess,
     SplinePoissonProcess,
     PiecewisePoissonProcess,
 )
 from torchpp.tpp.hawkes import (
+    CovConstBaselineExpKernelHawkesProcess,
     ConstBaselineExpKernelHawkesProcess,
+    LowRankExpKernelHawkesProcess,
     LogLinearBaselineExpKernelHawkesProcess,
     SplineBaselineExpKernelHawkesProcess,
     PiecewiseBaselineExpKernelHawkesProcess,
@@ -41,12 +45,28 @@ from torchpp.tpp.neural import (
     THPProcess,
     SAHPProcess,
     IntensityFreeProcess,
+    QuantileTPP,
     NHPProcess,
+    ODETPPProcess,
+    S2P2Process,
+    LocalTHPProcess,
+    MambaHawkesProcess,
+    ANHNProcess,
+    FullyNNProcess,
+    RMTPPProcess,
     AttNHPProcess,
     NeuralMLPProcess,
 )
+from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.point_set_diffusion import PointSetDiffusion
+from torchpp.tpp.edit_tpp import EditTPP
+from torchpp.tpp.eventflow import EventFlow
+from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.modules.nn.transformer import TransformerConfig
-from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder
+from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder, ODEEncoder
+from torchpp.modules.nn.s2p2 import S2P2Encoder
+from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
+from torchpp.modules.nn.anhn import ANHNEncoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 
 
@@ -102,10 +122,18 @@ _CI_METHOD_FORCED_MODEL_TYPES = {
 # Model matrix
 # =============================================================================
 
-# Single source of truth: the full matrix is exactly VALID_MODEL_TYPES, so any
-# model added to the registry is automatically exercised (``_BUILDERS`` below must
-# grow a matching entry — importing this module fails on a missing type).
-MODEL_TYPES = list(VALID_MODEL_TYPES)
+# Generative family (``GenerativeTPP``): unmarked (D = 1), no likelihood, intensity or
+# per-event density; trained through ``loss`` and evaluated on samples. The generic fans
+# below (likelihood, density, CI and termination contracts, the registry smoke test) assume
+# an autoregressive model and an event-type count D = 3, so they run over MODEL_TYPES, which
+# leaves this family out. Its tests are tests/unit/tpp/test_{add_thin,eventflow,edit_tpp,point_set_diffusion,ufm_tpp}.py
+# and tests/models/test_generative_models.py.
+GENERATIVE_MODEL_TYPES = {"add_thin", "eventflow", "edit_tpp", "point_set_diffusion", "ufm_tpp"}
+
+# The full registry minus the generative family. Any other model added to the registry is
+# automatically exercised (``_BUILDERS`` below must grow a matching entry for every registered
+# type, generative ones included; importing this module fails on a missing type).
+MODEL_TYPES = [m for m in VALID_MODEL_TYPES if m not in GENERATIVE_MODEL_TYPES]
 
 # Contract archetypes: a representative model per distinct base-class branch.
 # Relation/shape contracts run over THIS set instead of the full model fan;
@@ -131,6 +159,11 @@ ARCHETYPES = [
     "neural_log_linear",
 ]
 
+# Further models that run through the archetype contract suites (the ``archetype`` fixture) but not
+# through the number-preservation snapshot, which is frozen over ``ARCHETYPES``.
+#   quantile_tpp -> density-based; spline quantile function (closed-form inverse) x mark head
+EXTRA_CONTRACT_MODEL_TYPES = ["quantile_tpp"]
+
 # ---------------------------------------------------------------------------
 # Numerical-property families (per-model NUMERICAL tests in tests/models/ use
 # these to skip ill-posed cases). Relation/shape contracts are universal and do
@@ -151,12 +184,16 @@ STEP_INTENSITY_MODEL_TYPES = {
 # marginal mass / CDF boundary (closed-form quantities are correct).
 HEAVY_TAIL_DENSITY_MODEL_TYPES = {
     "intensity_free",
+    "quantile_tpp",
+    "cov_intensity_free",
 }
 
 # No genuine per-type intensities (IntensityFree = shared hazard * p(d|H)), so
 # the partial-termination "CDF -> 1" invariant is ill-posed.
 NO_PER_TYPE_INTENSITY_MODEL_TYPES = {
     "intensity_free",
+    "quantile_tpp",
+    "cov_intensity_free",
 }
 
 # Defective inter-event density at random init: the active-type intensity decays
@@ -171,6 +208,7 @@ DEFECTIVE_CDF_MODEL_TYPES = {
 # far before T=1e6 — finiteness at extreme T is mathematically unsatisfiable.
 DIVERGENT_INTENSITY_MODEL_TYPES = {
     "neural_log_linear",
+    "rmtpp",
 }
 
 # Heads whose parameters ARE the rate (no exp remapping of column 0): the zeros
@@ -215,6 +253,11 @@ def _tiny_transformer(d):
 
 
 # Small test configurations per model_type: (d, seed, terminating) -> model.
+def _cov_encoder() -> CovariateEncoder:
+    """Encoder of the covariate-aware test models (one numeric and one 3-level categorical covariate)."""
+    return CovariateEncoder([CovariateField("x", "numeric"), CovariateField("g", "categorical", num_categories=3)])
+
+
 _BUILDERS = {
     "poisson": lambda d, s, t: PoissonProcess(D=d, seed=s, terminating=t),
     "loglinear_poisson": lambda d, s, t: LogLinearPoissonProcess(D=d, seed=s, terminating=t),
@@ -299,9 +342,65 @@ _BUILDERS = {
     "intensity_free": lambda d, s, t: IntensityFreeProcess(
         GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), num_mix_components=4, terminating=t, seed=s
     ),
+    "quantile_tpp": lambda d, s, t: QuantileTPP(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), num_bins=5, terminating=t, seed=s
+    ),
     "nhp": lambda d, s, t: NHPProcess(ContTimeLSTMEncoder(num_event_types=d, hidden_dim=16), terminating=t, seed=s),
+    "rmtpp": lambda d, s, t: RMTPPProcess(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), terminating=t, seed=s
+    ),
+    "fullynn": lambda d, s, t: FullyNNProcess(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), n_hidden=8, terminating=t, seed=s
+    ),
     "attnhp": lambda d, s, t: AttNHPProcess(
         AttNHPEncoder(num_event_types=d, d_model=16, d_time=8, n_layers=1, n_head=2), terminating=t, seed=s
+    ),
+    "odetpp": lambda d, s, t: ODETPPProcess(
+        ODEEncoder(num_event_types=d, hidden_dim=8, func_hidden=16, max_steps=8), terminating=t, seed=s
+    ),
+    "s2p2": lambda d, s, t: S2P2Process(
+        S2P2Encoder(num_event_types=d, hidden_dim=8, state_dim=8, n_layers=2), terminating=t, seed=s
+    ),
+    "mamba_hawkes": lambda d, s, t: MambaHawkesProcess(
+        MambaEncoder(num_event_types=d, n_embd=16, n_layers=2, d_state=4), terminating=t, seed=s
+    ),
+    "local_thp": lambda d, s, t: LocalTHPProcess(
+        LocalAttentionEncoder(num_event_types=d, n_embd=16, n_layers=2, n_heads=2, window=3), terminating=t, seed=s
+    ),
+    "anhn": lambda d, s, t: ANHNProcess(ANHNEncoder(num_event_types=d, hidden_dim=8), terminating=t, seed=s),
+    "cov_rmtpp": lambda d, s, t: RMTPPProcess(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0, covariates=_cov_encoder()),
+        terminating=t, seed=s,
+    ),
+    "cov_intensity_free": lambda d, s, t: IntensityFreeProcess(
+        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0, covariates=_cov_encoder()),
+        num_mix_components=4, terminating=t, seed=s,
+    ),
+    "cov_poisson": lambda d, s, t: CovariatePoissonProcess(D=d, covariates=_cov_encoder(), seed=s, terminating=t),
+    "cov_const_exp_hawkes": lambda d, s, t: CovConstBaselineExpKernelHawkesProcess(
+        D=d, covariates=_cov_encoder(), seed=s, terminating=t
+    ),
+    "lowrank_exp_hawkes": lambda d, s, t: LowRankExpKernelHawkesProcess(D=d, rank=2, seed=s, terminating=t),
+    # Generative family: unmarked, so ``d`` is ignored (D = 1); small networks.
+    "add_thin": lambda d, s, t: AddThin(
+        max_time=10.0, n_max=8, steps=4, hidden_dims=16, encoder_layer=1, mix_components=2, seed=s, terminating=t
+    ),
+    "eventflow": lambda d, s, t: EventFlow(
+        t_max=10.0, n_max=8, d_model=16, d_ff=32, n_heads=2, n_layers=2, dropout=0.0, num_steps=3,
+        seed=s, terminating=t,
+    ),
+    "edit_tpp": lambda d, s, t: EditTPP(
+        T=10.0, max_len=8, hidden_size=16, num_layers=1, num_heads=2, n_ins_bins=8, n_sub_bins=8,
+        num_steps=3, seed=s, terminating=t,
+    ),
+    "point_set_diffusion": lambda d, s, t: PointSetDiffusion(
+        max_time=10.0, n_max=8, mean_count=6.0, steps=4, hidden_dims=16, encoder_layers=1, n_heads=2, ff_dims=32,
+        mix_components=2, seed=s, terminating=t,
+    ),
+    # Marked: honours ``d``.
+    "ufm_tpp": lambda d, s, t: UFMTPP(
+        num_event_types=d, n_forecast=4, steps=3, embed_dim=8, hidden_size=16, denoiser_width=16, denoiser_layers=2,
+        seed=s, terminating=t,
     ),
 }
 assert set(_BUILDERS) == set(VALID_MODEL_TYPES), sorted(set(VALID_MODEL_TYPES) ^ set(_BUILDERS))

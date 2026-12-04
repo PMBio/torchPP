@@ -4,4 +4,4 @@ model_type: inhibitive_const_exp_hawkes
 training_preset: classical   # training/classical.yaml (overridden by -c training/... and training.*=...)
 
 arch:
-  clamping_fn: softplus
+  link: softplus

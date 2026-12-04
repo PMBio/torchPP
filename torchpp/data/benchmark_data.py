@@ -36,13 +36,13 @@ mean inter-event time).
 """
 
 from pathlib import Path
-from typing import ClassVar, List, Optional, cast
+from typing import ClassVar, Optional, cast
 
 import torch
 
 from ..utils.event_data import MVEventData
 from .base_dataset import TPPDataset
-from ..training.dataset_registry import register_dataset
+from torchpp.data.registry import register_dataset
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +94,7 @@ class BenchmarkDataset(TPPDataset):
     def load(cls, cfg: dict, root: Path, split: str) -> "BenchmarkDataset":
         """Construct a :class:`BenchmarkDataset` from a flat config dict.
 
-        Called by :func:`~torchpp.training.dataset_registry.load_split`.
+        Called by :func:`~torchpp.data.registry.load_split`.
 
         Expected cfg keys:
 
@@ -149,6 +149,7 @@ class BenchmarkDataset(TPPDataset):
 
         sequences: list[MVEventData] = cast(list[MVEventData], torch.load(path, weights_only=False))
 
+        self._split_size = len(sequences)
         if limit_size is not None and limit_size > 0:
             sequences = sequences[:limit_size]
 
@@ -183,6 +184,11 @@ class BenchmarkDataset(TPPDataset):
     @property
     def num_event_types(self) -> int:
         return self._num_event_types
+
+    @property
+    def split_size(self) -> int:
+        """Number of sequences in the split on disk, before ``limit_size`` is applied."""
+        return self._split_size
 
     def __len__(self) -> int:
         return len(self._sequences)

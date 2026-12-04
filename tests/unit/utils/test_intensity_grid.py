@@ -199,7 +199,7 @@ class TestIntensityGrid:
 
 
 def test_build_until_reaches_target_for_low_rate():
-    """build_until must not silently truncate a low-rate process at the fixed chunk cap (audit N2).
+    """build_until must not silently truncate a low-rate process at the fixed chunk cap.
 
     A constant rate λ=0.1 needs ~69 scaled units to reach CDF 0.999, far past the old
     ``chunk_duration=0.1 × max_chunks=100 = 10`` cap; the geometric continuation must extend the grid
@@ -230,3 +230,24 @@ def test_build_until_reaches_target_for_low_rate():
     assert abs(float(mean) - (float(t_start) + 1.0 / rate)) < 0.5, (
         f"grid mean {float(mean):.3f} != analytic {float(t_start) + 1.0 / rate:.3f}"
     )
+
+
+def test_build_until_without_target_grows_to_t_max():
+    """With ``target_cdf=None`` only ``T_max`` ends the grid."""
+    from torchpp.utils.math import IntensityGrid
+    from torchpp.utils.event_data import BatchedMVEventData
+
+    ts = BatchedMVEventData(
+        [torch.tensor([0.5], dtype=torch.float64)], [torch.tensor([0], dtype=torch.long)]
+    ).to(DEVICE)
+    t_start = ts.last_event_time
+
+    def intensity_func(t, ts):
+        return torch.full((*t.shape, 1), 0.1, dtype=torch.float64, device=t.device)
+
+    grid = IntensityGrid.build_until(
+        intensity_func=intensity_func, t_start=t_start, ts=ts, points_per_unit_time=50.0,
+        target_cdf=None, T_max=t_start + 3.0,
+    )
+    assert float(grid.t_grid[0, -1]) == pytest.approx(float(t_start) + 3.0)
+    assert int(grid.row_end[0]) == grid.t_grid.shape[1]

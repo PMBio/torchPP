@@ -44,6 +44,10 @@ def test_log_and_constructor_arguments_are_keyword_only(model_type):
         assert param.kind is inspect.Parameter.KEYWORD_ONLY, f"{cls.__name__}.{name}"
     params = list(inspect.signature(cls.__init__).parameters.values())[1:]
     positional = [p.name for p in params if p.kind is p.POSITIONAL_OR_KEYWORD]
+    if issubclass(cls, torchpp.tpp.base_tpp.GenerativeTPP):
+        # Unmarked (no D), no SamplingConfig modes, no CIConfig; the window extent comes first, by keyword.
+        assert positional == [], f"{cls.__name__}: {positional}"
+        return
     assert positional in (["D"], ["encoder"]), f"{cls.__name__}: {positional}"
     names = {p.name for p in params}
     assert "sampling_config" in names
@@ -71,7 +75,7 @@ def test_direct_model_round_trips_with_non_parameter_settings(tmp_path):
         kernel_num_knots=3,
         baseline_delta_t=0.5,
         kernel_delta_t=0.3,
-        clamping_fn="relu",
+        link="relu",
         ci_config=CIConfig("numerical", "interval", "trapezoidal", 37),
         sampling_config=SamplingConfig(mode="thinning"),
     )
@@ -79,7 +83,7 @@ def test_direct_model_round_trips_with_non_parameter_settings(tmp_path):
     assert type(loaded) is type(model)
     assert loaded.ci_config == model.ci_config
     assert loaded.sampling_config == model.sampling_config
-    assert loaded._init_args["clamping_fn"] == "relu"
+    assert loaded._init_args["link"] == "relu"
     with torch.no_grad():
         assert torch.equal(loaded.likelihood(_batch()), model.likelihood(_batch()))
 

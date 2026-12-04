@@ -209,7 +209,7 @@ def test_no_origin_survival_starts_at_first_event():
     # [0, t₁] gap carries real mass iff T_low is NOT applied — a sharp probe of the window.
     model = create_model("neural_log_linear", seed=2)
     model.eval()
-    with model.fix_context(model._scaled_ts(batch)):
+    with model.conditioned_on(model._scaled_ts(batch)):
         T = torch.tensor([3.0], dtype=torch.float64, device=DEVICE)
         t1 = batch.time_points[:, 0]  # first event time
         ci_from0 = model._cumulative_intensity_scaled(T, model._scaled_ts(batch), T_low=None).sum()
@@ -218,7 +218,7 @@ def test_no_origin_survival_starts_at_first_event():
     assert excluded > 1e-3, "the [0, t₁] zeros-column mass must be nonzero (else the probe is vacuous)"
     # And the likelihood path uses the t₁ lower bound: recompute the scaled LL and check it
     # equals positive − Σ_d Λ_d over [t₁, T] (not over [0, T]).
-    with model.fix_context(model._scaled_ts(batch)):
+    with model.conditioned_on(model._scaled_ts(batch)):
         ll = model._likelihood_scaled(model._scaled_ts(batch), torch.tensor([3.0], dtype=torch.float64, device=DEVICE))
         pos = model._event_log_intensity_sum(model._scaled_ts(batch))
         ll_from_t1 = pos - ci_from_t1
@@ -283,7 +283,7 @@ def test_origin_first_real_event_is_scored_and_survival_from_zero():
     assert int(scored.sum()) == int(batch.event_mask.sum()), "all real (predictable) events scored"
 
     # has_origin uses no T_low: the survival integrates from 0.
-    with model.fix_context(model._scaled_ts(batch)):
+    with model.conditioned_on(model._scaled_ts(batch)):
         T = batch.T_obs.to(torch.float64)
         ci = model._cumulative_intensity_scaled(T, model._scaled_ts(batch), T_low=None)
     assert torch.isfinite(ci).all() and (ci >= 0).all()

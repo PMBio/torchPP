@@ -1,4 +1,5 @@
-# Every configuration field with its value and a one-line explanation.
+# Every configuration field with a typical value and a one-line explanation (the preset values
+# can differ from the dataclass defaults in torchpp/training/config.py).
 # A complete, runnable starting point:
 #   python train.py -c demo                        # Const./Exp Hawkes on Taxi
 #   python train.py -c demo model_type=thp arch.encoder.n_layers=2 training.learning_rate=0.01
@@ -7,9 +8,10 @@
 
 model_type: const_exp_hawkes   # one of VALID_MODEL_TYPES (docs/models.md); alias: hawkes
 device: auto                   # auto | cpu | cuda | cuda:<index>
+model_module: null             # module imported first, to register your own model_type (e.g. my_pkg.model)
 
 # --- data --------------------------------------------------------------------------------
-dataset_type: benchmark        # a registered dataset loader (built in: benchmark)
+dataset_type: benchmark        # a registered dataset loader (built in: benchmark | synthetic | unmarked | meds | event_table)
 dataset_module: null           # module imported first, to register your own dataset (e.g. my_pkg.data)
 dataset:                       # passed to the loader; keys depend on dataset_type
   dataset_name: taxi           # benchmark: taxi | stackoverflow | retweet | amazon | taobao | earthquake | volcano
@@ -41,7 +43,7 @@ arch:
 #     n_hidden: 64
 #     n_layers: 2
 #   kernel:          # inhibitive_spline_mlpspline_hawkes: the spline-kernel fields plus emb_dim, n_hidden, n_layers
-#   clamping_fn: softplus        # inhibitive_* models: softplus | relu | exp
+#   link: softplus               # inhibitive_* models: softplus | relu | exp
 #   encoder:         # neural_*, thp, sahp (shared transformer); intensity_free adds type: gru | transformer
 #     n_layers: 4
 #     n_heads: 4
@@ -68,6 +70,11 @@ training:
   num_steps: 40000             # optimisation steps
   learning_rate: 0.1           # classical models ~0.1, neural models ~0.01
   weight_decay: 0.0            # AdamW weight decay
+  optimizer: adamw             # adamw | lbfgs (full-batch; closed-form cumulative intensity or density only, see training/lbfgs)
+  lbfgs_max_iter: 20           # lbfgs: iterations per outer step
+  lbfgs_history_size: 20       # lbfgs: curvature pairs kept
+  objective: mle               # mle | nce | score_matching | crps (quantile_tpp)
+  objective_kwargs: {}         # keyword arguments of the objective, e.g. {num_noise: 5} for nce
   eval_freq: 250               # validation every N steps
   scheduler_type: linear_warmup_cosine  # step | cosine | linear_warmup_cosine | none
   scheduler_warmup_steps: 500  # linear warmup (linear_warmup_cosine)

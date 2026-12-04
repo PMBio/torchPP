@@ -4,7 +4,7 @@ model_type: inhibitive_spline_exp_hawkes
 training_preset: classical   # training/classical.yaml (overridden by -c training/... and training.*=...)
 
 arch:
-  clamping_fn: softplus
+  link: softplus
   baseline:
     num_knots: 5
     T_factor: 1.25

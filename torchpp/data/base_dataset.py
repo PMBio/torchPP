@@ -63,7 +63,7 @@ class TPPDataset(Dataset, ABC):
     def load(cls, cfg: dict, root: Path, split: str) -> "TPPDataset":
         """Construct a dataset instance from a config dict and a split name.
 
-        Called by :func:`~torchpp.training.dataset_registry.load_split`.
+        Called by :func:`~torchpp.data.registry.load_split`.
         Subclasses receive the ``dataset:`` config block without the shared keys
         ``context_types`` and ``ignored_types``, which the registry handles.
 
@@ -96,7 +96,7 @@ class TPPDataset(Dataset, ABC):
     def token_roles(self) -> TokenRoles:
         """Effective :class:`TokenRoles`: :attr:`default_token_roles` with any per-run
         ``dataset.context_types`` / ``dataset.ignored_types`` override applied by
-        :func:`~torchpp.training.dataset_registry.load_split`."""
+        :func:`~torchpp.data.registry.load_split`."""
         return getattr(self, "_token_roles_override", None) or self.__class__.default_token_roles
 
     @token_roles.setter
@@ -107,7 +107,7 @@ class TPPDataset(Dataset, ABC):
 class LimitedDataset(TPPDataset):
     """The first ``n`` sequences of another dataset; every other attribute is forwarded.
 
-    Used by :func:`~torchpp.training.dataset_registry.load_split` for the ``limit_*_size``
+    Used by :func:`~torchpp.data.registry.load_split` for the ``limit_*_size``
     keys of datasets whose loader does not apply them itself.
     """
 

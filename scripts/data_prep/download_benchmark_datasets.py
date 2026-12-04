@@ -6,7 +6,7 @@ Download the standard TPP benchmark datasets and convert them to the TorchPP MVE
 All datasets are available on HuggingFace under the `easytpp` organisation:
   https://huggingface.co/easytpp
 
-Datasets (HF identifier → num_event_types):
+The script downloads these datasets (HF identifier → num_event_types):
   easytpp/taxi          →  10
   easytpp/stackoverflow → 22
   easytpp/retweet       →   3
@@ -14,7 +14,6 @@ Datasets (HF identifier → num_event_types):
   easytpp/taobao        → 17  (json files fetched directly, times stored in float64; see below)
   easytpp/earthquake    →  7
   easytpp/volcano       →  1
-  easytpp/synthetic     →  3  (generated from Hawkes process simulation)
 
 For datasets not on HuggingFace use the Google Drive links published in the EasyTPP README:
   https://drive.google.com/drive/u/0/folders/1f8k82-NL6KFKuNMsUwozmbzDSFycYvz7
@@ -230,6 +229,29 @@ def load_from_pkl(pkl_dir: Path, num_types: int, out_dir: Path, dtype: torch.dty
         print(f"    {split}: {len(sequences)} sequences → {out_path}")
 
 
+# ── Download of one named dataset ─────────────────────────────────────────────
+
+
+def fetch_benchmark(name: str, out_dir: Path, dtype: torch.dtype | None = None):
+    """Download the named dataset from HuggingFace and write ``{train,dev,test}.pt`` to ``out_dir``.
+
+    Args:
+        name: Key of :data:`DATASETS`.
+        out_dir: Per-dataset output directory (``<root>/benchmarks/<name>``); created if absent.
+        dtype: Time dtype of the stored splits (default: float64 for taobao, float32 otherwise).
+    """
+    hf_id, num_types = DATASETS[name]
+    dtype = JSON_DATASETS.get(name, torch.float32) if dtype is None else dtype
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"\n[{name}] num_event_types={num_types}")
+    if name in JSON_DATASETS:
+        json_dir = out_dir / "json"
+        download_json(hf_id, name, json_dir)
+        load_from_json(json_dir, num_types, out_dir, dtype=dtype)
+    else:
+        load_from_hf(hf_id, num_types, out_dir, dtype=dtype)
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 
@@ -306,16 +328,7 @@ def main():
 
     # ── Case 2: HuggingFace downloads ────────────────────────────────────────
     for name in args.datasets:
-        hf_id, num_types = DATASETS[name]
-        out_dir = DATA_DIR / name
-        out_dir.mkdir(parents=True, exist_ok=True)
-        print(f"\n[{name}] num_event_types={num_types}")
-        if name in JSON_DATASETS:
-            json_dir = out_dir / "json"
-            download_json(hf_id, name, json_dir)
-            load_from_json(json_dir, num_types, out_dir, dtype=dtype_for(name))
-        else:
-            load_from_hf(hf_id, num_types, out_dir, dtype=dtype_for(name))
+        fetch_benchmark(name, DATA_DIR / name, dtype=dtype_for(name))
 
     print("\nDone.")
 

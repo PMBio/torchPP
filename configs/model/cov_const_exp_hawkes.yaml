@@ -1,0 +1,4 @@
+# Hawkes process with a covariate-scaled constant baseline mu_d * exp(x . beta_d) + exponential kernel.
+# Name the covariates of your data under arch.covariates.fields (see cov_poisson.yaml).
+model_type: cov_const_exp_hawkes
+training_preset: classical   # training/classical.yaml (overridden by -c training/... and training.*=...)

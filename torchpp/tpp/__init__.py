@@ -8,12 +8,20 @@ from torchpp.tpp.base_tpp import (
     AutoregressiveTPP,
     CIConfig,
     DensityBasedTPP,
+    GenerativeTPP,
     IntensityBasedTPP,
     Sample,
     SamplingConfig,
     TemporalPointProcess,
 )
+from torchpp.tpp.objectives import ObjectiveSpec, register_objective
+from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.edit_tpp import EditTPP
+from torchpp.tpp.point_set_diffusion import PointSetDiffusion
+from torchpp.tpp.eventflow import EventFlow
+from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.tpp.baseline import (
+    CovariatePoissonProcess,
     BaselineTPP,
     LogLinearPoissonProcess,
     PiecewisePoissonProcess,
@@ -21,7 +29,9 @@ from torchpp.tpp.baseline import (
     SplinePoissonProcess,
 )
 from torchpp.tpp.hawkes import (
+    CovConstBaselineExpKernelHawkesProcess,
     ConstBaselineExpKernelHawkesProcess,
+    LowRankExpKernelHawkesProcess,
     ConstBaselinePiecewiseKernelHawkesProcess,
     ConstBaselineSplineKernelHawkesProcess,
     HawkesProcess,
@@ -39,16 +49,23 @@ from torchpp.tpp.hawkes import (
 from torchpp.tpp.neural import (
     AttNHPProcess,
     IntensityFreeProcess,
+    LocalTHPProcess,
+    MambaHawkesProcess,
+    QuantileTPP,
     NeuralLogLinearProcess,
     NeuralMLPProcess,
-    NeuralParametrizedTPP,
     NeuralPiecewiseConstantProcess,
     NeuralPoissonProcess,
     NeuralSplineProcess,
+    NeuralTPP,
     NHPProcess,
+    ODETPPProcess,
+    S2P2Process,
+    ANHNProcess,
+    FullyNNProcess,
+    RMTPPProcess,
     SAHPProcess,
     THPProcess,
-    TransformerParametrizedTPP,
 )
 
 __all__ = [
@@ -57,14 +74,16 @@ __all__ = [
     "AutoregressiveTPP",
     "IntensityBasedTPP",
     "DensityBasedTPP",
+    "GenerativeTPP",
     "CIConfig",
     "SamplingConfig",
+    "ObjectiveSpec",
+    "register_objective",
     "Sample",
     "BaselineTPP",
     "HawkesProcess",
     "InhibitiveHawkesProcess",
-    "NeuralParametrizedTPP",
-    "TransformerParametrizedTPP",
+    "NeuralTPP",
     # Poisson processes
     "PoissonProcess",
     "LogLinearPoissonProcess",
@@ -72,6 +91,7 @@ __all__ = [
     "PiecewisePoissonProcess",
     # Hawkes processes
     "ConstBaselineExpKernelHawkesProcess",
+    "LowRankExpKernelHawkesProcess",
     "LogLinearBaselineExpKernelHawkesProcess",
     "SplineBaselineExpKernelHawkesProcess",
     "PiecewiseBaselineExpKernelHawkesProcess",
@@ -92,7 +112,24 @@ __all__ = [
     "NeuralMLPProcess",
     "THPProcess",
     "SAHPProcess",
+    "MambaHawkesProcess",
+    "LocalTHPProcess",
     "IntensityFreeProcess",
+    "QuantileTPP",
     "NHPProcess",
+    "FullyNNProcess",
+    "RMTPPProcess",
     "AttNHPProcess",
+    "ODETPPProcess",
+    "S2P2Process",
+    "ANHNProcess",
+    # Generative (non-autoregressive, unmarked; no likelihood)
+    "AddThin",
+    "EventFlow",
+    "EditTPP",
+    "PointSetDiffusion",
+    "UFMTPP",
+    # Covariate-aware
+    "CovariatePoissonProcess",
+    "CovConstBaselineExpKernelHawkesProcess",
 ]

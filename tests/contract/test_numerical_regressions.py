@@ -447,13 +447,19 @@ def _spike_model():
 
 def test_thinning_bound_contains_the_knots_of_a_spline_kernel():
     """The bound scan includes the kernel's knots, so a peak narrower than the scan grid
-    (height 5 at lag 3, width 0.1) is still dominated."""
+    (height 5 at lag 3, width 0.1) is dominated in the window that contains it."""
     model = _spike_model()
     ts = _batch(_seq([0.0], [0]))
+    cfg = SamplingConfig(mode="thinning")
     t = model._forecast_origin(ts)
     with torch.no_grad():
-        lam_bar, _ = model._thinning_upper_bound(ts, t, SamplingConfig(mode="thinning"))
+        for _ in range(200):  # the window length adapts to the rate; walk to the window holding lag 3
+            lam_bar, window_end = model._thinning_upper_bound(ts, t, cfg)
+            if float(window_end) >= 3.0:
+                break
+            t = window_end
         peak = model._intensity_scaled(torch.tensor([[3.0]], dtype=DT), ts).sum()
+    assert float(window_end) >= 3.0 and float(t) <= 3.0
     assert float(lam_bar) >= float(peak)
 
 

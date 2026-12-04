@@ -7,36 +7,37 @@ on each inter-event interval (closed-form or numerically integrated).
 
 Class hierarchy
 ---------------
-NeuralEncoderMixin
-    Owns a :class:`~torchpp.modules.nn.encoder.SequenceEncoder`, the per-batch parameter
-    cache (``prepare_batch`` / ``clear_batch`` / ``fix_context``) and the causal lookup of
-    the parameters valid at a query time (``_get_params_at_time``, ``_get_params_at_queries``).
+NeuralTPP
+    Any :class:`~torchpp.modules.nn.encoder.SequenceEncoder` plus any
+    :class:`~torchpp.modules.nn.heads.IntensityHead`; implements every intensity hook once.
+    The named models are fixed encoder/head pairs: ``NeuralPoissonProcess``,
+    ``NeuralLogLinearProcess``, ``NeuralSplineProcess``, ``NeuralPiecewiseConstantProcess``,
+    ``NeuralMLPProcess``, ``THPProcess``, ``SAHPProcess`` (transformer encoder), ``NHPProcess``
+    (continuous-time LSTM encoder) and ``RMTPPProcess`` (GRU encoder).
 
-NeuralParametrizedTPP (NeuralEncoderMixin, IntensityBasedTPP)
-    Encoder-based intensity models. A subclass implements four hooks:
-      - ``_get_params(ts)`` → ``(B, L, ...)`` head parameters from the encoder context.
-      - ``_intensities_at_queries(query_times, ts)`` → ``(B, Q, D)`` intensity at query times.
-      - ``_interval_ci_from_params(params, t_lo, t_hi)`` → closed-form integral over one
-        interval (closed-form heads only; numerical heads use quadrature instead).
-      - ``_sequence_intensities(ts)`` → ``(B, L, D)`` intensity at every event in one pass.
+AttNHPProcess
+    Its attention depends on the query time, so the intensity cannot be written as a head of
+    a per-event state; it implements the intensity hooks itself.
 
-TransformerParametrizedTPP (NeuralParametrizedTPP)
-    Builds a :class:`~torchpp.modules.nn.transformer.TransformerEncoder` from a
-    :class:`~torchpp.modules.nn.transformer.TransformerConfig` (or ``D=``). The
-    transformer models (``NeuralPoissonProcess``, ``THPProcess``, …) inherit from it;
-    ``NHPProcess`` and ``AttNHPProcess`` take their own encoders, and
-    ``IntensityFreeProcess`` combines the mixin with ``DensityBasedTPP``.
+IntensityFreeProcess
+    Models the inter-event-time density directly (a ``DensityBasedTPP``).
+
+Both families share a private encoder mixin (``_NeuralEncoderMixin``): the encoder, the
+per-call parameter cache and the causal lookup of the parameters valid at a query time.
 
 Parameter layout
 ----------------
 ``_full_params(ts)`` returns a tensor of shape ``(B, L+1, ...)``:
-  - Column 0        : a zeros no-history column (no learned prior)
+  - Column 0        : the no-history column. For an encoder with an origin
+                      (``prepends_origin``) it is the encoder's state at time 0 (a processed ``<bos>``
+                      event, or a zero or initial state); otherwise zeros (no learned prior)
   - Column 1..L     : parameters predicted from encoder context positions 0..L-1
+                      (``prepends_origin``: the encoder emits all L+1 columns itself)
 
-When computing intensities at event position l, we use column l.  With an origin
-(``<bos>`` at t=0) the first real event lands in column 1 = ``encoder(<bos>)`` and
-column 0 spans only the zero-width ``[0, t_bos]`` interval; without an origin the
-first event is conditioned on (dropped), so column 0 is never scored or integrated.
+When computing intensities at event position l, we use column l.  With an origin the first
+real event is scored with column 0, which governs ``[0, t_1]``; without an origin the
+first event is conditioned on (dropped), so column 0 is never scored; it is integrated only for a
+row without events (the survival over ``[0, T_obs]``).
 
 Causal conventions
 ------------------
@@ -53,31 +54,40 @@ for any query time, including within simultaneous event blocks.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
-from typing import Iterator, Optional, Sequence
+from typing import Mapping, Optional
 
 import torch
 
-from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
+from ..utils.cache_scope import cache_scope, cached
+from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles, single_batch
 from .base_tpp import CIConfig, DensityBasedTPP, IntensityBasedTPP, SamplingConfig
-from ..utils.math import LinearSpline, PiecewiseConstant, loglinear_cumulative_intensity
-from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, ContTimeLSTMCell
+from .objectives import ObjectiveSpec
+from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, ODEEncoder
 from ..modules.nn.attnhp import AttNHPEncoder
+from ..modules.nn.s2p2 import S2P2Encoder, S2P2Head
+from ..modules.nn.anhn import ANHNEncoder, ANHNHead
+from ..modules.nn.rq_quantile import RQSplineQuantileDistribution, rq_spline_params
+from ..modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from ..modules.nn.lognormal_mixture import (
     LogNormalMixtureDistribution,
     clamp_preserve_gradients,
 )
 
-from ..modules.nn.transformer import (
-    TransformerConfig,
-    TransformerEncoder,
-    PoissonHead,
+from ..modules.nn.transformer import TransformerConfig, TransformerEncoder
+from ..modules.nn.heads import (
+    CTLSTMHead,
+    FullyNNHead,
+    IntensityHead,
     LogLinearHead,
-    SplineHead,
-    ScaledSoftplus,
-    THPHead,
+    MLPHead,
+    ODEHead,
+    PiecewiseConstantHead,
+    PoissonHead,
+    RMTPPHead,
     SAHPHead,
-    MLPIntensityHead,
+    ScaledSoftplus,
+    SplineHead,
+    THPHead,
 )
 
 
@@ -93,12 +103,6 @@ _MIN_INTER_EVENT_TIME = 1e-8
 _LOG_SCALE_MIN = -5.0
 _LOG_SCALE_MAX = 3.0
 
-# Finite upper bound on the NHP intensity before log / cumulative-intensity.
-# ScaledSoftplus can pass through an arbitrarily large linear pre-activation, so
-# a pathological batch (huge weights) could otherwise emit inf and poison the
-# log/CI.  Far above the healthy range (intensities are O(1e0–1e3)); healthy
-# intensities are untouched.
-_NHP_INTENSITY_MAX = 1e30
 
 
 # ---------------------------------------------------------------------------
@@ -117,25 +121,39 @@ def _resolve_transformer_config(config: Optional[TransformerConfig], D: Optional
     return config
 
 
-class NeuralEncoderMixin(ABC):
+def _gather_cols(full: torch.Tensor, col: torch.Tensor) -> torch.Tensor:
+    """``full[b, col[b, m], ...]``: pick one history column per row.  ``(B, N, ...), (B, M) -> (B, M, ...)``.
+
+    Column ``k`` of a ``(B, L+1, ...)`` tensor is the state after ``k`` events (column 0: none).
+    """
+    B, M = col.shape
+    trailing = full.shape[2:]
+    return full.gather(1, col.view(B, M, *([1] * len(trailing))).expand(B, M, *trailing))
+
+
+def _interval_starts(tp: torch.Tensor) -> torch.Tensor:
+    """Left endpoints of the ``L+1`` inter-event intervals: ``[0, t_1, ..., t_L]``.  ``(B, L) -> (B, L+1)``."""
+    return torch.cat([torch.zeros(tp.shape[0], 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
+
+
+class _NeuralEncoderMixin(ABC):
     """Encoder plumbing shared by the intensity and density neural families.
 
     A standalone mixin (not a base class in its own right): it owns a
     :class:`~torchpp.modules.nn.encoder.SequenceEncoder`, the per-batch parameter
     cache, and the causal parameter-lookup machinery, and forwards construction to
     whatever concrete family base follows it in the MRO (``IntensityBasedTPP`` for
-    :class:`NeuralParametrizedTPP`, ``DensityBasedTPP`` for
+    :class:`_EncoderIntensityTPP`, ``DensityBasedTPP`` for
     :class:`IntensityFreeProcess`).  Inherits :class:`abc.ABC` only so the
     ``_get_params`` hook registers as abstract.
 
     See module docstring for parameter layout and causal conventions.
 
-    Cache management
-    ----------------
-    ``prepare_batch(ts)`` runs the encoder once and caches the full params
-    tensor ``(B, L+1, ...)`` in ``_cached_full_params``.  ``clear_batch()``
-    releases it.  ``_build_integration_grid`` and ``evaluate_at_time`` call
-    prepare/clear automatically so the encoder runs only once per batch.
+    Caching
+    -------
+    Inside a public call (or ``with model.conditioned_on(ts)``) the full params
+    ``(B, L+1, ...)`` of a batch are computed once and reused by every query on
+    that batch (:mod:`torchpp.utils.cache_scope`).
     """
 
     def __init__(
@@ -163,9 +181,6 @@ class NeuralEncoderMixin(ABC):
         )
         self.encoder = encoder
         self._check_origin_encoder()
-        # Cache filled by prepare_batch(), released by clear_batch().
-        self._cached_full_params: Optional[torch.Tensor] = None  # (B, L+1, ...)
-        self._cache_key: Optional[tuple] = None  # (id(ts), time_fingerprint, type_fingerprint)
 
     # ------------------------------------------------------------------
     # Encoding helpers
@@ -174,6 +189,19 @@ class NeuralEncoderMixin(ABC):
     def _encode(self, ts: BatchedMVEventData) -> torch.Tensor:
         """Run the encoder and return ``(B, L, n_embd)`` context embeddings."""
         return self.encoder(ts)
+
+    def _event_starts(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """Start of the interval that ends at each event (last event strictly before it, else 0).  ``(B, L)``."""
+        return _interval_starts(ts.time_points).gather(1, ts.causal_indices)
+
+    def _event_params(self, ts: BatchedMVEventData) -> tuple[torch.Tensor, torch.Tensor]:
+        """Head parameters and ``tau`` at every event: ``(B, L, ...)`` and ``(B, L)``.
+
+        Event ``l`` uses the column of the events strictly before it (simultaneous events
+        share a column); ``tau`` is measured from the last of those events.
+        """
+        params = _gather_cols(self._full_params_cached(ts), ts.causal_indices)
+        return params, ts.time_points - self._event_starts(ts)
 
     # ------------------------------------------------------------------
     # Subclass contract
@@ -206,7 +234,7 @@ class NeuralEncoderMixin(ABC):
         """
         if self._zero_params_have_intensity:
             return
-        if self.has_origin and not getattr(self.encoder, "has_origin", True):
+        if self.has_origin and not getattr(self.encoder, "prepends_origin", False):
             raise ValueError(
                 "token_roles.has_origin=True needs an encoder built with has_origin=True; "
                 f"{type(self.encoder).__name__} was built without an origin. Rebuild the model "
@@ -248,100 +276,13 @@ class NeuralEncoderMixin(ABC):
         col0 = params.new_zeros((B, 1) + params.shape[2:])  # (B, 1, ...) — no-history column
         return torch.cat([col0, params], dim=1)  # (B, L+1, ...)
 
-    # ------------------------------------------------------------------
-    # Cache management
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _batch_cache_key(ts: BatchedMVEventData) -> tuple:
-        """Compute a cheap CONTENT fingerprint for *ts* to validate cache hits.
-
-        Shape plus two time moments and the type sum — deliberately object-identity
-        free: the time-unit shell rebuilds a rescaled batch per public
-        call, so two batches with identical (scaled) content must hit the same cache
-        even though they are distinct objects.  A genuine wrong-batch query has
-        different content, so it misses and recomputes (see ``_get_cached_params``).
-        """
-        tp = ts.time_points
-        return (
-            tuple(tp.shape),
-            tp.sum().item(),
-            (tp * tp).sum().item(),
-            ts.event_types.sum().item(),
-        )
-
-    def prepare_batch(self, ts: BatchedMVEventData) -> None:
-        """Run the transformer on *ts* and cache the full params tensor.
-
-        Call once before a block of ``_intensities_at_queries`` / ``_interval_ci`` calls.
-        Released by ``clear_batch()``.
-        """
-        self._cached_full_params = self._full_params(ts)  # (B, L+1, ...)
-        self._cache_key = self._batch_cache_key(ts)
-
-    def clear_batch(self) -> None:
-        """Release the cached params."""
-        self._cached_full_params = None
-        self._cache_key = None
-
-    @contextmanager
-    def fix_context(self, ts: BatchedMVEventData) -> Iterator[None]:
-        """Context manager that caches transformer params for *ts* for the duration of the block.
-
-        Calls ``prepare_batch(ts)`` on entry and ``clear_batch()`` on exit,
-        even if an exception is raised.  Use this whenever multiple intensity
-        or CI queries against the same batch are needed, to avoid running the
-        transformer repeatedly.
-
-        Example::
-
-            with model.fix_context(batch):
-                intensity = model.intensity(t, batch)
-                ci        = model.cumulative_intensity(T, batch)
-
-        Args:
-            ts: Batched event data that all operations inside the block should use.
-        """
-        self.prepare_batch(ts)
-        try:
-            yield
-        finally:
-            self.clear_batch()
-
-    @contextmanager
-    def prime_for_likelihood(self, ts: BatchedMVEventData) -> Iterator[None]:
-        """Prime the param cache for a base ``likelihood`` call — on the SCALED batch.
-
-        The base ``likelihood`` runs the scaled core, so the content-keyed cache only
-        hits (one ``_full_params`` pass, one pinned dropout mask across the positive and
-        survival terms) when primed on the same scaled batch.  Scaling *here* rather than
-        at each subclass call site removes the "subclass must prime on ``_scaled_ts``"
-        footgun; priming on the native batch would miss at ``time_scale != 1`` and split
-        the two terms across different dropout masks.
-        """
-        with self.fix_context(self._scaled_ts(ts)):
-            yield
-
-    def _get_cached_params(self, ts: BatchedMVEventData) -> Optional[torch.Tensor]:
-        """Return cached params if they match *ts*, else None."""
-        if self._cached_full_params is None:
-            return None
-        if self._cache_key != self._batch_cache_key(ts):
-            # Content mismatch → treat as a miss and let the caller recompute for the
-            # current batch (recomputing is always correct).
-            return None
-        return self._cached_full_params
-
     def _full_params_cached(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Cached ``(B, L+1, ...)`` params if they match *ts* (set by ``prepare_batch``),
-        else a fresh ``_full_params(ts)``.
+        """``(B, L+1, ...)`` params of *ts*, computed once per cache scope.
 
         The single read path behind every intensity/CI/mark query, so the encoder runs
-        at most once per batch.  Guards on ``is not None`` (an empty batch caches a valid
-        size-0 tensor, which is falsy).
+        at most once per batch object within a public call.
         """
-        cached = self._get_cached_params(ts)
-        return cached if cached is not None else self._full_params(ts)
+        return cached(self, "full_params", ts, lambda: self._full_params(ts))
 
     # ------------------------------------------------------------------
     # Param lookup at a scalar query time
@@ -360,7 +301,6 @@ class NeuralEncoderMixin(ABC):
 
         Column 0 = the no-history slot (zeros dummy), column k = context after k events.
 
-        Uses ``_cached_full_params`` when set by ``prepare_batch``.
 
         Args:
             t:  Query times, shape (B,).
@@ -371,15 +311,11 @@ class NeuralEncoderMixin(ABC):
         """
         full_params = self._full_params_cached(ts)
 
-        B = full_params.shape[0]
-
         # Count real events strictly before t[b] in each sequence.
         n_before = ts.count_events_before(t.to(ts.time_points.dtype))  # (B,)
 
         # full_params: (B, L+1, ...) — build index with correct trailing dims.
-        trailing = full_params.shape[2:]
-        idx = n_before.view(B, 1, *([1] * len(trailing))).expand(B, 1, *trailing)
-        return full_params.gather(1, idx).squeeze(1)  # (B, ...)
+        return _gather_cols(full_params, n_before.unsqueeze(1)).squeeze(1)  # (B, ...)
 
     def _full_history_params(self, ts: BatchedMVEventData) -> torch.Tensor:
         """Parameters after ALL real events of each sequence (column ``real_counts``).  ``(B, ...)``.
@@ -388,10 +324,7 @@ class NeuralEncoderMixin(ABC):
         float rounding of ``t_last + ε`` could map back onto ``t_last``.
         """
         full_params = self._full_params_cached(ts)
-        B = full_params.shape[0]
-        trailing = full_params.shape[2:]
-        idx = ts.real_counts.view(B, 1, *([1] * len(trailing))).expand(B, 1, *trailing)
-        return full_params.gather(1, idx).squeeze(1)  # (B, ...)
+        return _gather_cols(full_params, ts.real_counts.unsqueeze(1)).squeeze(1)  # (B, ...)
 
     def _get_params_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """Multi-query analogue of :meth:`_get_params_at_time`.  ``(B, Q)`` -> ``(B, Q, ...)``.
@@ -401,11 +334,8 @@ class NeuralEncoderMixin(ABC):
         ``count_events_before``), vectorised over the query axis.
         """
         full_params = self._full_params_cached(ts)  # (B, L+1, ...)
-        B, Q = query_times.shape
-        trailing = full_params.shape[2:]
         n_before = self._count_events_before_queries(query_times, ts)  # (B, Q)
-        idx = n_before.view(B, Q, *([1] * len(trailing))).expand(B, Q, *trailing)
-        return full_params.gather(1, idx)  # (B, Q, ...)
+        return _gather_cols(full_params, n_before)  # (B, Q, ...)
 
     @staticmethod
     def _count_events_before_queries(query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
@@ -437,19 +367,13 @@ class NeuralEncoderMixin(ABC):
         return torch.where(any_before, mx, torch.zeros_like(mx))
 
 
-class NeuralParametrizedTPP(NeuralEncoderMixin, IntensityBasedTPP):
-    """
-    Abstract base class for encoder-based *intensity* temporal point processes.
+class _EncoderIntensityTPP(_NeuralEncoderMixin, IntensityBasedTPP):
+    """Private base of :class:`NeuralTPP` and :class:`AttNHPProcess`.
 
-    Combines the encoder plumbing (:class:`NeuralEncoderMixin`) with the intensity
-    harness (:class:`IntensityBasedTPP`): the mixin maps event history to per-interval
-    parameters, and this class turns those into the closed-form / numerical cumulative
-    intensity the harness needs.  Concrete subclasses implement ``_get_params``
-    (mixin) plus an intensity hook and, for closed-form heads,
-    ``_interval_ci_from_params``.
-
-    Accepts any :class:`~torchpp.modules.nn.encoder.SequenceEncoder`, so an RNN, LSTM,
-    or Transformer encoder can be swapped in freely.
+    Combines the encoder plumbing (:class:`_NeuralEncoderMixin`) with the intensity family:
+    it gathers each interval's causal parameters and turns them into the closed-form or
+    numerical cumulative intensity. New models use :class:`NeuralTPP` with an
+    :class:`~torchpp.modules.nn.heads.IntensityHead`.
     """
 
     def _interval_ci_from_params(
@@ -506,78 +430,49 @@ class NeuralParametrizedTPP(NeuralEncoderMixin, IntensityBasedTPP):
         tp = ts.time_points.to(lo2.dtype)  # (B, L)
         col = ((tp.unsqueeze(1) <= lo2.unsqueeze(2)) & ts.event_mask.unsqueeze(1)).sum(2)  # (B, M)
         col = col.clamp(max=full.shape[1] - 1)
-        trailing = full.shape[2:]
-        idx = col.view(B, M, *([1] * len(trailing))).expand(B, M, *trailing)
-        params = full.gather(1, idx)  # (B, M, ...)
+        params = _gather_cols(full, col)  # (B, M, ...)
         lo_d = t_lo if t_lo.dim() == 3 else t_lo.unsqueeze(-1).expand(B, M, self.D)
         hi_d = t_hi if t_hi.dim() == 3 else t_hi.unsqueeze(-1).expand(B, M, self.D)
         return self._interval_ci_from_params(params, lo_d, hi_d)  # (B, M, D)
 
-    # ------------------------------------------------------------------
-    # Wrap likelihood/grid/evaluation calls in prepare/clear
-    # ------------------------------------------------------------------
-
-    def likelihood(self, ts, T=None, *, log: bool = True):
-        """Compute likelihood with a single transformer forward pass.
-
-        The base ``likelihood`` evaluates the positive term (``_event_intensities``)
-        and the survival term (``cumulative_intensity``) inline on the scaled core;
-        ``prime_for_likelihood`` caches one ``_full_params`` evaluation on the scaled
-        batch (matching the core queries) and pins one dropout mask across both terms.
-        """
-        with self.prime_for_likelihood(ts):
-            return super().likelihood(ts, T, log=log)
-
-    def _build_integration_grid(
-        self,
-        ts,
-        T_max=None,
-        num_points=None,
-        points_per_unit_time=None,
-        integrate_marginal_via_grid=True,
-        ignore_indices=None,
-    ):
-        """Build grid with a single transformer forward pass.
-
-        ``num_points`` / ``points_per_unit_time`` default to ``None`` → resolved from
-        ``self.ci_config`` (``grid_num_points`` / ``grid_points_per_unit_time``) by the base.
-        """
-        self.prepare_batch(ts)
-        try:
-            return super()._build_integration_grid(
-                ts,
-                T_max=T_max,
-                num_points=num_points,
-                points_per_unit_time=points_per_unit_time,
-                integrate_marginal_via_grid=integrate_marginal_via_grid,
-                ignore_indices=ignore_indices,
-            )
-        finally:
-            self.clear_batch()
+    def _build_integration_grid(self, ts, *args, **kwargs):
+        """Build the grid with a single encoder pass (also when called outside a public method)."""
+        with cache_scope():
+            return super()._build_integration_grid(ts, *args, **kwargs)
 
 
 # ---------------------------------------------------------------------------
-# Transformer-specific subclass
+# NeuralTPP: any encoder + any intensity head
 # ---------------------------------------------------------------------------
 
 
-class TransformerParametrizedTPP(NeuralParametrizedTPP):
-    """Convenience subclass of :class:`NeuralParametrizedTPP` for Transformer encoders.
+class NeuralTPP(_EncoderIntensityTPP):
+    """An encoder for the history and an intensity head for each inter-event interval.
 
-    Accepts a :class:`~torchpp.modules.nn.transformer.TransformerConfig`,
-    constructs a :class:`~torchpp.modules.nn.transformer.TransformerEncoder`
-    internally, and passes it to the parent.  All existing concrete neural
-    models (e.g. :class:`NeuralPoissonProcess`) inherit from this class so
-    that their public API — ``__init__(config, ...)`` — remains unchanged.
+    After event ``i`` the encoder state ``h_i`` gives the head's parameters, and the head gives
+    ``lambda_d(t)`` as a function of ``tau = t - t_i``. The intensity hooks of
+    :class:`~torchpp.tpp.base_tpp.IntensityBasedTPP` are implemented here once. Heads with a
+    closed-form integral get a closed-form cumulative intensity; the others are integrated
+    numerically with the head's :meth:`~torchpp.modules.nn.heads.IntensityHead.default_ci_config`.
 
-    To use a different encoder architecture (RNN, LSTM, …), subclass
-    :class:`NeuralParametrizedTPP` directly and pass your own
-    :class:`~torchpp.modules.nn.encoder.SequenceEncoder` instance.
+    Args:
+        encoder: Any :class:`~torchpp.modules.nn.encoder.SequenceEncoder`.
+        head: Any :class:`~torchpp.modules.nn.heads.IntensityHead` with ``n_in == encoder.n_embd``
+            and the encoder's number of event types.
+
+    The caller builds the encoder and head, so their initial weights come from the RNG at that
+    point; build them inside :func:`torchpp.utils.seeding.seeded_init` for reproducible weights.
+    The named models (:class:`NeuralSplineProcess`, :class:`THPProcess`, …) build both under
+    their ``seed``.
     """
+
+    # Checkpoint keys from before heads owned their activation and knots.
+    _LEGACY_KEYS = (("softplus.", "head.softplus."), ("knot_locs", "head.knot_locs"), ("linear.", "head.linear."))
 
     def __init__(
         self,
-        config: TransformerConfig,
+        encoder: SequenceEncoder,
+        head: IntensityHead,
         *,
         terminating: bool = False,
         seed: Optional[int] = None,
@@ -586,8 +481,14 @@ class TransformerParametrizedTPP(NeuralParametrizedTPP):
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
     ):
+        if head.num_event_types != encoder.num_event_types:
+            raise ValueError(
+                f"The head has {head.num_event_types} event types, the encoder {encoder.num_event_types}."
+            )
+        if head.n_in != encoder.n_embd:
+            raise ValueError(f"The head expects inputs of width {head.n_in}; the encoder emits {encoder.n_embd}.")
         super().__init__(
-            encoder=TransformerEncoder(config, has_origin=token_roles is not None and token_roles.has_origin),
+            encoder=encoder,
             terminating=terminating,
             seed=seed,
             time_scale=time_scale,
@@ -595,93 +496,119 @@ class TransformerParametrizedTPP(NeuralParametrizedTPP):
             ci_config=ci_config,
             sampling_config=sampling_config,
         )
-        # Expose config for downstream heads that reference config.n_embd / config.num_event_types.
+        self.head = head
+        self._check_head()
+        self._bind_head()
+        self._check_origin_encoder()
+        self._register_load_state_dict_pre_hook(self._rename_legacy_keys)
+
+    def _check_head(self) -> None:
+        """Hook for subclasses that constrain the head."""
+
+    def _bind_head(self) -> None:
+        """Hand the current encoder to a head that evaluates through it (``head.bind``)."""
+        bind = getattr(self.head, "bind", None)
+        if bind is not None:
+            bind(self.encoder)
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "encoder" and "head" in self._modules:
+            self._bind_head()  # the head follows a replaced encoder
+
+    @property
+    def _zero_params_have_intensity(self) -> bool:
+        head = self._modules.get("head")
+        return True if head is None else head.zero_params_have_intensity
+
+    @property
+    def _interval_hook_includes_left_event(self) -> bool:
+        head = self._modules.get("head")
+        return head is not None and head.params_are_left_state
+
+    @property
+    def _interval_hook_is_positional(self) -> bool:
+        head = self._modules.get("head")
+        return head is not None and head.params_are_left_state
+
+    def _interval_intensities(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-interval intensity ``(B,R,P) -> (B,R,P,D)``.
+
+        A head whose parameters are the state right after each event (``params_are_left_state``:
+        decay and flow heads) evaluates column ``i`` of the parameters for every node of interval
+        ``i``, so the quadrature needs no right-limit shift of its first node. Other heads use the
+        default hook.
+        """
+        if not self.head.params_are_left_state:
+            return super()._interval_intensities(query_times, ts)
+        B, R, P = query_times.shape
+        full = self._full_params_cached(ts)  # (B, L+1, W)
+        t_start = _interval_starts(ts.time_points)[:, :R]  # (B, R)
+        params = full[:, :R, :].unsqueeze(2).expand(B, R, P, full.shape[-1])
+        # Nodes of a padded interval are clipped below the padding time that starts it; a negative
+        # elapsed time would drive the decay and flow heads backwards.
+        tau = (query_times - t_start.unsqueeze(-1)).clamp(min=0.0)
+        return self.head.intensity(params, tau)  # (B, R, P, D)
+
+    @property
+    def _smooth_in_time(self) -> bool:
+        """Read from the head, so a hand-composed model gets the guard of the named one."""
+        head = self._modules.get("head")
+        return True if head is None else head.smooth_in_time
+
+    @classmethod
+    def _rename_legacy_keys(cls, state_dict, prefix, *args):
+        for old, new in cls._LEGACY_KEYS:
+            for key in [k for k in state_dict if k.startswith(prefix + old)]:
+                target = prefix + new + key[len(prefix + old) :]
+                if target not in state_dict:
+                    state_dict[target] = state_dict.pop(key)
+
+    def _default_ci_config(self) -> CIConfig:
+        cfg = self.head.default_ci_config()
+        return cfg if cfg is not None else super()._default_ci_config()
+
+    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
+        return self.head(self._encode(ts))  # (B, L, ...)
+
+    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
+        B, L = ts.time_points.shape
+        if L == 0:
+            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
+        params, tau = self._event_params(ts)
+        return self.head.intensity(params, tau)  # (B, L, D)
+
+    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        params = self._get_params_at_queries(query_times, ts)  # (B, Q, ...)
+        t_start = self._event_time_before_queries(query_times, ts)  # (B, Q)
+        return self.head.intensity(params, query_times - t_start)  # (B, Q, D)
+
+    def _interval_ci_from_params(self, params: torch.Tensor, t_lo: torch.Tensor, t_hi: torch.Tensor) -> torch.Tensor:
+        if not self.head.closed_form:
+            return super()._interval_ci_from_params(params, t_lo, t_hi)
+        return self.head.integral(params, t_lo, t_hi)
+
+    def _regularization(self, ts: BatchedMVEventData) -> torch.Tensor:
+        if not self.head.has_regularization:
+            return super()._regularization(ts)
+        return self.head.regularization(self._full_params_cached(self._scaled_ts(ts)))
+
+
+class _TransformerHeadTPP(NeuralTPP):
+    """Base of the named transformer models: the shared transformer encoder plus one head."""
+
+    def __init__(self, D, config, make_head, *, token_roles=None, **kwargs):
+        config = _resolve_transformer_config(config, D)
+        # Encoder before head: the order of the RNG draws defines the initial weights.
+        encoder = TransformerEncoder(config, has_origin=token_roles is not None and token_roles.has_origin)
+        super().__init__(encoder, make_head(config), token_roles=token_roles, **kwargs)
         self.config = config
 
 
-# ---------------------------------------------------------------------------
-# Poisson
-# ---------------------------------------------------------------------------
+class NeuralPoissonProcess(_TransformerHeadTPP):
+    """Neural TPP with a constant rate on each interval: ``lambda_d = softplus(W h_i)_d``.
 
-
-class NeuralPoissonProcess(TransformerParametrizedTPP):
-    """
-    History-conditioned homogeneous Poisson process.
-
-    Params shape: (B, L+1, D)  — column l holds rates valid in interval l.
-    Intensity:          λ_d(t) = rates_d   (constant between predictions)
-    Cumulative intens.: Λ_d(T) = rates_d * T
-    """
-
-    _zero_params_have_intensity = False
-
-    def __init__(
-        self,
-        D: Optional[int] = None,
-        *,
-        config: Optional[TransformerConfig] = None,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        config = _resolve_transformer_config(config, D)
-        super().__init__(
-            config,
-            terminating=terminating,
-            seed=seed,
-            time_scale=time_scale,
-            token_roles=token_roles,
-            ci_config=ci_config,
-            sampling_config=sampling_config,
-        )
-        self.head = PoissonHead(config)
-
-    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
-        embedding = self._encode(ts)
-        return self.head(embedding)  # (B, L, D)
-
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Constant-per-interval rates gathered per query. ``(B, Q)`` -> ``(B, Q, D)``."""
-        return self._get_params_at_queries(query_times, ts)  # (B, Q, D)
-
-    def _interval_ci_from_params(self, params: torch.Tensor, t_lo: torch.Tensor, t_hi: torch.Tensor) -> torch.Tensor:
-        """rates * (t_hi - t_lo).  params/t_lo/t_hi all same shape (..., D)."""
-        return params * (t_hi - t_lo)
-
-    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """(B, L, D) intensities in one forward pass.
-
-        For each event at position l, uses the causal column: the context
-        from all events with time strictly before time[l].  Simultaneous
-        events therefore share the same parameter column.
-        """
-        B, L = ts.time_points.shape
-        if L == 0:
-            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
-        full = self._full_params_cached(ts)  # (B, L+1, D)
-        col_idx = ts.causal_indices  # (B, L), values in [0, L]
-        idx = col_idx.unsqueeze(-1).expand(B, L, self.D)
-        return full.gather(1, idx)  # (B, L, D)
-
-
-# ---------------------------------------------------------------------------
-# Log-linear (inhomogeneous Poisson)
-# ---------------------------------------------------------------------------
-
-
-class NeuralLogLinearProcess(TransformerParametrizedTPP):
-    """
-    History-conditioned inhomogeneous Poisson process with log-linear intensity.
-
-    Params shape: (B, L+1, 2, D) — column l holds (b, s) for interval l.
-      - params[:, l, 0, :] = b  (log-intercept)
-      - params[:, l, 1, :] = s  (slope)
-    Intensity:          λ_d(t) = exp(b_d + s_d * t)
-    Cumulative intens.: Λ_d(T) = (exp(b_d) / s_d) * (exp(s_d * T) - 1)
-                                  with Taylor fallback for s_d ≈ 0.
+    The cumulative intensity is ``lambda_d (t - t_i)`` (closed form).
     """
 
     def __init__(
@@ -696,82 +623,39 @@ class NeuralLogLinearProcess(TransformerParametrizedTPP):
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
     ):
-        config = _resolve_transformer_config(config, D)
         super().__init__(
-            config,
-            terminating=terminating,
-            seed=seed,
-            time_scale=time_scale,
-            token_roles=token_roles,
-            ci_config=ci_config,
-            sampling_config=sampling_config,
+            D, config, lambda c: PoissonHead(c.n_embd, c.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
         )
-        self.head = LogLinearHead(config)
-        # Initialise slope weights near zero so initial predictions are near-flat.
-        torch.nn.init.zeros_(self.head.linear_s.weight)
-        torch.nn.init.constant_(self.head.linear_s.bias, 0.3)
-
-    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
-        embedding = self._encode(ts)
-        return self.head(embedding)  # (B, L, 2, D)
-
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """``λ_d(q) = exp(b_d + s_d·(q − t_start))`` per query. ``(B, Q)`` -> ``(B, Q, D)``."""
-        p = self._get_params_at_queries(query_times, ts)  # (B, Q, 2, D)
-        b, s = p[..., 0, :], p[..., 1, :]  # (B, Q, D) each
-        t_start = self._event_time_before_queries(query_times, ts)  # (B, Q)
-        dt = (query_times - t_start).unsqueeze(-1)  # (B, Q, 1)
-        return torch.exp(b + s * dt)  # (B, Q, D)
-
-    def _interval_ci_from_params(self, params: torch.Tensor, t_lo: torch.Tensor, t_hi: torch.Tensor) -> torch.Tensor:
-        """∫₀^{dt} exp(b_d + s_d * t) dt  where dt = t_hi - t_lo.
-
-        The transformer predicts (b, s) for each interval, so the intensity
-        is exp(b + s * t_relative) with t_relative starting at 0.  Only the
-        interval width matters, not the absolute position of t_lo.
-
-        params: (..., 2, D), t_lo/t_hi: (..., D) — all same leading shape.
-        """
-        b, s = params[..., 0, :], params[..., 1, :]  # (..., D) each
-        dt = t_hi - t_lo
-        return self._log_linear_integral(b, s, dt)
-
-    @staticmethod
-    def _log_linear_integral(b: torch.Tensor, s: torch.Tensor, T: torch.Tensor) -> torch.Tensor:
-        """Closed-form integral of exp(b + s*t) from 0 to T.
-
-        Delegates to :func:`~torchpp.utils.math.loglinear_cumulative_intensity`,
-        the shared implementation used by all log-linear intensity modules.
-        """
-        return loglinear_cumulative_intensity(b, s, T)
-
-    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """(B, L, D) intensities in one forward pass.
-
-        Uses causal column indices so simultaneous events share context.
-        """
-        B, L = ts.time_points.shape
-        if L == 0:
-            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
-        full = self._full_params_cached(ts)  # (B, L+1, 2, D)
-        col_idx = ts.causal_indices  # (B, L)
-        idx = col_idx.unsqueeze(-1).unsqueeze(-1).expand(B, L, 2, self.D)
-        p = full.gather(1, idx)  # (B, L, 2, D)
-        b, s = p[:, :, 0, :], p[:, :, 1, :]  # (B, L, D) each
-        # Relative time: t - t_interval_start for each position.
-        tp = ts.time_points  # (B, L)
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
-        t_start = tp_with_zero.gather(1, col_idx)  # (B, L)
-        dt = (tp - t_start).unsqueeze(-1)  # (B, L, 1)
-        return torch.exp(b + s * dt)  # (B, L, D)
 
 
-# ---------------------------------------------------------------------------
-# Spline
-# ---------------------------------------------------------------------------
+class NeuralLogLinearProcess(_TransformerHeadTPP):
+    """Neural TPP with a log-linear rate on each interval: ``lambda_d(tau) = exp(a_d + b_d tau)``.
+
+    ``(a, b)`` come from the encoder state; the cumulative intensity is closed form.
+    """
+
+    def __init__(
+        self,
+        D: Optional[int] = None,
+        *,
+        config: Optional[TransformerConfig] = None,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        super().__init__(
+            D, config, lambda c: LogLinearHead(c.n_embd, c.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
 
 
-class NeuralSplineProcess(TransformerParametrizedTPP):
+class NeuralSplineProcess(_TransformerHeadTPP):
     """Neural TPP whose intensity is a linear spline in the time since the last event.
 
     A causal transformer encodes the history up to event :math:`i`; a linear head maps the
@@ -789,15 +673,12 @@ class NeuralSplineProcess(TransformerParametrizedTPP):
         config: Transformer encoder configuration; ``config.num_event_types`` must equal ``D``.
         num_bins: Number of knots :math:`K`.
         knot_gaps: The ``K-1`` gaps between consecutive knots, starting at 0, in the internal
-            time unit. Non-uniform gaps (e.g. denser near 0) give finer short-term resolution.
-            ``None`` places the knots uniformly on ``[0, t_max]``.
+            time unit. ``None`` places the knots uniformly on ``[0, t_max]``.
         t_max: Extent of the knots when ``knot_gaps`` is ``None``.
         spline_smoothness_reg: Weight of a penalty on second differences of the knot heights.
         terminating: Each event type occurs at most once per sequence.
         dataset_stats: Accepted for a uniform constructor; not used by this model.
     """
-
-    _zero_params_have_intensity = False
 
     def __init__(
         self,
@@ -816,143 +697,23 @@ class NeuralSplineProcess(TransformerParametrizedTPP):
         dataset_stats=None,
         spline_smoothness_reg: float = 0.0,
     ):
-        config = _resolve_transformer_config(config, D)
         super().__init__(
-            config,
-            terminating=terminating,
-            seed=seed,
-            time_scale=time_scale,
-            token_roles=token_roles,
-            ci_config=ci_config,
-            sampling_config=sampling_config,
+            D, config,
+            lambda c: SplineHead(
+                c.n_embd, c.num_event_types, num_bins=num_bins, knot_gaps=knot_gaps, t_max=t_max,
+                smoothness_reg=spline_smoothness_reg,
+            ),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
         )
-        self.num_spline_bins = num_bins
-        # Weight of the P-spline smoothness penalty (0 disables); consumed by regularization().
-        self._spline_smoothness_reg = float(spline_smoothness_reg)
-        self.head = SplineHead(config, num_spline_bins=num_bins)
-        if knot_gaps is None:
-            knot_gaps = torch.full((num_bins - 1,), t_max / (num_bins - 1))
-        knot_locs = torch.cat([torch.zeros(1), knot_gaps.float().cumsum(0)])
-        self.register_buffer("knot_locs", knot_locs)
-
-    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
-        embedding = self._encode(ts)
-        return self.head(embedding)  # (B, L, D, K)
-
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Spline intensity in relative time, gathered per query. ``(B, Q)`` -> ``(B, Q, D)``."""
-        h = self._get_params_at_queries(query_times, ts)  # (B, Q, D, K)
-        B, Q, D, K = h.shape
-        t_start = self._event_time_before_queries(query_times, ts)  # (B, Q)
-        dt = (query_times - t_start).unsqueeze(-1).expand(B, Q, D)  # (B, Q, D)
-        flat = LinearSpline.interpolate_flat(self.knot_locs, h.reshape(B * Q * D, K), dt.reshape(B * Q * D))
-        return flat.view(B, Q, D)  # (B, Q, D)
-
-    def _interval_ci_from_params(self, params: torch.Tensor, t_lo: torch.Tensor, t_hi: torch.Tensor) -> torch.Tensor:
-        """Spline interval CI using relative time.
-
-        The transformer predicts spline heights for each interval, so the
-        spline is evaluated in relative time starting at 0.  The integral
-        is ∫₀^{dt} spline(t) dt  where dt = t_hi - t_lo.
-
-        params: (..., D, K), t_lo/t_hi: (..., D) — same leading shape.
-        Flattens all leading dims × D into a single N dimension for the
-        batched spline helpers, then restores the original shape.
-        """
-        h = params  # (..., D, K)
-        *_, K = h.shape
-        dt = t_hi - t_lo  # (..., D)
-        N_total = dt.numel()  # prod(leading) * D
-        integral = LinearSpline.integrate_flat(self.knot_locs, h.reshape(N_total, K), dt.reshape(N_total))
-        return integral.view(*dt.shape)
-
-    def spline_smoothness_penalty(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """P-spline-style second-difference smoothness penalty on spline heights.
-
-        Returns the mean over (batch, event, type, internal-knot) of
-        ``(h_{k+1} - 2 h_k + h_{k-1})**2``. This is the standard discrete-
-        second-difference penalty used for P-splines (Eilers & Marx, 1996); it
-        controls how rapidly the spline coefficients can change and so acts as
-        a smoothness prior.
-
-        Knot-spacing-independent: we deliberately do NOT divide by gap-squared
-        (which would correspond to slope-difference-based ∫|f''|^2 and blows up
-        for our geometric kernel schedule whose smallest gap near 0 is on the
-        order of T·(1/(K-1))^p ≈ 1e-8 for K=200, p=4 — making any non-trivial
-        λ overwhelm the likelihood).
-
-        Uses ``self._cached_full_params`` if populated (i.e. after a ``likelihood``
-        / forward pass on the same ``ts``); otherwise computes it.
-        """
-        full = self._cached_full_params if self._cached_full_params is not None else self._full_params(ts)
-        # full: (B, L+1, D, K)
-        h_dd = full[..., 2:] - 2.0 * full[..., 1:-1] + full[..., :-2]  # (B, L+1, D, K-2)
-        return (h_dd ** 2).mean()
-
-    def regularization(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Weighted P-spline smoothness penalty (see :meth:`spline_smoothness_penalty`).
-
-        Returns the base zero when the weight is non-positive, so no penalty is computed
-        in the common (unregularised) case.
-        """
-        if self._spline_smoothness_reg <= 0.0:
-            return super().regularization(ts)
-        return self._spline_smoothness_reg * self.spline_smoothness_penalty(ts)
-
-    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """(B, L, D) intensities in one forward pass.
-
-        Uses causal column indices so simultaneous events share context.
-        """
-        B, L = ts.time_points.shape
-        if L == 0:
-            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
-        full = self._full_params_cached(ts)  # (B, L+1, D, K)
-        K = full.shape[3]
-        col_idx = ts.causal_indices  # (B, L)
-        idx = col_idx.unsqueeze(-1).unsqueeze(-1).expand(B, L, self.D, K)
-        h = full.gather(1, idx)  # (B, L, D, K)
-
-        # Relative time: t - t_interval_start for each position.
-        tp = ts.time_points  # (B, L)
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
-        t_start = tp_with_zero.gather(1, col_idx)  # (B, L)
-        dt = tp - t_start  # (B, L)
-
-        h_flat = h.reshape(B * L * self.D, K)
-        dt_exp = dt.unsqueeze(-1).expand(B, L, self.D).reshape(B * L * self.D)
-        intensity_flat = LinearSpline.interpolate_flat(self.knot_locs, h_flat, dt_exp)
-        return intensity_flat.view(B, L, self.D)  # (B, L, D)
 
 
-# ---------------------------------------------------------------------------
-# Piecewise Constant
-# ---------------------------------------------------------------------------
+class NeuralPiecewiseConstantProcess(_TransformerHeadTPP):
+    """Neural TPP whose intensity is a step function in the time since the last event.
 
-
-class NeuralPiecewiseConstantProcess(TransformerParametrizedTPP):
-    """History-conditioned piecewise-constant intensity process.
-
-    Like :class:`NeuralSplineProcess` but with piecewise-constant (step
-    function) intensity within each inter-event interval — no slope.
-
-    Params shape: (B, L+1, D, K) — column l holds K heights per type.
-    Intensity:          λ_d(t) = h_k   for  x_k ≤ t < x_{k+1}
-    Cumulative intens.: Λ_d(T) = Σ_{j<k} h_j Δx_j  +  h_k (T - x_k)
-
-    Args:
-        config:        TransformerConfig.
-        num_bins:      Number of piecewise-constant bins K.
-        knot_gaps:     1-D tensor of length ``K-1`` with the inter-knot gaps
-                       (distances between consecutive bin edges starting from 0).
-                       Supports non-uniform schedules for better near-term resolution.
-                       When ``None``, falls back to uniform spacing on ``[0, t_max]``.
-        t_max:         Total time span — only used when ``knot_gaps`` is ``None``.
-        terminating:   Whether each event type can only occur once.
-        dataset_stats: Accepted for a uniform constructor; not used by this model.
+    Like :class:`NeuralSplineProcess`, with height :math:`h_{d,k}` on :math:`[x_k, x_{k+1})`
+    instead of linear interpolation. Same arguments, without the smoothness penalty.
     """
-
-    _zero_params_have_intensity = False
 
     def __init__(
         self,
@@ -970,105 +731,20 @@ class NeuralPiecewiseConstantProcess(TransformerParametrizedTPP):
         sampling_config: Optional[SamplingConfig] = None,
         dataset_stats=None,
     ):
-        config = _resolve_transformer_config(config, D)
         super().__init__(
-            config,
-            terminating=terminating,
-            seed=seed,
-            time_scale=time_scale,
-            token_roles=token_roles,
-            ci_config=ci_config,
-            sampling_config=sampling_config,
+            D, config,
+            lambda c: PiecewiseConstantHead(c.n_embd, c.num_event_types, num_bins=num_bins, knot_gaps=knot_gaps, t_max=t_max),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
         )
-        self.num_bins = num_bins
-        self.head = SplineHead(config, num_spline_bins=num_bins)
-        if knot_gaps is None:
-            knot_gaps = torch.full((num_bins - 1,), t_max / (num_bins - 1))
-        knot_locs = torch.cat([torch.zeros(1), knot_gaps.float().cumsum(0)])
-        self.register_buffer("knot_locs", knot_locs)
-
-    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
-        embedding = self._encode(ts)
-        return self.head(embedding)  # (B, L, D, K)
-
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Piecewise-constant intensity in relative time, per query. ``(B, Q)`` -> ``(B, Q, D)``."""
-        h = self._get_params_at_queries(query_times, ts)  # (B, Q, D, K)
-        B, Q, D, K = h.shape
-        t_start = self._event_time_before_queries(query_times, ts)  # (B, Q)
-        dt = (query_times - t_start).unsqueeze(-1).expand(B, Q, D)  # (B, Q, D)
-        flat = PiecewiseConstant.interpolate_flat(self.knot_locs, h.reshape(B * Q * D, K), dt.reshape(B * Q * D))
-        return flat.view(B, Q, D)  # (B, Q, D)
-
-    def _interval_ci_from_params(self, params: torch.Tensor, t_lo: torch.Tensor, t_hi: torch.Tensor) -> torch.Tensor:
-        """Piecewise-constant interval CI.
-
-        params: (..., D, K), t_lo/t_hi: (..., D) — same leading shape.
-        """
-        h = params  # (..., D, K)
-        *_, K = h.shape
-        dt = t_hi - t_lo  # (..., D)
-        N_total = dt.numel()
-        integral = PiecewiseConstant.integrate_flat(self.knot_locs, h.reshape(N_total, K), dt.reshape(N_total))
-        return integral.view(*dt.shape)
-
-    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """(B, L, D) intensities in one forward pass."""
-        B, L = ts.time_points.shape
-        if L == 0:
-            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
-        full = self._full_params_cached(ts)  # (B, L+1, D, K)
-        K = full.shape[3]
-        col_idx = ts.causal_indices  # (B, L)
-        idx = col_idx.unsqueeze(-1).unsqueeze(-1).expand(B, L, self.D, K)
-        h = full.gather(1, idx)  # (B, L, D, K)
-
-        tp = ts.time_points  # (B, L)
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
-        t_start = tp_with_zero.gather(1, col_idx)  # (B, L)
-        dt = tp - t_start  # (B, L)
-
-        h_flat = h.reshape(B * L * self.D, K)
-        dt_exp = dt.unsqueeze(-1).expand(B, L, self.D).reshape(B * L * self.D)
-        intensity_flat = PiecewiseConstant.interpolate_flat(self.knot_locs, h_flat, dt_exp)
-        return intensity_flat.view(B, L, self.D)  # (B, L, D)
 
 
-# ---------------------------------------------------------------------------
-# THP (Transformer Hawkes Process)
-# ---------------------------------------------------------------------------
+class THPProcess(_TransformerHeadTPP):
+    """Transformer Hawkes Process (Zuo et al., ICML 2020) on the shared TorchPP transformer.
 
-
-# ---------------------------------------------------------------------------
-# SAHP (Self-Attentive Hawkes Process)
-# ---------------------------------------------------------------------------
-
-
-# ===========================================================================
-# THP and SAHP (scaled-softplus intensity → numerical CI)
-# ===========================================================================
-
-
-class THPProcess(TransformerParametrizedTPP):
-    """Transformer Hawkes Process (Zuo et al., ICML 2020).
-
-    The THP intensity head on the shared TorchPP
-    transformer encoder (``config`` or ``D=``).
-
-    Intensity at relative time ``t_rel = t - t_start``::
-
-        state_d(t) = w_d * t_rel + linear(h)_d + b_d
-        λ_d(t)     = ScaledSoftplus(state_d(t))
-
-    where ``w_d`` (factor_intensity_decay) and ``b_d`` (factor_intensity_base)
-    are global learnable per-type parameters, and ``linear(h)`` is a projection
-    of the transformer encoder output.  ``ScaledSoftplus`` uses a learnable
-    per-mark beta.
-
-    Because ScaledSoftplus has no closed-form integral, cumulative intensity
-    is computed numerically (per-interval trapezoid CIConfig).
-
-    Params shape: ``(B, L+1, D)`` — the ``linear(h)`` projections; column 0 is the empty history.
+    ``lambda_d(t) = softplus_beta(w_d tau + (W h_i)_d + b_d)`` with per-type ``w``, ``b`` and a
+    learnable per-type softplus scale. No closed form: integrated per interval with the
+    trapezoidal rule.
     """
 
     def __init__(
@@ -1083,80 +759,18 @@ class THPProcess(TransformerParametrizedTPP):
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
     ):
-        config = _resolve_transformer_config(config, D)
         super().__init__(
-            config,
-            terminating=terminating,
-            seed=seed,
-            time_scale=time_scale,
-            token_roles=token_roles,
-            ci_config=ci_config,
-            sampling_config=sampling_config,
+            D, config, lambda c: THPHead(c.n_embd, c.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
         )
-        self.head = THPHead(config)
-        self.softplus = ScaledSoftplus(config.num_event_types)
-
-    def _default_ci_config(self) -> CIConfig:
-        """ScaledSoftplus has no closed-form integral; the intensity is smooth within an
-        interval and jumps only at events → event-knotted per-interval trapezoid CI."""
-        return CIConfig("numerical", "interval", "trapezoidal", n_points=100)
-
-    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
-        embedding = self._encode(ts)
-        return self.head(embedding)  # (B, L, D) — linear(h) projection
-
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """``softplus(w·t_rel + linear(h) + b)`` per query. ``(B, Q)`` -> ``(B, Q, D)``."""
-        h_proj = self._get_params_at_queries(query_times, ts)  # (B, Q, D)
-        w = self.head.factor_intensity_decay  # (1, D)
-        b = self.head.factor_intensity_base  # (1, D)
-        t_start = self._event_time_before_queries(query_times, ts)  # (B, Q)
-        t_rel = (query_times - t_start).unsqueeze(-1)  # (B, Q, 1)
-        return self.softplus(w * t_rel + h_proj + b)  # (B, Q, D)
-
-    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """(B, L, D) intensities in one forward pass."""
-        B, L = ts.time_points.shape
-        if L == 0:
-            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
-        full = self._full_params_cached(ts)  # (B, L+1, D)
-        col_idx = ts.causal_indices  # (B, L)
-        idx = col_idx.unsqueeze(-1).expand(B, L, self.D)
-        h_proj = full.gather(1, idx)  # (B, L, D) — linear(h) projections
-        w = self.head.factor_intensity_decay  # (1, D)
-        b = self.head.factor_intensity_base  # (1, D)
-        tp = ts.time_points  # (B, L)
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
-        t_start = tp_with_zero.gather(1, col_idx)  # (B, L)
-        t_rel = (tp - t_start).unsqueeze(-1)  # (B, L, 1)
-        state = w * t_rel + h_proj + b  # (B, L, D)
-        return self.softplus(state)  # (B, L, D)
 
 
-class SAHPProcess(TransformerParametrizedTPP):
-    """Self-Attentive Hawkes Process (Zhang et al., ICML 2020).
+class SAHPProcess(_TransformerHeadTPP):
+    """Self-Attentive Hawkes Process (Zhang et al., ICML 2020) on the shared TorchPP transformer.
 
-    The SAHP intensity head on the shared TorchPP
-    transformer encoder (``config`` or ``D=``).
-
-    From the encoder output ``h``, three quantities are predicted::
-
-        mu_d    = GELU(W_mu @ h)           — asymptotic intensity (can be negative)
-        eta_d   = GELU(W_eta @ h)          — initial intensity   (can be negative)
-        gamma_d = Softplus(W_gamma @ h)    — decay rate (> 0)
-
-    State-decay (pre-activation intensity)::
-
-        state_d(t) = mu_d + (eta_d - mu_d) * exp(-gamma_d * t_rel)
-
-    Final intensity::
-
-        λ_d(t) = ScaledSoftplus(state_d(t))
-
-    GELU activations, no bias, scaled-softplus wrapping and a numerical
-    cumulative intensity, as in the original model.
-
-    Params shape: ``(B, L+1, 3, D)`` — stacked (mu, eta, gamma).
+    ``lambda_d(t) = softplus_beta(mu_d + (eta_d - mu_d) exp(-gamma_d tau))`` with
+    ``mu, eta = GELU(W h_i)`` and ``gamma = softplus(W h_i)``. Integrated numerically.
     """
 
     def __init__(
@@ -1171,75 +785,17 @@ class SAHPProcess(TransformerParametrizedTPP):
         ci_config: Optional[CIConfig] = None,
         sampling_config: Optional[SamplingConfig] = None,
     ):
-        config = _resolve_transformer_config(config, D)
         super().__init__(
-            config,
-            terminating=terminating,
-            seed=seed,
-            time_scale=time_scale,
-            token_roles=token_roles,
-            ci_config=ci_config,
-            sampling_config=sampling_config,
+            D, config, lambda c: SAHPHead(c.n_embd, c.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
         )
-        self.head = SAHPHead(config)
-        self.softplus = ScaledSoftplus(config.num_event_types)
-
-    def _default_ci_config(self) -> CIConfig:
-        """ScaledSoftplus has no closed-form integral; the intensity is smooth within an
-        interval and jumps only at events → event-knotted per-interval trapezoid CI."""
-        return CIConfig("numerical", "interval", "trapezoidal", n_points=100)
-
-    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
-        embedding = self._encode(ts)
-        return self.head(embedding)  # (B, L, 3, D) — (mu, eta, gamma) already activated
-
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """``softplus(mu + (eta−mu)·exp(−gamma·t_rel))`` per query. ``(B, Q)`` -> ``(B, Q, D)``."""
-        params = self._get_params_at_queries(query_times, ts)  # (B, Q, 3, D)
-        mu, eta, gamma = params[..., 0, :], params[..., 1, :], params[..., 2, :]  # (B, Q, D) each
-        t_start = self._event_time_before_queries(query_times, ts)  # (B, Q)
-        t_rel = (query_times - t_start).unsqueeze(-1)  # (B, Q, 1)
-        state = mu + (eta - mu) * torch.exp(-gamma * t_rel)  # (B, Q, D)
-        return self.softplus(state)  # (B, Q, D)
-
-    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """(B, L, D) intensities in one forward pass."""
-        B, L = ts.time_points.shape
-        if L == 0:
-            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
-        full = self._full_params_cached(ts)  # (B, L+1, 3, D)
-        col_idx = ts.causal_indices  # (B, L)
-        idx = col_idx.unsqueeze(-1).unsqueeze(-1).expand(B, L, 3, self.D)
-        params = full.gather(1, idx)  # (B, L, 3, D)
-        mu = params[:, :, 0, :]  # (B, L, D)
-        eta = params[:, :, 1, :]  # (B, L, D)
-        gamma = params[:, :, 2, :]  # (B, L, D)
-        tp = ts.time_points  # (B, L)
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
-        t_start = tp_with_zero.gather(1, col_idx)  # (B, L)
-        t_rel = (tp - t_start).unsqueeze(-1)  # (B, L, 1)
-        state = mu + (eta - mu) * torch.exp(-gamma * t_rel)  # (B, L, D)
-        return self.softplus(state)  # (B, L, D)
 
 
-class NeuralMLPProcess(TransformerParametrizedTPP):
-    """Neural TPP with an MLP intensity head.
+class NeuralMLPProcess(_TransformerHeadTPP):
+    """Neural TPP with an MLP intensity: ``lambda(t) = softplus_beta(MLP([h_i ; sin_enc(tau)]))``.
 
-    The transformer backbone encodes event history into context vectors ``h``
-    which are cached via ``prepare_batch``.  At each query time ``t``, the
-    intensity is evaluated by a small MLP that ingests ``h`` concatenated with
-    a sinusoidal encoding of the elapsed time ``t - t_prev``::
-
-        λ(t) = ScaledSoftplus(MLP([h ; sin_enc(t - t_prev)]))
-
-    This gives maximum modelling flexibility for the inter-event intensity
-    shape — the MLP can represent arbitrary non-negative intensity functions.
-    Because the transformer is run only once and the result cached, the
-    per-query cost is just the lightweight MLP forward pass.
-
-    Cumulative intensity is computed numerically (per-interval mc-trapezoid CIConfig).
-
-    Params shape: ``(B, L+1, n_embd)`` — a zeros no-history column + raw encoder outputs.
+    The most flexible head; integrated numerically with randomised trapezoid nodes.
     """
 
     def __init__(
@@ -1257,61 +813,13 @@ class NeuralMLPProcess(TransformerParametrizedTPP):
         n_layers: int = 2,
         time_emb_dim: int | None = None,
     ):
-        config = _resolve_transformer_config(config, D)
         super().__init__(
-            config,
-            terminating=terminating,
-            seed=seed,
-            time_scale=time_scale,
-            token_roles=token_roles,
-            ci_config=ci_config,
-            sampling_config=sampling_config,
+            D, config,
+            lambda c: MLPHead(c.n_embd, c.num_event_types, n_hidden=n_hidden, n_layers=n_layers, time_emb_dim=time_emb_dim),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
         )
-        self.head = MLPIntensityHead(
-            config,
-            n_hidden=n_hidden,
-            n_mlp_layers=n_layers,
-            time_embd_dim=time_emb_dim,
-        )
-        self.softplus = ScaledSoftplus(config.num_event_types)
 
-    def _default_ci_config(self) -> CIConfig:
-        """Softplus intensity is smooth within an interval and jumps only at events → event-knotted
-        per-interval grid.  MC-trapezoidal (random nodes each step) stops the MLP from hiding
-        intensity spikes between fixed nodes to evade the survival penalty."""
-        return CIConfig("numerical", "interval", "mc_trapezoidal", n_points=100)
-
-    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Return raw encoder outputs. Shape: ``(B, L, n_embd)``."""
-        return self._encode(ts)
-
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """MLP intensity ``softplus(head(h, t_rel))`` per query. ``(B, Q)`` -> ``(B, Q, D)``.
-
-        The head accepts a leading axis (as in ``_sequence_intensities``), so the whole
-        query grid runs in one batched MLP pass.
-        """
-        h = self._get_params_at_queries(query_times, ts)  # (B, Q, n_embd)
-        t_start = self._event_time_before_queries(query_times, ts)  # (B, Q)
-        t_rel = query_times - t_start  # (B, Q)
-        raw = self.head(h, t_rel)  # (B, Q, D)
-        return self.softplus(raw)  # (B, Q, D)
-
-    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Compute intensities at all event times in one batched MLP pass. Shape: ``(B, L, D)``."""
-        B, L = ts.time_points.shape
-        if L == 0:
-            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
-        full = self._full_params_cached(ts)  # (B, L+1, n_embd)
-        col_idx = ts.causal_indices  # (B, L)
-        idx = col_idx.unsqueeze(-1).expand(B, L, full.shape[-1])
-        h = full.gather(1, idx)  # (B, L, n_embd)
-        tp = ts.time_points
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
-        t_start = tp_with_zero.gather(1, col_idx)  # (B, L)
-        t_rel = tp - t_start  # (B, L)
-        raw = self.head(h, t_rel)  # (B, L, D)
-        return self.softplus(raw)  # (B, L, D)
 
 
 # ===========================================================================
@@ -1319,7 +827,7 @@ class NeuralMLPProcess(TransformerParametrizedTPP):
 # ===========================================================================
 
 
-class IntensityFreeProcess(NeuralEncoderMixin, DensityBasedTPP):
+class IntensityFreeProcess(_NeuralEncoderMixin, DensityBasedTPP):
     """Intensity-free TPP: a log-normal mixture density on the inter-event time.
 
     Shchur et al., *Intensity-Free Learning of Temporal Point Processes* (ICLR 2020). An encoder
@@ -1537,14 +1045,9 @@ class IntensityFreeProcess(NeuralEncoderMixin, DensityBasedTPP):
         # masking: IFTPP's survival is mark-independent and Σ_m p(m) = 1 after renorm, so
         # Σ_m p(m)·S(τ) = S(τ) is invariant to the mark restriction.
         scored = self._scored_mask(ts)  # (B, L)
-        full = self._full_params_cached(ts)  # (B, L+1, 3K+D)
-        col_idx = ts.causal_indices  # (B, L)
-        idx = col_idx.unsqueeze(-1).expand(B, L, full.shape[-1])
-        params = full.gather(1, idx)  # (B, L, 3K+D)
-
+        params, tau = self._event_params(ts)  # (B, L, 3K+D), (B, L)
         tp = ts.time_points  # (B, L)
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=device, dtype=tp.dtype), tp], dim=1)
-        tau = (tp - tp_with_zero.gather(1, col_idx)).clamp(min=_MIN_INTER_EVENT_TIME)  # (B, L)
+        tau = tau.clamp(min=_MIN_INTER_EVENT_TIME)
 
         dist, mark_log_probs = self._unpack(params, dtype=tp.dtype)  # dist batch (B, L); marks (B, L, D)
         # Predictable-renormalized mark head: the scored per-event log p(m|H) uses the
@@ -1567,7 +1070,7 @@ class IntensityFreeProcess(NeuralEncoderMixin, DensityBasedTPP):
             # adds Σ_i (A_i - 1)·log S(τ_i) to the per-event term (A_i the active mark mass
             # over [t_{i-1}, ·)), matching the intensity-harness likelihood.
             log_S = dist.log_survival_function(tau)  # (B, L)
-            t_start = tp_with_zero.gather(1, col_idx)  # (B, L) interval start t_{i-1}
+            t_start = self._event_starts(ts)  # (B, L) interval start t_{i-1}
             t_term = self._get_termination_times(ts)  # (B, D)
             active = t_term.unsqueeze(1) > t_start.unsqueeze(2)  # (B, L, D): type active over interval i
             A = (mark_log_probs.exp() * active.to(mark_log_probs.dtype)).sum(dim=-1)  # (B, L)
@@ -1580,7 +1083,7 @@ class IntensityFreeProcess(NeuralEncoderMixin, DensityBasedTPP):
     def _draw_next(self, ts_current: MVEventData, rng):
         """Draw the next (time, mark) directly from the mixture + mark head."""
         device = ts_current.time_points.device
-        batched = BatchedMVEventData([ts_current.time_points], [ts_current.event_types])
+        batched = single_batch(ts_current, None)
         t_last = self._last_event_time(batched)  # (1,) — padding-aware last real event
         params = self._full_history_params(batched)  # (1, 3K+D)
         dist, mark_log_probs = self._unpack(params, dtype=t_last.dtype)  # dist batch (1,); marks (1, D)
@@ -1621,34 +1124,15 @@ class IntensityFreeProcess(NeuralEncoderMixin, DensityBasedTPP):
             z = transform(z)
         return z  # (B,) inter-event time
 
-    def likelihood(self, ts, T=None, *, log: bool = True):
-        """Native density log-likelihood with a single encoder forward pass (caches params).
-
-        ``prime_for_likelihood`` primes the cache on the scaled batch — the base
-        likelihood runs the core there, so the content-keyed cache only hits (one
-        ``_full_params`` pass, one pinned dropout mask) when primed on that batch.
-        """
-        with self.prime_for_likelihood(ts):
-            return super().likelihood(ts, T, log=log)
-
     # ------------------------------------------------------------------
     # Diagnostic hazard (plotting only — OFF the contract path)
     # ------------------------------------------------------------------
 
-    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Diagnostic hazard ``lambda_d(t) = (f(tau)/S(tau))·p(d|H)`` for plotting.
-
-        Provided so notebooks can plot the IFTPP hazard; nothing in the
-        likelihood / predictive / eval / sampling path routes through it.  Handles
-        ``(B,)`` and ``(B, Q)`` queries and mirrors the intensity family's
-        termination masking so a diagnostic overlay stays consistent.
-        """
-        if not bool((t >= 0.0).all()):
-            raise ValueError("Intensity is only defined for t >= 0.")
-        return self._hazard_scaled(self._to_internal(t, ts), self._scaled_ts(ts)) / self.time_scale  # per native unit
-
     def _hazard_scaled(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Diagnostic hazard in internal time units (see :meth:`intensity`)."""
+        """Diagnostic hazard ``λ_d(t) = (f(τ)/S(τ))·p(d|H)`` in scaled units, behind :meth:`intensity`.
+
+        Only for plotting: nothing in the likelihood, predictions, evaluation or sampling uses it.
+        """
         if t.dim() == 1:
             if t.shape[0] == 0:
                 return torch.zeros(0, self.D, dtype=t.dtype, device=t.device)
@@ -1673,11 +1157,9 @@ class IntensityFreeProcess(NeuralEncoderMixin, DensityBasedTPP):
     # Point predictor: closed-form analytical mean of the next event time
     # ------------------------------------------------------------------
 
-    def time_mean(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """E[t_next | H] via the closed-form log-normal mixture mean."""
-        # Native shell: the mixture mean is computed in scaled time, ×s
-        # back to native units.
-        return self._analytical_mean_next_event_time(self._scaled_ts(ts)) * self.time_scale
+    def _time_mean_scaled(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """E[t_next | H] via the closed-form log-normal mixture mean (scaled units)."""
+        return self._analytical_mean_next_event_time(ts)
 
     def _analytical_mean_next_event_time(self, ts: BatchedMVEventData) -> torch.Tensor:
         """``t_last + E[tau]`` using the closed-form log-normal mixture mean.
@@ -1707,18 +1189,28 @@ class IntensityFreeProcess(NeuralEncoderMixin, DensityBasedTPP):
             log_surv = log_weights + torch.special.log_ndtr((locs - log_a) / scales)
             e_cond = (torch.logsumexp(log_partial, dim=-1) - torch.logsumexp(log_surv, dim=-1)).exp()  # E[τ | τ > a]
             mean = t_last + torch.where(censored, e_cond, e_tau)
+        # Terminating: E[τ | τ > a] = a + ∫_a^∞ S^A dτ / S(a)^A, integrated in log τ.
+        return self._terminating_next_event_mean(
+            ts, mean, t_last, lambda A: self._terminating_mean_tau(locs, scales, log_weights, A, a)
+        )
+
+    def _terminating_next_event_mean(
+        self, ts: BatchedMVEventData, mean: torch.Tensor, t_last: torch.Tensor, reduced_mean
+    ) -> torch.Tensor:
+        """Next-event mean ``(B,)`` of a terminating model, given the non-terminating ``mean``.
+
+        With a type already occurred the next-event survival is ``S(tau)^A``, ``A`` the remaining
+        mark mass: ``reduced_mean(A)`` gives ``E[tau | tau > a]`` under it. ``A = 1`` (no type has
+        occurred yet) is the unreduced law ``mean``; ``A = 0`` has no next event (``inf``).
+        """
         if not self.terminating:
             return mean
-        # Terminating: the next-event survival is S(τ)^A with A the remaining mark mass.  A = 1
-        # (no type has occurred yet) is the mixture law above; A = 0 has no next event; otherwise
-        # E[τ | τ > a] = a + ∫_a^∞ S^A dτ / S(a)^A, integrated in log τ.
         active = self._get_termination_mask(ts) | ~self.predictable_mask  # (B, D)
         reduced = ~active.all(dim=-1)
         if not bool(reduced.any()):
             return mean
-        A = self._log_remaining_mark_mass(ts).exp().to(dtype)  # (B,)
-        e_reduced = self._terminating_mean_tau(locs, scales, log_weights, A, a)
-        mean = torch.where(reduced, t_last + e_reduced, mean)
+        A = self._log_remaining_mark_mass(ts).exp().to(ts.time_points.dtype)  # (B,)
+        mean = torch.where(reduced, t_last + reduced_mean(A), mean)
         return torch.where(A == 0, torch.full_like(mean, float("inf")), mean)
 
     @staticmethod
@@ -1760,25 +1252,219 @@ class IntensityFreeProcess(NeuralEncoderMixin, DensityBasedTPP):
 
 
 # ===========================================================================
+# Quantile TPP (Ben Taieb, AISTATS 2022)
+# ===========================================================================
+
+
+def _crps_objective(model, ts, *, mark_weight: float = 1.0) -> torch.Tensor:
+    """Objective function of ``"crps"``: ``model``'s CRPS loss of a native-unit batch, ``(B,)``."""
+    return model._crps_loss(ts, mark_weight=mark_weight)
+
+
+def _validate_crps(model, kwargs: dict) -> dict:
+    """Options of ``"crps"``: ``mark_weight`` (float >= 0); a terminating model refuses it."""
+    unknown = sorted(set(kwargs) - {"mark_weight"})
+    if unknown:
+        raise ValueError(f"Objective 'crps' got unknown options {unknown}; allowed: ['mark_weight'].")
+    weight = float(kwargs.get("mark_weight", 1.0))
+    if weight < 0.0:
+        raise ValueError(f"mark_weight must be non-negative, got {weight}.")
+    if model.terminating:
+        raise ValueError("Objective 'crps' is not defined for a terminating model.")
+    return {"mark_weight": weight}
+
+
+_QUANTILE_OBJECTIVES = {"crps": ObjectiveSpec(_crps_objective, validate=_validate_crps)}
+
+
+class QuantileTPP(IntensityFreeProcess):
+    """Quantile-function TPP: a rational-quadratic spline quantile function of the inter-event time.
+
+    Ben Taieb, *Learning Quantile Functions for Temporal Point Processes with Recurrent Neural
+    Splines* (AISTATS 2022). An encoder summarises the history :math:`H`; a linear head predicts the
+    quantile function :math:`Q(\\alpha \\mid H)` of :math:`\\tau = t - t_{\\mathrm{last}}` as a monotone
+    rational-quadratic spline with ``num_bins`` bins on :math:`\\alpha \\in [0, x_K]` and an exponential
+    tail beyond (see :mod:`torchpp.modules.nn.rq_quantile`). The CDF is the closed-form inverse of
+    :math:`Q`, the density is :math:`1 / Q'(F(\\tau))`, and sampling evaluates :math:`Q` at a uniform
+    draw. The mark is an independent categorical given the history, as in
+    :class:`IntensityFreeProcess` (the paper treats unmarked processes).
+
+    The model is trained by the likelihood of the inherited density contract by default;
+    ``set_objective("crps")`` selects the paper's closed-form CRPS (see ``_QUANTILE_OBJECTIVES``).
+
+    Params layout: ``(B, L+1, 3K + 2 + D)`` with ``K = num_bins`` — ``[width logits(K),
+    height logits(K), derivative logits(K+1), log y_K(1), mark_logits(D)]``.
+
+    Args:
+        encoder: History encoder, as for :class:`IntensityFreeProcess`.
+        num_bins: Number of spline bins :math:`K`.
+        tail_start: Probability level :math:`x_K` where the spline hands over to the exponential tail.
+        terminating: Each event type occurs at most once per sequence.
+        seed: Seed for the parameter initialisation.
+    """
+
+    def __init__(
+        self,
+        encoder: SequenceEncoder,
+        *,
+        num_bins: int = 8,
+        tail_start: float = 0.95,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        if not 0.0 < tail_start < 1.0:
+            raise ValueError(f"tail_start must lie in (0, 1), got {tail_start}")
+        super().__init__(
+            encoder,
+            num_mix_components=1,
+            terminating=terminating,
+            seed=seed,
+            time_scale=time_scale,
+            token_roles=token_roles,
+            sampling_config=sampling_config,
+        )
+        self.num_bins = int(num_bins)
+        self.tail_start = float(tail_start)
+        # Replaces the single-component mixture head of the parent.
+        self.mix_linear = torch.nn.Linear(encoder.n_embd, 3 * self.num_bins + 2)
+        with torch.no_grad():  # start from a near-uniform spline of unit-scale gaps
+            self.mix_linear.weight.mul_(0.1)
+            self.mix_linear.bias.zero_()
+
+    # ------------------------------------------------------------------
+    # Training objective: likelihood (default) or the CRPS of the paper
+    # ------------------------------------------------------------------
+
+    def _objective_table(self) -> Mapping[str, ObjectiveSpec]:
+        """``"crps"``, the continuous ranked probability score of Ben Taieb (2022), besides the likelihood.
+
+        It is summed over the scored events, plus ``mark_weight`` times the negative log-probability
+        of each event's mark (option ``mark_weight``, float >= 0, default 1.0). The CRPS is the
+        closed-form quantile score integral of the spline
+        (:meth:`~torchpp.modules.nn.rq_quantile.RQSplineQuantileDistribution.crps`), in scaled time
+        units. The censored interval after the last event has no term. A terminating model refuses
+        it: its next-event law ``S^A`` has no closed-form CRPS here.
+        """
+        return _QUANTILE_OBJECTIVES
+
+    def _crps_loss(self, ts: BatchedMVEventData, *, mark_weight: float = 1.0) -> torch.Tensor:
+        """``sum_i [CRPS(tau_i) + mark_weight * (-log p(m_i | H_i))]`` over the scored events.  ``(B,)``.
+
+        ``ts`` has native times; the CRPS is in scaled time units.
+        """
+        scored = self._scored_mask(ts)  # (B, L)
+        ts = self._scaled_ts(ts)
+        B, L = ts.time_points.shape
+        if L == 0:
+            return torch.zeros(B, dtype=ts.time_points.dtype, device=ts.time_points.device)
+        tp = ts.time_points
+        params, tau = self._event_params(ts)  # (B, L, 3K+2+D), (B, L)
+        tau = tau.clamp(min=_MIN_INTER_EVENT_TIME)
+        dist, mark_log_probs = self._unpack(params, dtype=tp.dtype)
+        mark_log_probs = self._predictable_mark_log_probs(mark_log_probs)
+        log_pm = mark_log_probs.gather(2, ts.event_types_idx_safe.unsqueeze(-1)).squeeze(-1)
+        per_event = dist.crps(tau) - mark_weight * log_pm
+        return per_event.masked_fill(~scored, 0.0).sum(dim=1)
+
+    def _unpack(self, params: torch.Tensor, dtype: torch.dtype):
+        """Split packed params into a spline quantile distribution and mark log-probs.
+
+        ``params`` has trailing dim ``3K + 2 + D``; leading dims are arbitrary.
+        """
+        n = 3 * self.num_bins + 2
+        x, y, delta = rq_spline_params(params[..., :n].to(dtype), self.num_bins, tail_start=self.tail_start)
+        mark_log_probs = torch.log_softmax(params[..., n:], dim=-1).to(dtype)
+        return RQSplineQuantileDistribution(x, y, delta), mark_log_probs
+
+    def _sample_mixture(self, dist, rng, device) -> torch.Tensor:
+        """Reproducible inter-event draw ``Q(u)``, ``u ~ U(0, 1)``, one per batch row."""
+        shape = dist.x_K.shape
+        u = torch.rand(shape, generator=rng, device=device, dtype=dist.x_K.dtype)
+        return dist.quantile(u.clamp(max=1.0 - torch.finfo(u.dtype).eps))
+
+    def _quantile_scaled(self, u, ts: BatchedMVEventData) -> torch.Tensor:
+        """Closed-form :meth:`time_quantile` on a scaled history, in scaled units.  ``(B,)``.
+
+        With ``a = T_obs - t_last`` and ``alpha_a = F(a)`` the conditional law of the next event
+        given no event in ``(t_last, T_obs]`` has quantile ``t_last + Q(alpha_a + u (1 - alpha_a))``.
+        Terminating: the conditional survival is ``(S(tau) / S(a))^A`` with ``A`` the remaining mark
+        mass, so the quantile is ``t_last + Q(1 - (1 - alpha_a) (1 - u)^(1/A))``, and ``+inf`` for
+        ``A = 0``. ``u`` is a scalar or ``(B,)``, capped at ``SamplingConfig.quantile_cap``.
+        """
+        cfg = self.sampling_config
+        t_last = self._last_event_time(ts).double()  # (B,)
+        origin = self._forecast_origin(ts).double()
+        if not torch.is_tensor(u):
+            u = torch.full_like(origin, float(u))
+        u = u.to(device=origin.device, dtype=torch.float64).clamp(max=cfg.quantile_cap)
+        dist, _ = self._unpack(self._full_history_params(ts), dtype=torch.float64)
+        log_s_a = dist.log_survival_function((origin - t_last).clamp(min=0.0))  # log S(a), exact in the tail
+        log_factor = torch.log1p(-u)
+        if self.terminating:
+            A = self._log_remaining_mark_mass(ts).exp().to(torch.float64)
+            log_factor = log_factor / A.clamp(min=1e-12)
+        # Inverted in log-survival space: a survival that underflows in 1 - alpha_a still gives a time after ``a``.
+        q = t_last + dist.quantile_from_log_survival(log_s_a + log_factor)
+        if self.terminating:
+            q = torch.where(A == 0, torch.full_like(q, float("inf")), q)
+        return q
+
+    def _analytical_mean_next_event_time(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """``t_last + E[tau | tau > T_obs - t_last]`` from the closed-form spline and tail integrals.
+
+        Terminating: the next-event survival is ``S(tau)^A`` (``A`` the remaining mark mass), whose
+        mean is integrated numerically; ``A = 0`` has no next event.
+        """
+        t_last = self._last_event_time(ts)  # (B,)
+        dtype = ts.time_points.dtype
+        dist, _ = self._unpack(self._full_history_params(ts), dtype=dtype)
+        a = (self._forecast_origin(ts) - t_last).clamp(min=0.0)  # (B,) observed event-free gap
+        alpha_a = dist.cdf(a)
+        e_cond = dist.partial_mean(alpha_a) / (1.0 - alpha_a).clamp(min=1e-12)  # E[tau | tau > a]
+        # Beyond the last knot the tail is exponential: E[tau | tau > a] = a + tail_scale.
+        e_cond = torch.where(a >= dist.y_K, a + dist.tail_scale, e_cond)
+        mean = t_last + torch.where(a > 0, e_cond, dist.mean())
+        return self._terminating_next_event_mean(
+            ts, mean, t_last, lambda A: self._terminating_mean_spline(dist, A, a)
+        )
+
+    @staticmethod
+    def _terminating_mean_spline(dist, A: torch.Tensor, a: torch.Tensor, num_points: int = 4001) -> torch.Tensor:
+        """``E[tau | tau > a]`` under the survival ``S(tau)^A``.  ``(B,)``.
+
+        ``E = a + int_a^inf (S / S(a))^A d tau``; the integral is a trapezoid on a cubically spaced
+        grid out to ``y_K + 40 / A`` tail scales plus the closed-form exponential remainder.
+        """
+        A_safe = A.clamp(min=1e-3)
+        span = dist.y_K + 40.0 * dist.tail_scale / A_safe  # (B,)
+        g = torch.linspace(0.0, 1.0, num_points, dtype=a.dtype, device=a.device) ** 3
+        tau = a.unsqueeze(1) + (span - a).clamp(min=0.0).unsqueeze(1) * g  # (B, N)
+        sd = dist.__class__(*(v.unsqueeze(1) for v in (dist.x, dist.y, dist.delta)))
+        log_S_a = dist.log_survival_function(a)
+        # (S(tau) / S(a))^A, formed in log space so that a gap far in the tail does not underflow.
+        surv = torch.exp(A_safe.unsqueeze(1) * (sd.log_survival_function(tau) - log_S_a.unsqueeze(1)))
+        integral = torch.trapezoid(surv, tau, dim=1)
+        integral = integral + surv[:, -1] * dist.tail_scale / A_safe  # S^A decays at rate A / tail_scale
+        return a + integral
+
+
+# ===========================================================================
 # Neural Hawkes Process (Mei & Eisner, NeurIPS 2017)
 # ===========================================================================
 
 
-class NHPProcess(NeuralParametrizedTPP):
-    """Neural Hawkes Process — a continuous-time LSTM self-modulating intensity.
+class NHPProcess(NeuralTPP):
+    """Neural Hawkes Process (Mei & Eisner, 2017): a continuous-time LSTM self-modulating intensity.
 
-    A :class:`ContTimeLSTMEncoder`
-    produces, after each event, the right-limit state ``(c, c_bar, delta, o)``.
-    At a query time ``t`` in the interval after event ``l``, the state is decayed
-    by ``t - t_l`` to give ``h(t)`` and the intensity is::
-
-        lambda_d(t) = ScaledSoftplus( Linear(h(t)) )_d
-
-    ``ScaledSoftplus`` has no closed-form integral, so the cumulative intensity is
-    computed numerically (per-interval trapezoid CIConfig), as for THP and SAHP.
-
-    Params layout: ``(B, L+1, 4H)`` — the right-limit CT-LSTM states, with a zeros
-    no-history column at column 0.
+    A :class:`ContTimeLSTMEncoder` gives the right-limit state ``(c, c_bar, delta, o)`` after each
+    event; :class:`~torchpp.modules.nn.heads.CTLSTMHead` decays it to the query time and applies
+    ``softplus_beta(W h(t))``. Integrated numerically per interval with the trapezoidal rule.
+    With an origin the encoder runs a ``<bos>`` event through the cell at time 0 (see
+    :class:`ContTimeLSTMEncoder`, ``bos_event``), so the intensity before the first event
+    decays from that state.
     """
 
     def __init__(
@@ -1793,84 +1479,84 @@ class NHPProcess(NeuralParametrizedTPP):
         sampling_config: Optional[SamplingConfig] = None,
     ):
         super().__init__(
-            encoder=encoder,
-            terminating=terminating,
-            seed=seed,
-            time_scale=time_scale,
-            token_roles=token_roles,
-            ci_config=ci_config,
-            sampling_config=sampling_config,
+            encoder,
+            CTLSTMHead(encoder.hidden_dim, encoder.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
         )
-        self.H = encoder.hidden_dim
-        self.linear = torch.nn.Linear(self.H, self.D)
-        self.softplus = ScaledSoftplus(self.D)
 
-    # Interval i is governed by the CT-LSTM state after the event at its left endpoint.
-    _interval_hook_includes_left_event = True
 
-    def _default_ci_config(self) -> CIConfig:
-        """ScaledSoftplus has no closed-form integral → per-interval trapezoid numerical CI.
-        Both the survival term and point-CI route through this one CIConfig (no hybrid)."""
-        return CIConfig("numerical", "interval", "trapezoidal", n_points=100)
 
-    def _get_params(self, ts: BatchedMVEventData) -> torch.Tensor:
-        return self._encode(ts)  # (B, L, 4H) right-limit states
+class RMTPPProcess(NeuralTPP):
+    """Recurrent Marked Temporal Point Process (Du et al., 2016).
 
-    def _intensity_from_state(self, params: torch.Tensor, t_rel: torch.Tensor) -> torch.Tensor:
-        """Decay a right-limit state by ``t_rel`` and apply the intensity head.
+    A :class:`~torchpp.modules.nn.encoder.GRUEncoder` summarises the history from the event
+    types and log inter-event times (the paper uses a plain RNN). After event :math:`i`
+    the next event's time follows the ground intensity and its type a softmax:
 
-        ``params`` is ``(..., 4H)``; ``t_rel`` is ``(...)``. Returns ``(..., D)``.
-        """
-        c, c_bar, delta, o = torch.chunk(params, 4, dim=-1)  # each (..., H)
-        _, h = ContTimeLSTMCell.decay(c, c_bar, delta, o, t_rel.unsqueeze(-1))  # (..., H)
-        h = h.to(self.linear.weight.dtype)
-        # Clamp to a finite max so a pathological blow-up (inf) does not poison the
-        # downstream log / cumulative-intensity; healthy intensities are unaffected.
-        return self.softplus(self.linear(h)).clamp(max=_NHP_INTENSITY_MAX)  # (..., D)
+    .. math:: \\lambda_d(t) = p(d \\mid h_i)\\,\\exp(v^\\top h_i + b + w\\,(t - t_i)),
+              \\quad p(d \\mid h_i) = \\operatorname{softmax}(V h_i + c)_d,
 
-    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """CT-LSTM right-limit state gathered per query and decayed. ``(B, Q)`` -> ``(B, Q, D)``.
+    with one learnable scalar :math:`w` (:class:`~torchpp.modules.nn.heads.RMTPPHead`). The
+    cumulative intensity is closed form.
 
-        The flat analogue of :meth:`_interval_intensities` for arbitrary query times: each
-        query uses the causal state column for the events strictly before it, decayed by the
-        relative time since that governing event.
-        """
-        params = self._get_params_at_queries(query_times, ts)  # (B, Q, 4H)
-        t_start = self._event_time_before_queries(query_times, ts)  # (B, Q)
-        return self._intensity_from_state(params, query_times - t_start)  # (B, Q, D)
+    Args:
+        encoder: A :class:`GRUEncoder` (or any encoder with the same output width).
+        w_init: Initial value of the time slope ``w``.
+    """
 
-    def _interval_intensities(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """Structured per-interval intensity via the state-decay fold. ``(B,R,P) -> (B,R,P,D)``.
+    def __init__(
+        self,
+        encoder: SequenceEncoder,
+        *,
+        w_init: float = 0.1,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        super().__init__(
+            encoder,
+            RMTPPHead(encoder.n_embd, encoder.num_event_types, w_init=w_init),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
 
-        Row ``i`` is interval ``I_i``, governed by causal column ``i`` (the right-limit
-        CT-LSTM state after the events strictly before the interval's left endpoint),
-        decayed to each query time.  At the left endpoint the just-fired event is
-        therefore included (right-limit) — the conditioning the per-interval
-        survival quadrature uses, so the numerical interval CI matches the
-        closed-form CI.  Zero-width / padding rows are dropped by the CI weights.
-        """
-        B, R, P = query_times.shape
-        full = self._full_params_cached(ts)  # (B, L+1, 4H)
-        params_rows = full[:, :R, :]  # (B, R, 4H) — column i governs interval i
-        tp = ts.time_points
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)  # (B, L+1)
-        t_start = tp_with_zero[:, :R]  # (B, R) — interval left endpoints
-        t_rel = query_times - t_start.unsqueeze(-1)  # (B, R, P)
-        params_exp = params_rows.unsqueeze(2).expand(B, R, P, full.shape[-1])
-        return self._intensity_from_state(params_exp, t_rel)  # (B, R, P, D)
 
-    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        B, L = ts.time_points.shape
-        if L == 0:
-            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
-        full = self._full_params_cached(ts)  # (B, L+1, 4H)
-        col_idx = ts.causal_indices  # (B, L)
-        idx = col_idx.unsqueeze(-1).expand(B, L, full.shape[-1])
-        params = full.gather(1, idx)  # (B, L, 4H)
-        tp = ts.time_points
-        tp_with_zero = torch.cat([torch.zeros(B, 1, device=tp.device, dtype=tp.dtype), tp], dim=1)
-        t_start = tp_with_zero.gather(1, col_idx)  # (B, L)
-        return self._intensity_from_state(params, (tp - t_start))  # (B, L, D)
+class FullyNNProcess(NeuralTPP):
+    """FullyNN, marked variant (Omi, Ueda & Aihara, NeurIPS 2019).
+
+    A :class:`~torchpp.modules.nn.encoder.GRUEncoder` summarises the history. The cumulative
+    intensity after event :math:`i` is :math:`\\Lambda_d(\\tau) = \\Phi_d(h_i, \\tau) - \\Phi_d(h_i, 0)`
+    with :math:`\\Phi_d` a one-hidden-layer network that is increasing in :math:`\\tau`
+    (:class:`~torchpp.modules.nn.heads.FullyNNHead`); the intensity is its derivative. The
+    cumulative intensity is closed form.
+
+    Args:
+        encoder: A :class:`GRUEncoder` (or any encoder with the same output width).
+        n_hidden: Width of the monotone network per type.
+    """
+
+    def __init__(
+        self,
+        encoder: SequenceEncoder,
+        *,
+        n_hidden: int = 32,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        super().__init__(
+            encoder,
+            FullyNNHead(encoder.n_embd, encoder.num_event_types, n_hidden=n_hidden),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
 
 
 # ===========================================================================
@@ -1878,7 +1564,7 @@ class NHPProcess(NeuralParametrizedTPP):
 # ===========================================================================
 
 
-class AttNHPProcess(NeuralParametrizedTPP):
+class AttNHPProcess(_EncoderIntensityTPP):
     """Attentive Neural Hawkes Process.
 
     Unlike THP/NHP there is no per-event
@@ -1920,8 +1606,7 @@ class AttNHPProcess(NeuralParametrizedTPP):
         )
         self.intensity_linear = torch.nn.Linear(encoder.state_dim, self.D)
         self.softplus = ScaledSoftplus(self.D)
-        # Nodes per batch-folded quadrature pass; None/0 -> all P in one pass.  Folded into
-        # the CIConfig by _default_ci_config, and read directly by _interval_intensities.
+        # Default chunk_size of the CIConfig: quadrature nodes per batch-folded pass (None: all).
         self.quadrature_chunk_size = quadrature_chunk_size
 
     def _time_compare_dtype(self, ts: BatchedMVEventData) -> torch.dtype:
@@ -1939,11 +1624,8 @@ class AttNHPProcess(NeuralParametrizedTPP):
         return self._encode(ts)  # (B, L, d_model + d_time)
 
     def _event_emb(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """Per-event embeddings (B, L, De), from the cache when available."""
-        cached = self._get_cached_params(ts)
-        if cached is not None:
-            return cached[:, 1:, :]  # drop the zeros dummy column (col 0)
-        return self._encode(ts)
+        """Per-event embeddings (B, L, De), once per cache scope."""
+        return self._full_params_cached(ts)[:, 1:, :]  # drop the zeros no-history column
 
     def _lambda_at_queries(self, ts: BatchedMVEventData, query_times: torch.Tensor) -> torch.Tensor:
         """Intensity at ``query_times`` (B, Q) -> (B, Q, D)."""
@@ -1969,28 +1651,250 @@ class AttNHPProcess(NeuralParametrizedTPP):
 
         Events are encoded once; the P node axis is folded into the batch dim so the
         attention score matrix stays linear in P (not quadratic, which a query-fold
-        would cost). ``quadrature_chunk_size`` splits P to bound peak memory.
-        Conditioning is strictly-before-query (left-limit), matching the flat hook
-        and the survival quadrature.
+        would cost). Peak memory is bounded by the CI config's ``chunk_size`` (the caller
+        passes the nodes chunk by chunk). Conditioning is strictly-before-query
+        (left-limit), matching the flat hook and the survival quadrature.
         """
         B, R, P = query_times.shape
         if B == 0:
             return torch.zeros(0, R, P, self.D, dtype=query_times.dtype, device=query_times.device)
         event_emb = self._event_emb(ts)  # (B, L, De)
         cache = self.encoder.encode_events(event_emb, ts.time_points, ts.event_mask)
-        chunk = self.quadrature_chunk_size or P
-        parts = []
-        for c0 in range(0, P, chunk):
-            c1 = min(c0 + chunk, P)
-            pc = c1 - c0
-            q = query_times[..., c0:c1].permute(0, 2, 1).reshape(B * pc, R)  # (B*pc, R)
-            state = self.encoder.states_from_cache(cache, q)  # (B*pc, R, state_dim)
-            lam = self.softplus(self.intensity_linear(state)).reshape(B, pc, R, self.D)  # (B, pc, R, D)
-            parts.append(lam.permute(0, 2, 1, 3))  # (B, R, pc, D)
-        return torch.cat(parts, dim=2)  # (B, R, P, D)
+        q = query_times.permute(0, 2, 1).reshape(B * P, R)  # (B*P, R)
+        state = self.encoder.states_from_cache(cache, q)  # (B*P, R, state_dim)
+        lam = self.softplus(self.intensity_linear(state)).reshape(B, P, R, self.D)  # (B, P, R, D)
+        return lam.permute(0, 2, 1, 3)  # (B, R, P, D)
 
     def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
         B, L = ts.time_points.shape
         if L == 0:
             return torch.zeros(B, 0, self.D, device=ts.time_points.device)
         return self._lambda_at_queries(ts, ts.time_points)  # (B, L, D)
+
+
+# ===========================================================================
+# Neural-ODE TPP: latent state flowing between events, GRU jump at events
+# ===========================================================================
+
+
+class ODETPPProcess(NeuralTPP):
+    """Neural-ODE temporal point process: a latent state that flows between events and jumps at them.
+
+    An :class:`~torchpp.modules.nn.encoder.ODEEncoder` gives the right-limit state after each event;
+    :class:`~torchpp.modules.nn.heads.ODEHead` flows it (the encoder's RK4 flow) to the query time and
+    reads out ``softplus_beta(readout(h(t)))``. Integrated numerically per interval with the
+    trapezoidal rule. The intensity is continuous inside an interval and jumps at events.
+    """
+
+    def __init__(
+        self,
+        encoder: ODEEncoder,
+        *,
+        readout: str = "linear",
+        readout_hidden: int = 64,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        head = ODEHead(
+            encoder.hidden_dim, encoder.num_event_types, readout=readout, readout_hidden=readout_hidden
+        )
+        super().__init__(
+            encoder, head,
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+
+# ===========================================================================
+# State-space point process (Chang et al., NeurIPS 2025)
+# ===========================================================================
+
+
+class S2P2Process(NeuralTPP):
+    """State-space point process (S2P2; Chang et al., NeurIPS 2025): deep latent linear Hawkes layers.
+
+    An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder` gives the right-limit states of a stack of
+    linear state-space layers after each event; :class:`~torchpp.modules.nn.s2p2.S2P2Head` evolves
+    them in closed form to the query time, applies the stack to the left limits and reads out
+    ``softplus_beta(W u(t))``. Integrated numerically per interval with the trapezoidal rule on 20
+    fixed nodes in training and evaluation (the paper and its code use random Monte-Carlo nodes);
+    ``create_model("s2p2", ...)`` sets 100 nodes instead. The intensity is continuous inside an
+    interval and jumps at events.
+
+    Args:
+        encoder: An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder`.
+        bias: Bias of the readout.
+    """
+
+    def __init__(
+        self,
+        encoder: S2P2Encoder,
+        *,
+        bias: bool = True,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        head = S2P2Head(encoder.n_embd, encoder.hidden_dim, encoder.num_event_types, bias=bias)
+        super().__init__(
+            encoder, head,
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+
+# ===========================================================================
+# Linear-cost causal encoders with the THP intensity head
+# ===========================================================================
+
+
+class MambaHawkesProcess(NeuralTPP):
+    """Mamba Hawkes Process (Dai et al., 2024): a selective state-space encoder and the THP intensity.
+
+    A :class:`~torchpp.modules.nn.sequence_encoders.MambaEncoder` runs selective state-space layers over the
+    event-type embeddings, with the inter-event time as the step size (``delta_mode="time"``). After event
+    ``i`` the intensity is ``lambda_d(t) = softplus_beta(alpha_d (t - t_i) + (W h_i)_d + b_d)``
+    (:class:`~torchpp.modules.nn.heads.THPHead`). Integrated numerically per interval with the trapezoidal
+    rule (the paper uses Monte Carlo). Cost is linear in the sequence length. By default the step size has a learned
+    floor so that simultaneous events enter the state (``delta_floor``). The paper's adaptive variant (A-MHP) scales the step with a
+    learned gate; ``delta_mode="time_selective"`` is a simpler gate of that kind, not the paper's exact one.
+
+    Args:
+        encoder: A :class:`~torchpp.modules.nn.sequence_encoders.MambaEncoder`.
+    """
+
+    def __init__(
+        self,
+        encoder: MambaEncoder,
+        *,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        super().__init__(
+            encoder, THPHead(encoder.n_embd, encoder.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+
+class LocalTHPProcess(NeuralTPP):
+    """Transformer Hawkes intensity on a sliding-window attention encoder.
+
+    Like :class:`THPProcess`, but each event attends only to the ``window`` events before it
+    (:class:`~torchpp.modules.nn.sequence_encoders.LocalAttentionEncoder`): time and memory are linear in the
+    sequence length.
+
+    Args:
+        encoder: A :class:`~torchpp.modules.nn.sequence_encoders.LocalAttentionEncoder`.
+    """
+
+    def __init__(
+        self,
+        encoder: LocalAttentionEncoder,
+        *,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        super().__init__(
+            encoder, THPHead(encoder.n_embd, encoder.num_event_types),
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+
+# ===========================================================================
+# Attentive Neural Hawkes Network
+# ===========================================================================
+
+
+class ANHNProcess(NeuralTPP):
+    """Attentive Neural Hawkes Network (ANHN; Xue et al., IJCNN 2021): attention-weighted Hawkes sums.
+
+    An :class:`~torchpp.modules.nn.anhn.ANHNEncoder` (LSTM over event types) gives ``r_j`` per
+    event. In the interval after event ``i`` the intensity is ``softplus_beta(W s(t) + b)`` with
+    ``s(t) = mu_i + sum_{j<=i} a_ij r_j exp(-delta_ij (t - t_j))``; the weights ``a_ij`` are attention
+    weights of ``r_i`` over the past and ``delta_ij`` pairwise decay rates (see
+    :class:`~torchpp.modules.nn.anhn.ANHNHead`). Integrated numerically per interval with the
+    trapezoidal rule. Time and memory grow quadratically with the sequence length.
+
+    Args:
+        encoder: An :class:`~torchpp.modules.nn.anhn.ANHNEncoder`.
+        n_heads: Attention heads of the head (divides the encoder width).
+        dropout: Dropout on the attention weights.
+    """
+
+    # Interval i is governed by the events up to the one at its left endpoint (pairwise terms; own hooks below).
+    _interval_hook_includes_left_event = True
+    _interval_hook_is_positional = True
+
+    def __init__(
+        self,
+        encoder: ANHNEncoder,
+        *,
+        n_heads: int = 2,
+        dropout: float = 0.0,
+        terminating: bool = False,
+        seed: Optional[int] = None,
+        time_scale: float = 1.0,
+        token_roles: Optional[TokenRoles] = None,
+        ci_config: Optional[CIConfig] = None,
+        sampling_config: Optional[SamplingConfig] = None,
+    ):
+        head = ANHNHead(encoder.n_embd, encoder.num_event_types, n_heads=n_heads, dropout=dropout)
+        super().__init__(
+            encoder, head,
+            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
+            ci_config=ci_config, sampling_config=sampling_config,
+        )
+
+    def _pair_terms(self, ts: BatchedMVEventData):
+        """``mu`` ``(B, L+1, H)``, ``alpha`` and ``delta`` ``(B, L+1, L, H)``; column ``i`` is the interval after ``i`` events.
+
+        Column 0 (no event yet) is all zeros.
+        """
+
+        def build():
+            r = self._full_params_cached(ts)[:, 1:]  # (B, L, H)
+            mu, alpha, delta = self.head.pair_terms(r)
+            pad = lambda x: torch.cat([x.new_zeros((x.shape[0], 1) + x.shape[2:]), x], dim=1)
+            return pad(mu), pad(alpha), pad(delta)
+
+        return cached(self, "anhn_pairs", ts, build)
+
+    def _intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        mu, alpha, delta = self._pair_terms(ts)
+        B, Q = query_times.shape
+        col = self._count_events_before_queries(query_times, ts)  # (B, Q)
+        pick = lambda x: _gather_cols(x, col)
+        elapsed = query_times.unsqueeze(-1) - ts.time_points.unsqueeze(1)  # (B, Q, L)
+        return self.head.intensity_from_terms(pick(mu), pick(alpha), pick(delta), elapsed)
+
+    def _sequence_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
+        B, L = ts.time_points.shape
+        if L == 0:
+            return torch.zeros(B, 0, self.D, device=ts.time_points.device)
+        return self._intensities_at_queries(ts.time_points, ts)
+
+    def _interval_intensities(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-interval intensity from the events up to each interval's left event. ``(B,R,P) -> (B,R,P,D)``."""
+        B, R, P = query_times.shape
+        mu, alpha, delta = self._pair_terms(ts)
+        elapsed = query_times.unsqueeze(-1) - ts.time_points[:, None, None, :]  # (B, R, P, L)
+        return self.head.intensity_from_terms(
+            mu[:, :R, None], alpha[:, :R, None], delta[:, :R, None], elapsed
+        )  # (B, R, P, D)

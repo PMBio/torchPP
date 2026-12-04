@@ -97,7 +97,14 @@ class DatasetStats:
         inter_event_time_p95: 95th percentile of positive inter-event gaps within
             sequences.  Recommended anchor for spline-kernel time extent.
 
+        max_events_per_sequence: Largest number of scored events in one sequence (``0``
+            when unknown).
+
         is_terminating: Whether the data is from a terminating process.
+
+        covariate_mean: ``{name: (dim,)}`` per-key mean of the static covariates over the
+            sequences that carry them (NaN entries ignored); ``None`` without covariates.
+        covariate_std: Matching population standard deviations, same keys and shapes.
     """
 
     D: int
@@ -116,7 +123,10 @@ class DatasetStats:
     sequence_time_p100: float = 0.0
     # 95th percentile of positive inter-event gaps across all sequences
     inter_event_time_p95: float = 0.0
+    max_events_per_sequence: int = 0
     is_terminating: bool = True
+    covariate_mean: Optional[Dict[str, Tensor]] = None
+    covariate_std: Optional[Dict[str, Tensor]] = None
 
     def rescale_time(self, factor: float) -> "DatasetStats":
         """Return a copy with time-dimensioned fields multiplied by ``factor``.
@@ -230,6 +240,7 @@ class DatasetStats:
         inter_event_sum = 0.0
         inter_event_count = 0
         total_event_count = 0
+        max_events = 0
         total_seq_time = 0.0
         all_gaps: List[float] = []  # positive inter-event gaps for percentile computation
 
@@ -257,6 +268,7 @@ class DatasetStats:
                 v_times = v_times[keep]
             L = v_types.shape[0]
 
+            max_events = max(max_events, L)
             if L > 0:
                 total_event_count += L
                 type_counts.scatter_add_(0, v_types, torch.ones(L, dtype=torch.float64, device=dev))
@@ -310,6 +322,8 @@ class DatasetStats:
 
         mean_rate = 1.0 / mean_first_occ_time
 
+        covariate_mean, covariate_std = _covariate_moments((sequences[i] for i in range(N)), dev)
+
         return cls(
             D=D,
             mean_first_occ_time=mean_first_occ_time,
@@ -325,8 +339,27 @@ class DatasetStats:
             sequence_time_p95=seq_p95,
             sequence_time_p100=seq_p100,
             inter_event_time_p95=inter_event_time_p95,
+            max_events_per_sequence=max_events,
             is_terminating=terminating,
+            covariate_mean=covariate_mean,
+            covariate_std=covariate_std,
         )
+
+
+def _covariate_moments(sequences, device):
+    """Per-key ``(dim,)`` mean and population std of the sequences' covariates (NaN ignored), or ``(None, None)``."""
+    carrying = [s.covariates for s in sequences if getattr(s, "covariates", None)]
+    if not carrying:
+        return None, None
+    mean, std = {}, {}
+    for key in carrying[0]:
+        rows = [c[key].detach().to(device=device, dtype=torch.float64) for c in carrying if key in c]
+        x = torch.stack(rows, dim=0)  # (n, dim)
+        count = (~torch.isnan(x)).sum(dim=0).clamp(min=1)
+        m = torch.nansum(x, dim=0) / count
+        var = torch.nansum((x - m) ** 2, dim=0) / count
+        mean[key], std[key] = m.float(), var.sqrt().float()
+    return mean, std
 
 
 def _as_times(x, name: str = "time_points") -> Tensor:
@@ -390,6 +423,25 @@ def extend_T_obs(T_obs: Optional[float], time_points: Tensor) -> Optional[float]
     if T_obs is None or len(time_points) == 0:
         return None if T_obs is None else float(T_obs)
     return max(float(T_obs), float(time_points[-1]))
+
+
+_FROM_SEQUENCE = object()
+
+
+def single_batch(ts: "MVEventData", T_obs=_FROM_SEQUENCE) -> "BatchedMVEventData":
+    """Batch-of-1 view of one sequence that carries its covariates.
+
+    ``T_obs`` defaults to the sequence's own; pass a float or ``None`` to override.
+    """
+    if T_obs is _FROM_SEQUENCE:
+        T_obs = getattr(ts, "T_obs", None)
+    cov = getattr(ts, "covariates", None)
+    return BatchedMVEventData(
+        [ts.time_points],
+        [ts.event_types],
+        covariates=None if cov is None else {k: [v] for k, v in cov.items()},
+        T_obs=[T_obs],
+    )
 
 
 def _clamped_T_obs(T_obs: Optional[float], last_time: Optional[float]) -> Optional[float]:
@@ -515,15 +567,13 @@ class EventSequence(TensorDict):
         """Times + inclusive attention mask for a ``<bos>``-prefixed ``(L+1)`` sequence.
 
         Returns ``(aug_times, aug_mask)``:
-          - ``aug_times`` ``(..., L+1)`` — position 0 is a synthetic ``<bos>`` time placed
-            strictly before the first real event (:func:`bos_time`), positions 1..L are
-            the real event times.
-          - ``aug_mask`` ``(..., L+1, L+1)`` — the standard inclusive causal mask
-            (``time[q] >= time[k]``, padding excluded) over the augmented sequence.
+          - ``aug_times`` ``(..., L+1)`` — position 0 is the ``<bos>`` origin at time 0
+            (:func:`bos_time`), positions 1..L are the real event times.
+          - ``aug_mask`` ``(..., L+1, L+1)`` — the inclusive causal mask
+            (``time[q] >= time[k]``, padding excluded) over the augmented sequence, except
+            that ``<bos>`` attends only to itself.
 
-        With the strict-before placement, this reuses ``attention_mask``'s logic so
-        ``<bos>`` attends only to itself and every real event attends to ``<bos>`` plus its
-        own history.  Times only — no ``D+1``-typed batch is built; the encoders supply the
+        Every real event attends to ``<bos>`` plus its own history.  Times only — no ``D+1``-typed batch is built; the encoders supply the
         learned ``<bos>`` embedding.
         """
         tp = self.time_points  # (..., L)
@@ -534,6 +584,9 @@ class EventSequence(TensorDict):
         bos_real = torch.ones(mask.shape[:-1] + (1,), dtype=torch.bool, device=tp.device)
         aug_real = torch.cat([bos_real, mask], dim=-1)  # (..., L+1)
         causal = aug_times.unsqueeze(-1) >= aug_times.unsqueeze(-2)  # (..., L+1, L+1): time[q] >= time[k]
+        # <bos> sits at 0 and is visible to every token (times are >= 0), but attends only to
+        # itself — also when real events sit at exactly t = 0.
+        causal[..., 0, 1:] = False
         padding = aug_real.unsqueeze(-1) & aug_real.unsqueeze(-2)
         return aug_times, causal & padding
 
@@ -591,7 +644,7 @@ class MVEventData(EventSequence):
         time_points: Event times, shape ``(L,)``, non-decreasing, in native units.
         event_types: Event types, shape ``(L,)``, integers in ``0 … D−1``.
         covariates: Optional static covariates, ``{name: tensor}``. Carried with the sequence;
-            the built-in models do not use them.
+            the covariate-aware models (``cov_poisson``, ``cov_const_exp_hawkes``) use them.
         sort: Sort the events by time instead of raising on decreasing times.
         T_obs: End of the observation window; ``None`` means the last event time. A later value
             means no event was observed after the last one; an earlier value is raised to the last
@@ -631,6 +684,8 @@ class MVEventData(EventSequence):
             out.T_obs = getattr(self, "T_obs", None)
             cov = getattr(self, "covariates", None)
             out.covariates = None if cov is None else {k: v.to(out.time_points.device) for k, v in cov.items()}
+            if hasattr(self, "seq_id"):
+                out.seq_id = self.seq_id
         return out
 
     def to(self, *args, **kwargs) -> "MVEventData":
@@ -644,8 +699,10 @@ class MVEventData(EventSequence):
         # slicing falls through to TensorDict and stays an MVEventData.
         if isinstance(idx, int):
             return (self["time_points"][idx], self["event_types"][idx])
-        else:
-            return super().__getitem__(idx)
+        out = super().__getitem__(idx)
+        if isinstance(out, MVEventData) and not hasattr(out, "covariates"):
+            out.covariates = getattr(self, "covariates", None)
+        return out
 
     def __iter__(self):
         for i in range(len(self)):
@@ -972,26 +1029,14 @@ class BatchedMVEventData(EventSequence):
 
 
 def bos_time(time_points: Tensor, event_mask: Tensor) -> Tensor:
-    """Synthetic ``<bos>`` time placed strictly before the first real event, per sequence.
+    """Time of the synthetic ``<bos>`` origin token, per sequence: always ``0``.
 
-    Reduces over the last (event) axis, so it works for a single sequence ``(L,)`` and
-    a padded batch ``(B, L)``.  Returns ``0`` when the first real event is ``> 0``
-    (robust — no float cancellation), else ``t_first - eps``.  A sequence with no real
-    event returns ``0``.  Used by the ``<bos>``-augmenting encoders so the standard
-    inclusive attention mask lets ``<bos>`` attend only to itself while every real event
-    attends to it.
+    Reduces over the last (event) axis, so it works for a single sequence ``(L,)`` and a
+    padded batch ``(B, L)``.  The origin is time 0 by definition; the ``<bos>``-augmenting
+    encoders make it visible to every real event and query (also at ``t = 0``) through their
+    attention masks, while ``<bos>`` itself attends only to itself.
     """
-    dtype, device = time_points.dtype, time_points.device
-    if time_points.shape[-1] == 0:
-        return torch.zeros(time_points.shape[:-1], dtype=dtype, device=device)
-    inf = torch.full((), float("inf"), dtype=dtype, device=device)
-    t_first = torch.where(event_mask, time_points, inf).min(dim=-1).values  # inf where no real event
-    has_event = torch.isfinite(t_first)
-    t_first = torch.where(has_event, t_first, torch.zeros_like(t_first))
-    eps = 1e-6
-    result = torch.where(t_first > 0, torch.zeros_like(t_first), t_first - eps)
-    # No real event → 0 (the docstring contract; guards the -eps that t_first=0 would give).
-    return torch.where(has_event, result, torch.zeros_like(result))
+    return torch.zeros(time_points.shape[:-1], dtype=time_points.dtype, device=time_points.device)
 
 
 # =============================================================================
@@ -1036,6 +1081,9 @@ def termination_mask(
 
     ``t`` restricts to events strictly before those times; non-terminating
     processes return all-True.
+
+    ``full`` is accepted for compatibility and does not change the result (without ``t`` every event
+    counts anyway); ``full=True`` together with ``t`` raises ``ValueError``.
     """
     if full and t is not None:
         raise ValueError("Cannot use full=True and provide t simultaneously.")
