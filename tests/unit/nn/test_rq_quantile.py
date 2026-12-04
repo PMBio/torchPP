@@ -167,3 +167,16 @@ def test_crps_gradient_is_finite_and_zero_when_exact():
     tau = torch.tensor([0.0, 0.1, 1.0, 50.0], dtype=torch.float64)
     d.crps(tau).sum().backward()
     assert torch.isfinite(raw.grad).all()
+
+
+@pytest.mark.parametrize("scale", [2.0, 4.0])
+def test_float32_gradients_are_finite_for_peaked_splines_with_tail_observations(scale):
+    g = torch.Generator().manual_seed(1)
+    raw = (torch.randn(4096, 3 * K + 2, generator=g) * scale).requires_grad_(True)
+    x, y, d = rq_spline_params(raw, K, tail_start=0.9)
+    dist = RQSplineQuantileDistribution(x, y, d)
+    # observations in the tail (alpha ~ 0.97) and inside the spline
+    tau = torch.cat([dist.quantile(torch.full_like(dist.x_K, 0.97)).unsqueeze(0), dist.quantile(torch.full_like(dist.x_K, 0.4)).unsqueeze(0)])
+    loss = sum(dist.log_prob(t.detach()).sum() + dist.log_survival_function(t.detach()).sum() for t in tau)
+    loss.backward()
+    assert torch.isfinite(raw.grad).all()

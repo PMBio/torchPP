@@ -58,7 +58,9 @@ class LaplacePosterior:
         num_events: Number of events in the dataset.
         prior_precision: Precision of the isotropic zero-mean Gaussian prior (``0``: flat).
         gradient: ``(P,)`` gradient of the summed negative log-likelihood (plus prior) at the mean.
-        newton_decrement: ``g^T H^{-1} g`` at the mean; near ``0`` at a stationary point.
+        newton_decrement: ``g^T H^{-1} g`` at the mean with ``g`` the gradient of the summed negative
+            log-likelihood alone (without the prior term, which does not vanish at the maximum-likelihood
+            centre) and ``H`` as :attr:`hessian`; near ``0`` when the model is at the maximum.
     """
 
     def __init__(
@@ -269,8 +271,9 @@ def laplace_posterior(
         on_indefinite: ``"raise"`` (default) raises ``ValueError`` when the Hessian has an
             eigenvalue below ``eig_floor`` times the largest (not at a minimum, or an unidentified
             or boundary parameter); ``"clip"`` lifts those eigenvalues to the floor with a warning.
-        newton_tol: Warn when the Newton decrement ``g^T H^{-1} g`` at the mean exceeds this, i.e. the
-            model is not at an optimum of the summed objective (for example it was stopped early or
+        newton_tol: Warn when the Newton decrement ``g^T H^{-1} g`` at the mean exceeds this, with ``g`` the
+            gradient of the summed negative log-likelihood (without the prior term, which does not vanish at the
+            maximum-likelihood centre), i.e. the model is not at an optimum of the summed objective (for example it was stopped early or
             fitted on a different objective or subset).
 
     Returns:
@@ -307,6 +310,7 @@ def laplace_posterior(
         g = g + grad(f)(mean)
         H = H + jacrev(jacrev(f), chunk_size=hessian_chunk)(mean)
     H = 0.5 * (H + H.T)
+    g_lik = g
     if prior_precision:
         H = H + prior_precision * torch.eye(P, dtype=H.dtype, device=device)
         g = g + prior_precision * mean
@@ -328,7 +332,7 @@ def laplace_posterior(
         H = (evecs * evals) @ evecs.T
     cov = (evecs / evals) @ evecs.T
     cov = 0.5 * (cov + cov.T)
-    decrement = float(g @ cov @ g)
+    decrement = float(g_lik @ cov @ g_lik)
     if decrement > newton_tol:
         warnings.warn(
             f"The model is not at an optimum of the summed negative log-likelihood on this dataset "

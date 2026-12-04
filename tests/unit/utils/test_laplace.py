@@ -145,6 +145,18 @@ def test_not_at_optimum_warns_and_mle_does_not():
     assert post.newton_decrement > 1e-3
 
 
+def test_model_at_the_maximum_does_not_warn_under_a_prior():
+    import warnings
+
+    seqs = _poisson_data()
+    model, N, window = _poisson_at_mle(seqs)
+    for a in (1.0, 30.0):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            post = laplace_posterior(model, seqs, prior_precision=a)
+        assert post.newton_decrement < 1e-6
+
+
 def test_evidence_matches_hand_computation_with_prior():
     seqs = _poisson_data()
     model, N, window = _poisson_at_mle(seqs)

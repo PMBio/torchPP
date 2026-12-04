@@ -136,6 +136,7 @@ def test_nce_rejects_unknown_noise():
 @pytest.mark.parametrize("kwargs", [
     {"num_noise": 0}, {"num_noise": -3}, {"num_noise": 2.5}, {"noise_rates": [1.0]},
     {"noise_rates": [1.0, 2.0, 3.0]}, {"noise_rates": [1.0, -2.0]}, {"noise_rates": [1.0, float("nan")]},
+    {"noise_rates": [0.0, 0.7]}, {"noise_rates": 0.0},
 ])
 def test_nce_refuses_invalid_options_when_selected(kwargs):
     model = _hawkes()
@@ -476,3 +477,19 @@ def test_nce_scalar_noise_rate_broadcasts_over_types():
     for bad in (-0.5, float("nan")):
         with pytest.raises(ValueError, match="nce"):
             _hawkes().set_objective("nce", noise_rates=bad)
+
+
+@pytest.mark.parametrize("weight", ["distance", "natural"])
+@pytest.mark.parametrize("time_scale", [0.1, 10.0])
+def test_score_matching_time_term_does_not_depend_on_the_time_scale(weight, time_scale):
+    """The native-unit time term is invariant under the internal time scale for both weights."""
+    from torchpp.tpp.baseline import PoissonProcess, PoissonProcessParams
+
+    batch = _one_seq([0.4, 1.1, 2.0], 3.0)
+    losses = []
+    for c in (1.0, time_scale):
+        model = PoissonProcess(params=PoissonProcessParams(mu=torch.tensor([0.3 * c], dtype=torch.float64)), time_scale=c).double()
+        model.has_origin = True
+        model.set_objective("score_matching", weight=weight, mark_weight=0.0)
+        losses.append(model.loss(batch).detach())
+    torch.testing.assert_close(losses[0], losses[1], rtol=1e-6, atol=1e-9)

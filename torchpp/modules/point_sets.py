@@ -72,10 +72,14 @@ class MixtureIntensity(nn.Module):
         return (w * (normal.cdf(torch.ones_like(mu)) - normal.cdf(torch.zeros_like(mu)))).sum(-1)
 
     def log_likelihood(self, u: Tensor, mask: Tensor, event_emb: Tensor, dif_emb: Tensor, x_n_mask: Tensor) -> Tensor:
-        """Poisson-process log-likelihood of the events ``u`` (``(B, L)``, masked) on ``[0, 1]``."""
+        """Poisson-process log-likelihood of the events ``u`` (``(B, L)``, masked) on ``[0, 1]``.
+
+        Weights are clamped at machine epsilon inside the logarithm (as ``Categorical(probs=w)`` does), so
+        an underflowed softplus weight gives a zero gradient instead of NaN.
+        """
         w, mu, sigma, K = self.parameters_for(event_emb, dif_emb, x_n_mask)
         comp = torch.distributions.Normal(mu[:, None, :], sigma[:, None, :]).log_prob(u[..., None])
-        log_density = torch.logsumexp(torch.log(w)[:, None, :] + comp, dim=-1)
+        log_density = torch.logsumexp(torch.log(w.clamp(min=torch.finfo(w.dtype).eps))[:, None, :] + comp, dim=-1)
         log_intensity = ((log_density + torch.log(K)[:, None]) * mask).sum(-1)
         return log_intensity - K * self.mass(w, mu, sigma)
 

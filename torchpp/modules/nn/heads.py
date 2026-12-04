@@ -192,7 +192,7 @@ class RMTPPHead(IntensityHead):
 
 
 class FullyNNHead(IntensityHead):
-    """Fully neural network cumulative intensity (Omi, Aoki & Shinomoto, 2019), marked variant.
+    """Fully neural network cumulative intensity (Omi, Ueda & Aihara, 2019), marked variant.
 
     For each type ``d`` the state ``h`` sets the hidden pre-activations ``z_d = W h`` (``(D, H)``) of a
     monotone network in ``tau``::

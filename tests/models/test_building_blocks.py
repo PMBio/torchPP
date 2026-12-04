@@ -209,3 +209,19 @@ def test_attnhp_encoder_refuses_an_odd_time_width():
 
     with pytest.raises(ValueError, match="d_time"):
         AttNHPEncoder(num_event_types=3, d_model=16, d_time=7, n_layers=1, n_head=2)
+
+
+def test_mixture_log_likelihood_gradient_is_finite_when_a_weight_underflows():
+    mix = point_sets.MixtureIntensity(3, 4)
+    v = torch.tensor([[0.0, 0.0, -120.0]], requires_grad=True)  # softplus(-120) underflows in float32
+    loc = torch.zeros(1, 3, requires_grad=True)
+
+    def params(event_emb, dif_emb, mask):
+        weight = torch.nn.functional.softplus(v)
+        return weight / weight.sum(-1, keepdim=True), loc.sigmoid(), torch.full((1, 3), 0.3), weight.sum(-1) * 3
+
+    mix.parameters_for = params
+    u = torch.tensor([[0.3, 0.6]])
+    ll = mix.log_likelihood(u, torch.ones(1, 2, dtype=torch.bool), None, None, torch.ones(1, 2, dtype=torch.bool))
+    ll.sum().backward()
+    assert torch.isfinite(ll).all() and torch.isfinite(v.grad).all() and torch.isfinite(loc.grad).all()

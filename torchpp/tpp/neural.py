@@ -1521,7 +1521,7 @@ class RMTPPProcess(NeuralTPP):
 
 
 class FullyNNProcess(NeuralTPP):
-    """FullyNN, marked variant (Omi, Aoki & Shinomoto, NeurIPS 2019).
+    """FullyNN, marked variant (Omi, Ueda & Aihara, NeurIPS 2019).
 
     A :class:`~torchpp.modules.nn.encoder.GRUEncoder` summarises the history. The cumulative
     intensity after event :math:`i` is :math:`\\Lambda_d(\\tau) = \\Phi_d(h_i, \\tau) - \\Phi_d(h_i, 0)`

@@ -140,14 +140,15 @@ class SetHead(nn.Module):
         log_q = torch.logsumexp(torch.log(p.w.clamp(min=1e-30))[:, None] + comp, -1) - torch.log(mass)[:, None]
         m = mask.sum(-1)
         if self.count_head == "poisson":
-            count = m * torch.log(p.count) - p.count - torch.lgamma(m + 1.0)
+            rate = p.count.clamp(min=torch.finfo(p.count.dtype).tiny)
+            count = torch.xlogy(m, rate) - p.count - torch.lgamma(m + 1.0)
         else:
             count = F.log_softmax(p.count, -1).gather(1, m.clamp(max=self.n_max)[:, None]).squeeze(1)
         return count + (log_q * mask).sum(-1)
 
     @torch.no_grad()
     def sample(self, p: SetParams) -> Tuple[Tensor, Tensor]:
-        """Draws a count, then i.i.d. locations from the mixture truncated to ``[0, 1]``. Returns padded ``(u, mask)``."""
+        """Draws a count, then i.i.d. locations from the mixture truncated to ``[0, 1]`` (inverse-CDF truncated normals). Returns padded ``(u, mask)``."""
         if self.count_head == "poisson":
             counts = torch.poisson(p.count).long()
         else:
@@ -160,15 +161,13 @@ class SetHead(nn.Module):
         comp_mass = normal.cdf(torch.ones_like(p.mu)) - normal.cdf(torch.zeros_like(p.mu))
         k = torch.multinomial(p.w * comp_mass + 1e-12, width, replacement=True)
         mu, sigma = p.mu.gather(1, k), p.sigma.gather(1, k)
-        u = mu.clone()
-        todo = torch.ones_like(u, dtype=torch.bool)
-        for _ in range(100):  # truncated normal by rejection; the fallback keeps the component mean
-            draw = mu + sigma * torch.randn_like(mu)
-            ok = todo & (draw >= 0) & (draw <= 1)
-            u = torch.where(ok, draw, u)
-            todo = todo & ~ok
-            if not bool(todo.any()):
-                break
+        # Truncated normal by inverse CDF in float64: exact for any sigma, no rejection loop.
+        norm = torch.distributions.Normal(torch.zeros((), dtype=torch.float64, device=mu.device), 1.0)
+        lo = norm.cdf((0.0 - mu.double()) / sigma.double())
+        hi = norm.cdf((1.0 - mu.double()) / sigma.double())
+        q = lo + torch.rand_like(lo) * (hi - lo)
+        z = norm.icdf(q.clamp(min=torch.finfo(torch.float64).tiny, max=1.0 - torch.finfo(torch.float64).eps))
+        u = (mu.double() + sigma.double() * z).clamp(0.0, 1.0).to(mu.dtype)
         mask = torch.arange(width, device=counts.device)[None, :] < counts[:, None]
         return u * mask, mask
 

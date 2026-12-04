@@ -165,7 +165,8 @@ def loglinear_cumulative_intensity(
         = e^{\\mu_d} \\cdot \\frac{e^{b_d T} - 1}{b_d}
 
     for each dimension ``d`` independently, using ``expm1`` so a small slope keeps full
-    precision. Where ``|b_d T|`` is so small that the third-order expansion
+    precision. The result is evaluated as ``exp(mu + max(b T, 0)) * (1 - exp(-|b T|)) / |b|``, a
+    single exponent, so it overflows only when the integral itself is not representable. Where ``|b_d T|`` is so small that the third-order expansion
 
     .. math::
 
@@ -194,9 +195,14 @@ def loglinear_cumulative_intensity(
     # Masked entries get x = 0 and slope = 1, so no inf enters the unused branch or its gradient.
     safe_slope = torch.where(small, torch.ones_like(slope), slope)
     safe_x = torch.where(small, torch.zeros_like(x), x)
-    closed_form_integral = torch.expm1(safe_x) / safe_slope
-    time_integral = torch.where(small, taylor_integral, closed_form_integral)
-    return torch.exp(mu) * time_integral
+    # exp(mu + max(x, 0)) * (1 - exp(-|x|)) / |slope| equals exp(mu) * expm1(x) / slope for both signs
+    # of x, but applies a single exponent, so it overflows only when the integral itself does.
+    closed_form = (
+        torch.exp(mu + torch.clamp(safe_x, min=0.0))
+        * (-torch.expm1(-torch.abs(safe_x)))
+        / torch.abs(safe_slope)
+    )
+    return torch.where(small, torch.exp(mu) * taylor_integral, closed_form)
 
 
 def _knot_info(x_knots: torch.Tensor, t: torch.Tensor, subject: str):

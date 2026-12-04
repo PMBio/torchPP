@@ -1,4 +1,4 @@
-# FullyNN (Omi, Aoki & Shinomoto, 2019), marked variant: a GRU encodes the history; per type a
+# FullyNN (Omi, Ueda & Aihara, 2019), marked variant: a GRU encodes the history; per type a
 # network that is increasing in the time since the last event gives the cumulative intensity,
 # and the intensity is its derivative. Cumulative intensity is closed form.
 model_type: fullynn

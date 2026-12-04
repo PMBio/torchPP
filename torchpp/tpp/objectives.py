@@ -163,7 +163,7 @@ def _check_score_matching_batching(batching) -> None:
 
 
 def _validate_nce(model, kwargs: dict) -> dict:
-    """Options of ``nce``: known names, ``num_noise`` an integer >= 1, ``noise_rates`` a scalar or of length ``D`` and >= 0."""
+    """Options of ``nce``: known names, ``num_noise`` an integer >= 1, ``noise_rates`` a scalar or of length ``D``, >= 0 and > 0 for every predictable type."""
     allowed = ["noise", "noise_rates", "num_noise"]
     unknown = sorted(set(kwargs) - set(allowed))
     if unknown:
@@ -181,6 +181,12 @@ def _validate_nce(model, kwargs: dict) -> dict:
             raise ValueError(f"Objective 'nce' needs noise_rates of length D={D}, got shape {tuple(r.shape)}.")
         if not bool(torch.isfinite(r).all()) or bool((r < 0).any()):
             raise ValueError(f"Objective 'nce' needs finite, non-negative noise_rates, got {rates!r}.")
+        mask = getattr(model, "predictable_mask", None)
+        if mask is not None and r.numel() == mask.numel() and bool((r[mask.cpu()] <= 0).any()):
+            raise ValueError(
+                "Objective 'nce' needs noise_rates > 0 for every predictable type (the noise law must cover "
+                f"the support of the data; a zero rate leaves that type's intensity unidentified), got {rates!r}."
+            )
     return dict(kwargs)
 
 
@@ -213,6 +219,7 @@ def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_ra
         noise: Noise process; only ``"poisson"`` (homogeneous Poisson).
         noise_rates: Per-type rates ``r_k`` ``(D,)`` (a scalar applies to every type) in events per native time unit. ``fit``
             estimates them once from the training data; ``None`` estimates them from the batch.
+            Every predictable type needs a rate above zero: with ``r_k = 0`` the loss is flat in that type's intensity.
 
     Returns:
         ``(B,)`` loss per sequence (a sum of log-ratios over real and noise events; no time units).
@@ -259,6 +266,9 @@ def nce_loss(model, ts, *, num_noise: int = 10, noise: str = "poisson", noise_ra
     return obs + noise_term
 
 
+_WEIGHT_TIME_POWER = {"distance": 1, "natural": 2}  # time dimension of h
+
+
 def _weight(kind: str, t, prev, T):
     """Weight ``h(t)`` and its derivative on the support ``[prev, T]`` of an event time (all ``(B, L)``)."""
     if kind == "distance":
@@ -300,8 +310,10 @@ def score_matching_loss(model, ts, *, weight: str = "distance", mark_weight: flo
     sequence's ``T_obs``, so every sequence needs one. For marked processes the types are fit by
     the cross-entropy :math:`-\log \lambda_{m_n}(t_n)/\lambda(t_n)` (Eq. 18) scaled by ``mark_weight``.
     The time score uses the total intensity of the predictable types. The time term is computed in
-    native time units (the internal-unit value divided by ``time_scale``), so ``mark_weight`` does
-    not depend on the time scale.
+    native time units (the internal-unit value divided by ``time_scale ** (2 - p)``, where ``h`` has
+    the dimension of time to the power ``p``: 1 for ``"distance"``, 2 for ``"natural"``), so
+    ``mark_weight`` does not depend on the time scale. The natural weight makes the time term
+    dimensionless.
 
     Requirements, each checked with a clear error: a fixed window end ``T_obs`` that lies after the
     last event of every sequence (Cao et al., Sec. 7; a window that ends at the last event, as after
@@ -368,8 +380,9 @@ def _score_matching(model, ts, weight, mark_weight):
     # vanish: its time term is dropped (its type term stays).
     tied = tp <= prev
     per_event = (0.5 * psi**2 * h + dpsi * h + psi * dh).masked_fill(~scored | tied, 0.0)
-    # Native time units: psi ~ 1/s, h ~ s, so the internal-unit term is s times the native one.
-    loss = per_event.sum(dim=1) / float(model.time_scale)  # (B,)
+    # Native time units. psi ~ 1/s and h ~ s**p (p = 1 distance, 2 natural), so every term of the sum scales
+    # as s**(p - 2) between internal and native units.
+    loss = per_event.sum(dim=1) / float(model.time_scale) ** (2 - _WEIGHT_TIME_POWER[weight])  # (B,)
 
     if mark_weight and int(pred.sum()) > 1:
         lam_k = lam_all.gather(2, ts_s.event_types_idx_safe.unsqueeze(-1)).squeeze(-1)

@@ -158,14 +158,18 @@ class RQSplineQuantileDistribution:
     def _cdf_parts(self, tau: torch.Tensor):
         """Return ``(alpha, log dQ/dalpha at alpha, in_tail)`` for ``tau`` (``tau <= 0`` maps to alpha = 0)."""
         in_tail = tau > self.y_K
+        # Tail observations evaluate the spline at a mid-bin point of the last bin instead of y_K, where
+        # the discriminant cancels to zero in low precision and sqrt'(0) would poison the gradient.
         t_sp = torch.minimum(tau, self.y_K).clamp(min=0.0)
+        t_sp = torch.where(in_tail, 0.5 * (self.y[..., -2] + self.y_K), t_sp)
         c = self._take(self._bin(t_sp, self.y))
         z = t_sp - c["y0"]
         w = c["d1"] + c["d0"] - 2 * c["s"]
         a = c["dy"] * (c["s"] - c["d0"]) + z * w
         b = c["dy"] * c["d0"] - z * w
         cc = -c["s"] * z
-        disc = (b * b - 4 * a * cc).clamp(min=0.0)
+        # Below eps * b^2 the discriminant is rounding noise; the floor keeps sqrt differentiable.
+        disc = torch.maximum(b * b - 4 * a * cc, torch.finfo(b.dtype).eps * b * b)
         # xi = 2c / (-b - sqrt(disc)) in the form that avoids cancellation (Durkan et al., eq. 29).
         xi = (2 * cc / (-b - torch.sqrt(disc))).clamp(0.0, 1.0)
         # a + b = dy * s > 0, so a < 0 implies b > 0, and for a >= 0 the root is at least |b|: the

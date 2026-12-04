@@ -35,3 +35,19 @@ def test_large_argument_masked_branch_has_finite_gradient():
     slope = torch.tensor([1e-9], requires_grad=True)
     loglinear_cumulative_intensity(torch.zeros(1), slope, T).sum().backward()
     assert torch.isfinite(slope.grad).all()
+
+
+def test_large_exponent_with_very_negative_intercept_stays_finite_float32():
+    """exp(mu + w T) is representable although expm1(w T) alone overflows in float32."""
+    mu = torch.tensor([-60.0], requires_grad=True)
+    w = torch.tensor([1.0], requires_grad=True)
+    T = torch.tensor([100.0])
+    out = loglinear_cumulative_intensity(mu, w, T)
+    out.sum().backward()
+    exact = torch.exp(torch.tensor(-60.0 + 100.0, dtype=torch.float64)) * (1 - torch.exp(torch.tensor(-100.0, dtype=torch.float64)))
+    assert torch.isfinite(out).all() and torch.isfinite(w.grad).all() and torch.isfinite(mu.grad).all()
+    assert abs(out.item() / exact.item() - 1) < 1e-5
+    # d/dmu of the integral is the integral; d/dw = e^{mu+wT} (T/w - 1/w^2 (1 - e^{-wT}))
+    assert abs(mu.grad.item() / out.item() - 1) < 1e-5
+    dw = exact.item() * (100.0 - 1.0)
+    assert abs(w.grad.item() / dw - 1) < 1e-4

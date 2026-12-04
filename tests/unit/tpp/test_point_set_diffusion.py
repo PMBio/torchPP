@@ -8,6 +8,7 @@ import torch.nn.functional as F
 
 from torchpp.tpp.add_thin import Points, pack
 from torchpp.tpp.point_set_diffusion import (
+    SetParams,
     PointSetDiffusion,
     alpha_bar_schedule,
     posterior_keep_probabilities,
@@ -181,6 +182,43 @@ def test_loss_by_hand(head):
         count = -math.log(60 + 1)
     expected = (3 * math.log(2) - (count + log_q)) / 60
     assert loss.item() == pytest.approx(expected, rel=1e-5)
+
+
+@pytest.mark.parametrize("sigma", [0.3, 30.0, 300.0])
+def test_sampler_follows_the_truncated_mixture_for_any_sigma(sigma):
+    m = _model(mix_components=2)
+    B = 2000
+    p = SetParams(
+        torch.full((B, 2), 0.5),
+        torch.tensor([0.1, 0.9]).expand(B, 2).contiguous(),
+        torch.full((B, 2), sigma),
+        torch.full((B,), 4.0),
+    )
+    torch.manual_seed(0)
+    u, mask = m.head.sample(p)
+    pts = u[mask]
+    # No point may sit exactly on a component mean (the failure mode of a capped rejection loop).
+    assert ((pts == 0.1) | (pts == 0.9)).float().mean() < 1e-3
+    assert ((pts >= 0) & (pts <= 1)).all()
+    # Moments of the mixture of the two truncated normals (weights proportional to the component mass).
+    normal = torch.distributions.Normal(torch.tensor([0.1, 0.9], dtype=torch.float64), sigma)
+    grid = torch.linspace(0, 1, 200001, dtype=torch.float64)
+    dens = (normal.log_prob(grid[:, None]).exp()).sum(-1)
+    dens = dens / torch.trapezoid(dens, grid)
+    mean = torch.trapezoid(grid * dens, grid)
+    var = torch.trapezoid((grid - mean) ** 2 * dens, grid)
+    assert pts.mean().item() == pytest.approx(mean.item(), abs=0.01)
+    assert pts.var().item() == pytest.approx(var.item(), abs=0.006)
+
+
+def test_poisson_count_term_is_finite_when_the_rate_underflows():
+    m = _model(mix_components=1)
+    p = SetParams(torch.ones(2, 1), torch.full((2, 1), 0.5), torch.full((2, 1), 0.2), torch.zeros(2))
+    u = torch.tensor([[0.0, 0.0], [0.4, 0.0]])
+    mask = torch.tensor([[False, False], [True, False]])
+    ll = m.head.log_likelihood(u, mask, p)
+    assert ll[0].item() == pytest.approx(0.0, abs=1e-6)  # no points, rate 0: probability 1
+    assert torch.isfinite(ll).all() and ll[1] < -50  # one point at rate 0 is astronomically unlikely
 
 
 # ---------------------------------------------------------------- permutation and padding
