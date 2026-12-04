@@ -111,7 +111,10 @@ Density-based models have no per-type cumulative intensity; `per_type` is `None`
 ignored and context types set to zero and the rest renormalised. `top_label_ece` bins the
 confidence $\max_m p$ into 15 equal-width bins and averages $|\text{acc}_b - \text{conf}_b|$ with
 weights $n_b/N$; `classwise_ece` pools all pairs $(p_m, \mathbb{1}\{m = m_i\})$ over events and
-types into the same bins. It also returns `top1_accuracy`, `mrr` (mean reciprocal rank of the true
+types into the same bins. This pooled form is not Kull et al.'s (2019) classwise ECE, which bins each class
+separately and averages over classes: miscalibration can cancel across classes here (probabilities $(0.5, 0.5)$
+on a 70/30 truth give 0 pooled and 0.2 in Kull's form), and on realistic data the pooled value is 1 to 4%
+lower. It also returns `top1_accuracy`, `mrr` (mean reciprocal rank of the true
 type, tied probabilities share their average rank) and `macro_f1` over the types present among the
 targets (`n_types_excluded_macro_f1` counts the others). The same metrics for the time-integrated
 $p(m \mid \mathcal{H}_i)$ carry the prefix `marginal_`; this needs a grid and is the slow part.
@@ -302,9 +305,12 @@ targets with $|t_\text{pred} - t_\text{target}| \le \delta$ by a minimum-cost as
 $-\text{score}_c$, where $\text{score}_c$ is the per-type label score plus $\log p$ (occurrence
 probability, $\log p \ge -100$). The matched flags of all predictions of all windows are the positives of an
 average precision, multiplied by the maximum recall (matched over total targets of the type). The result is the
-mean over all $C$ types (types without targets count 0) and over the thresholds. Two HoTPP conventions are kept
-as defined there: a type whose predictions are all matched, or none matched, gets AP 0; and ties in scores keep
-prediction order. HoTPP computes the matching per batch (the constant that marks forbidden pairs depends on the
+mean over all $C$ types (types without targets count 0) and over the thresholds. One HoTPP convention is kept
+as defined there: a type whose predictions are all matched, or none matched, gets AP 0. Ties in scores keep
+prediction order here (stable sort), whereas HoTPP ranks with a non-stable `argsort`, so its tie order is
+implementation-defined. With hard-label scores, as from `MostPopular` and `LastK`, ties are everywhere and T-mAP then matches HoTPP only
+to about $10^{-2}$ absolute (differences of 0.002 to 0.011 in a comparison on 300 windows); with a stable
+sort in HoTPP the values are equal. The assignment solver also breaks ties among equal-cost predictions in its own way. HoTPP computes the matching per batch (the constant that marks forbidden pairs depends on the
 batch); here it is per window.
 
 **OTD.** Pair cost $\min(|t_\text{pred}-t_\text{target}|, c_\text{ins}+c_\text{del})$, or
@@ -324,6 +330,29 @@ print(out["T-mAP"], out["optimal-transport-distance"])
 
 Any object with `predict(history, horizon)` returning `HorizonPrediction(times, types, label_scores=None,
 probs=None)` works; `horizon_metrics(windows, predictions, ...)` scores predictions made elsewhere.
+
+## Fixed-count reproduction metrics
+
+`torchpp.evaluation.protocols.fixed_count` (RMSE_x, sMAPE, RMSE_y) is for reproducing the UFM-TPP and CDiff
+tables. It follows the printed equations, which differ from the reference code that produced the published numbers.
+
+- **RMSE_x** is $\sqrt{\frac1M \sum_j \lVert \Delta x_j \rVert^2}$ (CDiff eq. 25), which sums over the $N$ forecast events. The CDiff code
+  takes the RMSE over the $N$ events of each sequence and averages those over sequences, so its values are smaller by
+  about $\sqrt{N}$ (random data with $M=500$, $N=20$: 1.89 here, 0.41 there). The published values (Taxi about 0.35,
+  Retweet about 24) are on the per-event scale, so this metric does not reproduce the tables.
+- **RMSE_y** (CDiff's RMSE_e) takes one square root over all sequences and types, $\sqrt{\frac1M\sum_j\frac1K\sum_k \Delta C_{kj}^2}$
+  (the formula of the CDiff paper, sec. 5.3). The CDiff code takes a square root per sequence and then averages, so
+  by Jensen's inequality its value is never larger than ours (5.8 to 6.1% on random data). Reading RMSE_y as RMSE_e is
+  confirmed: UFM-TPP's CDiff row equals CDiff's RMSE_e (Taxi 1.131).
+
+## EventFlow MAPE
+
+`count_mape_eventflow` (in `torchpp.evaluation.protocols.unmarked`) is not in the "starts shared by all sequences"
+family although the module docstring lists it there. In the reference each sequence draws its own random start,
+and each test batch of 16 sequences with 25 draws (25 groups) is divided by 26; the batches are then
+averaged. Feeding it the 50 shared-start groups of `forecast_windows_eventflow` gives a factor of 50/51 instead of
+25/26 (+2.0% relative), and the zero-count fallback then averages over the whole set instead of a batch of 16.
+To match the reference, call it once per test batch with per-sequence starts and average the results.
 
 ## Validation log-likelihood during training
 

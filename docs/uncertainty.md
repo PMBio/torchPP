@@ -61,5 +61,5 @@ Things to know:
   (78 parameters, 64 sequences of up to 287 events) peaks at about 1 GB; lower `batch_size` for
   longer sequences.
 - `post.log_posterior_evidence()` needs a proper Gaussian prior (`prior_precision > 0`) and includes
-  the prior terms; the expansion is around the fitted parameters, not the MAP under that prior.
+  the prior terms; the expansion is around the fitted parameters, not the MAP under that prior. At that point the log-posterior gradient is not zero and the value also omits the $+\tfrac12 g^\top H^{-1} g$ term of a second-order expansion at a non-stationary point. The error is small for a weak prior and grows with it: in a two-parameter exponential Hawkes example it is about $-10$ nats at `prior_precision=30` and $-390$ at 300 (against numerical integration). Keep the prior weak before relying on the value.
   Without a prior it raises unless `allow_improper=True` (a value defined only up to a constant).

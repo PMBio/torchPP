@@ -416,8 +416,9 @@ closed form, so a model's likelihood can be checked against the truth. The simul
 NumPy/PyTorch code that does not use the library's samplers, which makes them independent
 oracles. Everything is float64 and seeded with `numpy.random.default_rng(seed)` (default 0).
 
-The six canonical univariate processes are those of Omi et al. (2019), "Fully Neural Network
-based Model for General Temporal Point Processes". They are implemented from the published
+The six univariate processes are six of the seven of Omi et al. (2019), "Fully Neural Network
+based Model for General Temporal Point Processes" (the selection of the TriTPP benchmark); the stationary
+Poisson process S-Poisson ($\lambda = 1$) of the paper is not included. They are implemented from the published
 parameters and formulas. The generator of the original work is unseeded, so the draws here differ
 from its files; the processes are the same.
 
@@ -436,8 +437,8 @@ Here `alpha` is the branching ratio (the kernel is `alpha beta exp(-beta t)`), w
 **The `omi` protocol.** Each process is one sequence of `num_events` events (100,000 by default)
 starting at time 0. The split is contiguous: train `[0, 0.64 n)`, validation `[0.64 n, 0.8 n)`,
 test `[0.8 n, n)` (64,000 / 16,000 / 20,000 events). The test split is Omi's; the original
-work validated on the last 20% of its training windows, and the explicit 64/16 split is TorchPP's
-equivalent. The test events are scored given the full
+work validated on a random 20% of its (shuffled) training windows, and the explicit 64/16 contiguous split
+is TorchPP's choice. The test events are scored given the full
 past, and times stay absolute because the non-stationary processes depend on them, so do not
 shift or offset the splits per sequence. `true_nll_per_event(split)` is the mean over a split of
 `-(log lambda(t_i) - integral over (t_{i-1}, t_i])` given the full past (for renewal processes,

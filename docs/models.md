@@ -132,7 +132,7 @@ out["history"], out["iterations"], out["converged"]    # log-likelihood per iter
 model.branching_matrix()                               # fitted alpha
 ```
 
-The decay rates $\beta$ stay at their current values unless `fit_beta=True`, which updates each $\beta_{d,k}$ separately by a one-dimensional search on the expected complete-data log-likelihood. The log-likelihood is non-decreasing, and a fixed point of the EM is a stationary point of the library's likelihood in $\mu$ and $\alpha$ for fixed $\beta$. The tests check this against the gradient of `model.likelihood` and against L-BFGS, and recovery of the true branching matrix on `simulate_mv_hawkes` data. EM converges linearly; for large data it is a good initialiser for the gradient-based fit.
+The decay rates $\beta$ stay at their current values unless `fit_beta=True`, which updates each $\beta_{d,k}$ separately by a one-dimensional search on the expected complete-data log-likelihood. The search is a shrinking log-grid (6 rounds, finest step about $10^{-4}$ in $\log\beta$), so this update is a generalised EM step and not the exact M-step; EM then stalls slightly short of the optimum (about $6\cdot10^{-4}$ relative in $\beta$ and $10^{-6}$ nats in the log-likelihood in the tested case). The log-likelihood is non-decreasing, and a fixed point of the EM is a stationary point of the library's likelihood in $\mu$ and $\alpha$ for fixed $\beta$. The tests check this against the gradient of `model.likelihood` and against L-BFGS, and recovery of the true branching matrix on `simulate_mv_hawkes` data. EM converges linearly; for large data it is a good initialiser for the gradient-based fit.
 
 `fit_hawkes_em` also fits the step kernel (`const_piecewise_hawkes`) and the linear-spline kernel (`const_spline_hawkes`). The kernel is $\phi_{d,k}(s)=\sum_b h_{d,k,b}B_b(s)$ with non-negative basis functions (bin indicators, or hat functions of the knots; Lewis & Mohler 2011, Zhou, Zha & Song 2013). The M-step is $h_{d,k,b}=N_{d,k,b}/\sum_{j:\,m_j=k}\int_0^{T_j-t_j}B_b(s)\,ds$, where $N$ is the expected number of type-$d$ children of type-$k$ parents whose lag is attributed to $B_b$ (exact for bins; for splines the attribution is a second latent variable with posterior proportional to $h_bB_b(s)$). The tail width and knot positions are fixed and `fit_beta` does not apply. The log-likelihood is non-decreasing and the fixed point matches the L-BFGS optimum. `converged` in the result means the per-iteration gain fell below `tol`; EM converges sublinearly (spline kernels most visibly), so use `tol=0` with more iterations or polish with L-BFGS when a tight optimum matters.
 
@@ -146,7 +146,7 @@ with $r$ set by `arch.kernel.rank` (default 8).
 
 - **Non-negative factors.** `U` and `V` go through a softplus, so $\alpha=UV^\top\ge0$: the process stays additive (closed-form cumulative intensity, branching-ratio reading) and the factors read as loadings on $r$ latent groups. A signed `U V^T + b` would need a link and a numerical integral. The price is that a non-negative matrix can have non-negative rank above its rank; `rank=D` removes the restriction.
 - **One shared decay rate $\beta$.** The history enters every intensity through the $r$-dimensional state $z(t)=\sum_{t_j<t}V_{m_j}\beta e^{-\beta(t-t_j)}$, so $\lambda_d(t)=\mu_d+U_d\cdot z(t)$. A scan over the events gives the intensity at every event in $O(Nr)$ time and memory per sequence, with $O(Dr)$ parameters and no $D\times D$ tensor. A decay per source type (or pair) needs one state per distinct rate, $O(ND)$ or more, so it is not offered; the cost is a single time scale for all type pairs. Fit heterogeneous time scales with `const_exp_hawkes` on a smaller vocabulary.
-- **Readout.** `model.branching_factors()` returns `(U, V)`, each `(D, rank)`. `model.branching_matrix()` and `kernel_values` materialise $D\times D$ and `branching_matrix()` raises above `kernel.max_dense_types` (4096).
+- **Readout.** `model.branching_factors()` returns `(U, V)`, each `(D, rank)`. `model.branching_matrix()` and `kernel_values` materialise $D\times D$ and `branching_matrix()` raises above `kernel.max_dense_types` (4096). A structure penalty acts on this dense matrix: it forms $UV^\top$ ($O(D^2 r)$ memory, plus an $O(D^3)$ SVD for `"nuclear"`), so `set_structure_penalty` raises for $D$ above that limit. The $O(Nr)$ cost and the absence of a $D\times D$ tensor hold for the likelihood and intensities only.
 
 ```python
 model = create_model("lowrank_exp_hawkes", D=5000, arch={"kernel": {"rank": 16}}, seed=0)
@@ -182,11 +182,11 @@ arch:
       - {name: age, kind: numeric}
       - {name: sex, kind: categorical, num_categories: 2}
     standardize: true   # mean and std from the training data (DatasetStats)
-    missing: error      # or zero: NaN -> the mean (numeric) or the all-zero row (categorical: the reference level; under onehot coding no level)
+    missing: error      # or zero: NaN -> 0 in the encoded space (numeric; the training mean only when standardised with fitted statistics) or the all-zero row (categorical: the reference level; under onehot coding no level)
 ```
 
 In Python, build a `CovariateEncoder([CovariateField("age"), CovariateField("sex", "categorical",
-num_categories=2)])`, call `encoder.fit_standardization(train_sequences)` (or pass a `DatasetStats` of the training split; without it the covariates are used unstandardised), and pass it as `covariates=`. With standardisation the reference subject `x = 0` is a sequence at the training mean of every numeric covariate and at level 0 of every categorical one, so `mu` and `baseline_values` describe that subject. A covariate configured on the model but absent
+num_categories=2)])`, call `encoder.fit_standardization(train_sequences)` (or pass a `DatasetStats` of the training split; without it the covariates are used unstandardised), and pass it as `covariates=`. With standardisation the reference subject `x = 0` is a sequence at the training mean of every numeric covariate and at level 0 of every categorical one, so `mu` and `baseline_values` describe that subject. With `standardize: false`, or when the model is built without covariate statistics, a missing numeric value under `missing: zero` becomes a raw 0, which is not the mean. A covariate configured on the model but absent
 from a batch that does carry covariates raises a `KeyError`; a batch without covariates is treated
 as `x = 0`. A categorical covariate is stored as a `(1,)` tensor holding the integer level. The
 coefficients are `model.baseline.beta` `(out_dim, D)`; `model.baseline.coefficients(native=True)`
@@ -236,7 +236,12 @@ sizes.
 | `sahp` | `SAHPProcess` | numerical | Self-Attentive Hawkes Process head (Zhang et al., 2020) |
 
 The THP and SAHP heads use a scaled-softplus intensity with a numerical Λ, and they run on the
-shared TorchPP transformer encoder.
+shared TorchPP transformer encoder. The THP head follows EasyTPP: the current-interval term is
+$w_d \tau$ with $\tau = t - t_i$. The paper's eq. 6 uses $\alpha (t - t_j)/t_j$ and the authors' code
+divides by $(t_j + 1)$ with one scalar $\alpha$, so there the slope shrinks as absolute time grows. Here it
+does not, and the slope is learnable through $w_d$, so a change of time unit is absorbed. Λ is a 100-node trapezoid (see
+[Hyper-parameters](#hyper-parameters)); the authors' THP code uses 100 and their SAHP code 20 uniformly
+random nodes per interval.
 
 Defined in [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py).
 
@@ -245,9 +250,13 @@ Defined in [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py).
 Neural models have no learned prior parameter. Instead, the state before any event has been
 seen comes from the data.
 
-- With an origin (`has_origin=True`), the encoder prepends a learned `<bos>` embedding before
-  the first event. The no-history state is then `encoder(<bos>)`, the first real event is
-  scored, and the gap `[0, t_first]` is modeled.
+- With an origin (`has_origin=True`), the first real event is scored and the gap
+  `[0, t_first]` is modeled. Only the transformer-encoder models (the `neural_*` heads, `thp`, `sahp`) and
+  `attnhp` prepend a learned `<bos>` event, so their no-history state is `encoder(<bos>)`. The other encoders
+  emit the initial state as the origin column, with no `<bos>` event: the GRU models (`intensity_free`, `rmtpp`,
+  `fullynn`, `quantile_tpp`) use zeros or the covariate h0, `nhp`, `odetpp`, `mamba_hawkes` and `local_thp` a
+  zero column, and `s2p2` its learned initial state. For `nhp` this differs from Mei & Eisner, who run a BOS
+  event through the CT-LSTM (see the `nhp` paragraph below).
 - Without an origin (`has_origin=False`, as for the benchmark datasets), the first event *is*
   the origin. It is conditioned on but not scored, so the likelihood begins at the second
   event. The no-history column is neither scored nor integrated.
@@ -262,9 +271,9 @@ therefore comparable within one regime but not across the two. See
 | `model_type` | Class | Λ | Model |
 |---|---|---|---|
 | `intensity_free` | `IntensityFreeProcess` | density | log-normal mixture over the inter-event time + categorical mark head (Shchur et al., 2020) |
-| `quantile_tpp` | `QuantileTPP` | density | Quantile TPP (Ben Taieb, 2022): the quantile function of the inter-event time is a monotone rational-quadratic spline (`arch.head.num_bins` bins up to probability `arch.head.tail_start`) with an exponential tail that matches value and slope at the last knot, so the CDF reaches 1. The CDF is the closed-form inverse of the spline, the density is $1/Q'(F(\tau))$ and sampling evaluates $Q$ at a uniform draw. The mark is a categorical independent of the time given the history, as in `intensity_free` (the paper treats unmarked processes). The parametrisation adds a learned last knot height $y_K$ (the paper leaves it unspecified) and scales the knot derivatives by the mean slope $y_K/x_K$ instead of using a softplus in absolute units, which makes it equivariant under a rescaling of time. `time_quantile` is evaluated in closed form. Trained by likelihood by default; the paper's CRPS objective is `objective="crps"`. Same encoder options as `intensity_free` |
+| `quantile_tpp` | `QuantileTPP` | density | Quantile TPP (Ben Taieb, 2022): the quantile function of the inter-event time is a monotone rational-quadratic spline (`arch.head.num_bins` bins up to probability `arch.head.tail_start`) with an exponential tail that matches value and slope at the last knot, so the CDF reaches 1. The CDF is the closed-form inverse of the spline, the density is $1/Q'(F(\tau))$ and sampling evaluates $Q$ at a uniform draw. The mark is a categorical independent of the time given the history, as in `intensity_free` (the paper treats unmarked processes). The parametrisation adds a learned last knot height $y_K$ (the paper leaves it unspecified) and scales the knot derivatives by the mean slope $y_K/x_K$ instead of using a softplus in absolute units, which makes it equivariant under a rescaling of time. `time_quantile` is evaluated in closed form. Trained by likelihood by default; the paper's CRPS objective is `objective="crps"` (the spline integrals use Gauss-Legendre quadrature, see Training objectives). The authors' released experiments (RQS-QF) fit the spline on $\log(1+\tau)/\hat\sigma$ and map back with $\tau = \exp(\hat\sigma q) - 1$, which gives a power-law tail in $\tau$, and train it with a 100-point trapezoid CRPS. This implementation follows the paper text (spline and exponential tail directly on the scaled $\tau$), so it reproduces the equations but not the released experiments. Same encoder options as `intensity_free` |
 | `rmtpp` | `RMTPPProcess` | closed form | Recurrent Marked TPP (Du et al., 2016): GRU encoder on event types and log inter-event times, ground intensity $\exp(v^\top h_i + b + w\,(t - t_i))$ times a type softmax $p(d \mid h_i)$; $w$ is one learnable scalar. The paper uses a plain RNN. `SharedSlopeHead` is a variant with per-type rates $\exp(v_d^\top h_i + b_d + w\,\tau)$ and one shared slope, for use with `NeuralTPP` |
-| `fullynn` | `FullyNNProcess` | closed form | FullyNN (Omi, Aoki & Shinomoto, 2019), marked variant: GRU encoder, per type a network $\Phi_d(h_i, \tau) = \sum_k \mathrm{softplus}(a_{dk}) \tanh(z_{dk}(h_i) + \mathrm{softplus}(b_{dk})\,\tau) + \mathrm{softplus}(c_d)\,\tau$ that is increasing in $\tau$. The cumulative intensity is $\Phi_d(h_i, \tau) - \Phi_d(h_i, 0)$ and the intensity its derivative; the linear term makes the next event certain. This implementation differs from the paper in four ways: the monotone network has one hidden layer, with the history only shifting its pre-activations; the network is per type, so marks are modelled (the paper models times only), $\Phi_d(h_i, 0)$ is subtracted so that $\Lambda_d(0) = 0$ holds by construction, and the linear term is added so that $\Lambda_d \to \infty$. `arch.head.n_hidden` sets $K$ |
+| `fullynn` | `FullyNNProcess` | closed form | FullyNN (Omi, Ueda & Aihara, 2019), marked variant: GRU encoder, per type a network $\Phi_d(h_i, \tau) = \sum_k \mathrm{softplus}(a_{dk}) \tanh(z_{dk}(h_i) + \mathrm{softplus}(b_{dk})\,\tau) + \mathrm{softplus}(c_d)\,\tau$ that is increasing in $\tau$. The cumulative intensity is $\Phi_d(h_i, \tau) - \Phi_d(h_i, 0)$ and the intensity its derivative; the linear term makes the next event certain. This implementation differs from the paper in five ways: the encoder is a GRU over the full history on log inter-event times plus a type embedding (the paper and its code use a tanh RNN over the last $d$ standardised log intervals, times only); the monotone network has one hidden layer, with the history only shifting its pre-activations; the network is per type, so marks are modelled (the paper models times only), $\Phi_d(h_i, 0)$ is subtracted so that $\Lambda_d(0) = 0$ holds by construction, and the linear term is added so that $\Lambda_d \to \infty$. `arch.head.n_hidden` sets $K$ |
 | `nhp` | `NHPProcess` | numerical | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | `attnhp` | `AttNHPProcess` | numerical | Attentive Neural Hawkes Process, continuous-time attention (Yang et al., 2022) |
 | `odetpp` | `ODETPPProcess` | numerical | Neural-ODE TPP (experimental), see below |
@@ -272,6 +281,10 @@ therefore comparable within one regime but not across the two. See
 | `mamba_hawkes` | `MambaHawkesProcess` | numerical | Mamba Hawkes Process (Dai et al., 2024), see below |
 | `local_thp` | `LocalTHPProcess` | numerical | THP intensity on a sliding-window attention encoder, see below |
 | `anhn` | `ANHNProcess` | numerical | Attentive Neural Hawkes Network (experimental), see below |
+
+`nhp` is the neural Hawkes process of Mei & Eisner (2017) on the continuous-time LSTM, adapted from EasyTPP; with `has_origin=False` it equals EasyTPP's NHP, and cell and decay equal the original code. Three differences from the paper and the original code. (1) The readout $\lambda_d = \mathrm{softplus}_\beta(W h(t) + b)_d$ has a bias $b$, inherited from EasyTPP; the paper's eq. 4a and the original `W_alpha` have none. (2) $\Lambda$ is a fixed 100-node trapezoid per interval, as in EasyTPP; the original code draws uniform Monte Carlo times over the whole window (10 per event). (3) With `has_origin=True` the original model reads a `BOS` event at $t=0$ from the zero state, so $\lambda$ on $[0, t_1]$ is time-varying and every later state depends on it. Here the encoder emits the all-zero state $(c, \bar c, \delta, o) = 0$ at that position, so $\lambda = \mathrm{softplus}_\beta(b)$ is constant on $[0, t_1]$ and the first event starts from $\bar c = 0$. The extra `type_emb` row for `BOS` exists but is never used (its gradient is zero). On 8-event sequences the log-likelihood differs from the original by a few tenths of a nat in this regime; it is unaffected without an origin.
+
+`attnhp` follows the authors' fast code (and EasyTPP) with identical outputs in float64. Differences from it: (1) an event attends to every event with time $\le$ its own, including later events of a tie, whereas the original masks by index; this is causal, but it changes the event representations that later queries read (the tied target itself is predicted from strictly earlier events). (2) The `<bos>` type embedding is a free parameter, while the original uses $\tanh(\mathrm{Emb}[\mathrm{bos}])$; the two agree at initialisation. (3) $\Lambda$ is a fixed 100-node trapezoid, whereas the original draws 100 uniform Monte Carlo times per interval and EasyTPP defaults to Monte Carlo. Its per-head stacks follow the authors' code, not the paper's eq. 1 (no "+1" denominator, one type-agnostic query).
 
 `odetpp` carries a latent state $h$ that follows a learned autonomous ODE $\mathrm{d}h/\mathrm{d}s = f(h)$
 between events and is updated by a GRU cell with the event-type embedding at each event. The
@@ -292,6 +305,7 @@ rows that still have steps left are integrated, and the default is 20 points per
 encoder runs a Python loop over events with one host sync per interval. Intervals longer than
 `max_step * max_steps` scaled time units use steps larger than `max_step`, so there the intensity
 (and any forecast or quantile over such horizons) depends on `max_steps` and not only on the ODE.
+The step count changes with $\tau$, so the computed $\lambda(\tau)$ has tiny jumps where $\lceil \tau / \texttt{max\_step} \rceil$ changes (the size of the RK4 error; the adaptive solver of the reference code has the same kind of artefact at its tolerance). Two further differences from the reference implementations of Chen et al. and Jia & Benson: the initial state is a fixed zero vector, whereas they learn it (only the readout bias and $f(0)$ adapt to the time before the first event), and there is no kinetic-energy regulariser on the ODE (their code adds one, default strength $10^{-4}$ in the training script).
 
 `s2p2` is the state-space point process of Chang et al. (2025). A stack of latent linear Hawkes layers
 holds, per layer, a complex diagonal state $x \in \mathbb{C}^P$ that decays between events as
@@ -308,6 +322,8 @@ values and `simple_mark`; its integral-forward and integral-backward variants, r
 `half_glu` activation are not implemented. The first interval evolves the learned initial state from time 0, and
 `has_origin` exposes that state as the no-event column. Unlike EasyTPP, which sets the first time step to 0 and never scores the first event, the initial state sits at time 0 and decays to the first event. It has not been benchmarked here.
 
+Differences from the paper and the authors' configuration (all inherited from EasyTPP's defaults). (1) *Input path.* The paper (eqs. 8 and 12, App. B.4, D.6) feeds the output $u$ of the layer below into the state through the interval, as $A B u\,dt$ with a backward zero-order hold, and all its main experiments use that variant (`int_backward_variant: True` in the authors' and in EasyTPP's shipped model config). TorchPP adds $B\,\mathrm{norm}(u)$ once as a jump at the event, as EasyTPP's default LLH layer does. For the first layer this is the same, since the event input is $E m_i$; for deeper layers it is a different model. (2) *Defaults.* TorchPP uses `act_func=full_glu`, `pre_norm=true`, `post_norm=false`, `input_dependent=false` and `dropout=0`. The paper (eq. 14, App. C.1) and the authors' configuration use GELU, post-norm only, input-dependent ("relative time") decay and dropout 0.1. Set these in `arch.encoder` to approach the paper's setting. (3) *Integral.* The paper and the authors' code estimate $\int\lambda$ with 10 uniformly random points per interval; TorchPP uses a fixed trapezoid in training and evaluation: 20 nodes for a directly built `S2P2Process`, 100 through `create_model('s2p2', ...)` and config runs (`NUMERICAL_CI_POINTS`); `arch.ci.rule=mc_trapezoidal` switches training to random nodes. The HiPPO modes oscillate fast ($|\mathrm{Im}\,\Lambda|$ is about 80, 325 and 1300 at $P=16, 32, 64$), so fixed nodes undersample them; the aliasing error is about 0.5% at 20 nodes and about 0.04% at 100. At initialisation the integral error is below 1%; it is mostly an underestimate of the integral, which is the direction a flexible model could exploit in training.
+
 `mamba_hawkes` is the Mamba Hawkes Process of Dai et al. (2024). The event-type embeddings $x_j$ run through
 selective state-space layers $h_j = \bar A_j h_{j-1} + \bar B_j x_j$ with $\bar A_j = \exp(\Delta_j A)$ and the
 inter-event time $\Delta_j = t_j - t_{j-1}$ as the step size (`arch.encoder.delta_mode=time`); $B_j$ and $C_j$ are linear in
@@ -315,15 +331,15 @@ the input and the input term is discretised with zero-order hold. After event $i
 $\lambda_d(t) = \mathrm{softplus}_\beta(\alpha_d (t - t_i) + (W h_i)_d + b_d)$, integrated numerically per interval. Cost
 and memory are linear in the sequence length; the scan is pure PyTorch (a chunked log-step parallel scan, tested against
 the sequential recurrence). The Mamba layers around the scan (in-projection, causal depthwise convolution, gate, residual
-and norm) follow the Mamba block, not the paper's code, which we could not inspect. `delta_mode=selective` is the
+and norm) follow the Mamba block, not the authors' code (yuyangshen-02/Mamba-Hawkes-Process, which has no licence and was only compared against, commit 1e7adac). `delta_mode=selective` is the
 original input-dependent step size, with a $\log\Delta_j$ input so that the history is not blind to time;
 `time_selective` scales the inter-event time with a learned gate, a simpler cousin of the paper's adaptive A-MHP,
-not its exact gate. Two differences from the paper. (1) With $\Delta_j = 0$ (events with equal times, such as the codes of one visit) the paper's
+not its exact gate. Differences from the paper (1, 2) and from the authors' code (3 to 6). (1) With $\Delta_j = 0$ (events with equal times, such as the codes of one visit) the paper's
 state neither decays nor takes input, so such an event reaches later positions only through the convolution. The default
 `arch.encoder.delta_floor=learned` adds a learned positive per-channel floor $\mathrm{softplus}(c)$ to $\Delta_j$
 (initially 0.05, also in the reversed pass of a bidirectional backbone) so that every event enters the state; `none` is
 the paper. (2) The paper approximates $\int\lambda$ by Monte Carlo; here it is a trapezoid rule per interval
-(`arch.ci.n_points`). The model was written from the arXiv text. The
+(`arch.ci.n_points`). (3) The authors' code does not use the raw gap as the step: it uses $\Delta = \mathrm{clamp}(\mathrm{softplus}(\text{gap}), 10^{-3}, 1)$, which stays in $[0.693, 1]$ for non-negative gaps, so its state hardly depends on elapsed time and tied events do enter the state (that code does not have the zero-gap problem of point 1). TorchPP follows the paper's raw $\Delta_j$. (4) The authors' code discretises the input term with Euler ($\Delta B$); TorchPP's default is the paper's zero-order hold, and `arch.encoder.zoh=false` gives Euler. (5) Residual blocks: TorchPP uses pre-LayerNorm with a final LayerNorm, 2 layers and `n_embd=32` by default; the authors use pre-RMSNorm with no final norm, 4 layers and widths of 64 to 512. (6) Training: the paper's eq. 21 and the authors' code add a type cross-entropy and a squared-time-error term from two auxiliary linear heads to the likelihood. TorchPP trains the likelihood only and has no such heads; predictions come from the intensity, so the paper's reported Acc and RMSE are not reproduced. The model was written from the arXiv text. The
 parallel scan recomputes each chunk in the backward pass (`checkpoint_scan`), which cuts the training memory of a
 long sequence by about 3x. It has not been benchmarked here.
 
@@ -337,12 +353,16 @@ sequence within its true length), for use in generative models.
 regularizer. An LSTM over the event-type embeddings gives $r_j$ per event. In the interval after event $i$,
 $$s_i(t) = \mu_i + \sum_{j \le i} a_{ij}\, r_j\, e^{-\delta_{ij}(t - t_j)},\qquad \lambda_d(t) = \mathrm{softplus}_\beta(W s_i(t) + b)_d,$$
 with $\mu_i = \sigma(W_\mu r_i)$, $a_{ij}$ the multi-head attention weights of $r_i$ over $r_1,\dots,r_i$
-(summed over the heads, `arch.head.n_heads`) and $\delta_{ij} = \mathrm{softplus}(W_\delta [r_j ; r_i])$. The
+(summed over the heads, `arch.head.n_heads`, so each row sums to `n_heads`) and $\delta_{ij} = \mathrm{softplus}(W_\delta [r_j ; r_i])$. The
 event times enter only through the decay. The intensity is continuous inside an interval and jumps at
 events; the cumulative intensity is integrated numerically per interval. Every interval depends on each past
 event through its own amplitude and rate, so the head holds $O(L^2 H)$ terms per sequence of $L$ events and
 a long sequence is expensive. Before the first event the state is zero, so the intensity is the readout
-bias.
+bias. Two differences from the paper that EasyTPP shares: the paper's attention (eq. 4) is additive,
+$\omega = V\tanh(W[h_i;h_j])$, with one weight set normalised to sum to 1, whereas here it is scaled
+dot-product multi-head attention, softmax per head and summed over the heads; and the paper sums over
+$j = 0..i-1$ (the sum reads ambiguously), whereas here the sum includes $j = i$, so the current event also
+contributes its own excitation term.
 
 The implementation is adapted from EasyTPP's `ANHN` (`THIRD_PARTY_NOTICES.md`) and matches its intensities
 numerically on copied weights (`tests/models/test_anhn.py`), with three differences. (1) EasyTPP's
@@ -368,7 +388,7 @@ types scales the total hazard by $A$. $A = 1$ gives the non-terminating model, a
 computed from an inter-event-time density and a mark head, and no intensity is used on the
 contract path. A diagnostic hazard is exposed for plotting only. The encoder is set by
 `arch.encoder.type` and is either a GRU (as in Shchur et al.) or the shared transformer. `nhp`
-and `attnhp` follow the original models. The origins of the code are listed in
+and `attnhp` follow the original models, with the differences listed above. The origins of the code are listed in
 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 All three are defined in [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py).
@@ -411,10 +431,17 @@ data. `edit_tpp` updates its EMA weights on every training `loss()` call, before
 alignment runs and a warning says so. The training preset `training/generative.yaml` is a
 starting point, not the recipes of the papers.
 
+Differences from the papers and reference code that matter when comparing numbers:
+
+- **Add-Thin.** The history of a forecast is cut at `start`; the training split keeps events strictly before `start`, while `sample()` also conditions on an event exactly at `start` (the library convention: the default `start` is the last history event, and `cut="event"` lands on one). With random starts the two agree with probability 1.
+- **EventFlow.** The count encoder has `n_layers // 2` layers (3 by default), as in the authors' code; the paper's Table 7 states 6. The count pooling divides by the padded batch width, as in the reference, so $p(n \mid H)$ depends on the batch the sequence is in. The reference evaluates in batches of 16; `sample()` and `forecast_samples` here pad each sequence to its own length, so they do not reproduce the reference's count distribution (a total variation distance up to 0.16 in an untrained model).
+- **Point Set Diffusion.** See the paragraph below.
+
 `point_set_diffusion` (D. Lüdke, E. Rabasseda Raventós, M. Kollovieh, S. Günnemann, "Unlocking Point
 Processes through Point Set Diffusion", ICLR 2025, arXiv:2410.22493) is the exception to the
-"authors' public code" rule above: it is implemented from the paper alone, without reference code,
-and has not been checked against published numbers. It diffuses a whole sequence on `[0, T]` by
+"authors' public code" rule above: it was written from the paper, not adapted from the authors' code
+(davecasp/point-set-diffusion, released in May 2025 with a TPP configuration and no licence, so it was
+compared against and not copied), and has not been checked against published numbers. It diffuses a whole sequence on `[0, T]` by
 thinning plus a homogeneous Poisson noise process, with a Transformer set encoder, a per-point
 classifier and a Gaussian-mixture head for the re-added points (`torchpp/tpp/point_set_diffusion.py`;
 the module docstring lists every choice the paper leaves open: number of steps, schedule, encoder
@@ -424,6 +451,15 @@ given the events before `start` (strictly: an event exactly at `start` is not co
 `cut="uniform_time"`, not `cut="event"`, for window metrics); `forecast_samples(horizon=h)` cuts it at `start + h`. The paper's
 sample-based early stopping is not implemented; model selection uses the generic validation loss.
 The paper evaluates spatial and spatio-temporal data only, so no temporal benchmark number comes from it.
+
+Differences from the authors' code, where the paper leaves the choice open:
+
+- *Noise schedule.* The Nichol cosine schedule (offset 0.008, $\beta$ clipped at 0.999) of Add-Thin; the reference uses the pure $\bar\alpha_n = \cos^2(\pi n / 2T)$ (largest $|\Delta\bar\alpha|$ 0.007; the posterior keep probability differs by up to 0.11 at step 2).
+- *Loss reduction.* The generic trainer divides the summed per-sequence loss by the batch's event count; the reference averages over sequences, so its loss is not rescaled by the batch's mean count.
+- *Count law.* The count is $K = \texttt{mean\_count} \cdot \mathrm{softplus}(\cdot)$ from a separate output; the reference has $\Lambda = (|X_n|+1)\sum_k \mathrm{softplus}(v_k)$ tied to the mixture weights. Both are an inhomogeneous Poisson process with a positive rate times a mixture on $[0,1]$, so the model family is the same and only the parametrisation (and training dynamics) differ.
+- *Number of points at sampling.* Poisson($K$), consistent with the training likelihood; the reference draws the deterministic $\mathrm{round}(\Lambda \cdot \text{mass})$, which has no spread in the count.
+- *Architecture.* The reference maps a raw $[-1,1]$ coordinate through a small MLP into one post-LN Transformer layer (width 16, 1 head, dropout 0.1), concatenates the size embedding after the encoder, and uses a 4-layer classifier and a 64-64-48 mixture MLP. Here the time features are Nyquist embeddings of native time, step and size embeddings are added to every token, there are 2 pre-LN layers with 4 heads and no dropout, a learned empty token is pooled, and the classifier has 3 linear layers. The paper fixes none of these beyond width 32, 16 components, a 3-layer classifier and a 2-layer mixture MLP.
+- *Time unit.* The Nyquist encoding uses `max_rate = period = T`, so its frequencies run from 1/8 to about $T/(4\varphi)$ cycles per window, and rescaling the time unit changes the model (a large $T$ gives aliased fine features). The reference normalises times to $[-1,1]$ and is unit-free. The choice is inherited from Add-Thin.
 
 ### UFM-TPP (`ufm_tpp`): marked, fixed-count forecasting
 
@@ -436,7 +472,7 @@ jointly by continuous flow matching (times) and a discrete mixture-path flow (ma
 i.i.d. given the context. The paper leaves the denoiser, the base rate, the training windows, the
 sampler step count and the units open; the choices made are listed in the module docstring of
 [`torchpp/tpp/ufm_tpp.py`](../torchpp/tpp/ufm_tpp.py) under "Choices not fixed by the paper".
-`arch.position_embedding` adds the index of the forecast event and is a deviation from the paper.
+`arch.position_embedding` adds the index of the forecast event and is a deviation from the paper. At the defaults the model has about 44K (D=3) to 47K (D=22) parameters; the paper reports 150K to 155K, which needs a larger hidden width (about 128).
 
 - `model.sample(history)` returns the history plus `n_forecast` events with real types (one-hot
   `mark_probs`). The first forecast gap is measured from the last history event. The draw is conditioned on no event
@@ -449,7 +485,7 @@ sampler step count and the units open; the choices made are listed in the module
   comparable with the paper's. Count-based metrics on capped windows are biased low.
 - The paper's metrics (RMSE_x, sMAPE, RMSE_y in the CDiff reading) are in
   `torchpp.evaluation.protocols.fixed_count`, for reproduction only and not part of the headline
-  forecast metrics; OTD is not implemented. RMSE_x and sMAPE follow Zeng et al., ICML 2024 (Eqs. 25, 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm.
+  forecast metrics; OTD is not implemented. RMSE_x and sMAPE follow Zeng et al., ICML 2024 (Eqs. 25, 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm (its CDiff row does equal CDiff's RMSE_e, e.g. Taxi 1.131, so the reading holds). Both follow the equations as printed, which gives larger values than the reference code behind the published tables; see [Fixed-count reproduction metrics](metrics.md#fixed-count-reproduction-metrics).
 
 ## Forecast baselines
 
@@ -468,6 +504,12 @@ the [HoTPP protocol](metrics.md#long-horizon-set-metrics-hotpp-protocol). Import
 | `LastK(D, k)` | replays the last `k` events (their inter-event times and types) |
 
 Short histories use what is available; HoTPP's `LastK` wraps around the padded sequence instead.
+Two more differences from HoTPP. `HistoryDensity` takes its active classes from the types seen in the
+history of each sequence; HoTPP takes them over the whole evaluation batch and also emits zero-probability
+events for unseen types (score $-100$ in T-mAP, and they take positions in OTD), so its numbers depend on
+the batch. `MostPopular` with `exp_moving_avg` replaces the median delta by the moving average; HoTPP uses
+the moving average for the delta only with the mean aggregation and keeps the prefix median otherwise
+(at length 30 the first step is 0.917 here and 0.817 in HoTPP).
 These baselines rank first on several of HoTPP's long-horizon tasks, so report them next to any forecaster.
 
 ## Trainable forecasters
@@ -494,7 +536,7 @@ thresholds from moving averages of match frequencies and presence-logit quantile
 probability). Intentional deviations: a small GRU backbone instead of the Lightning modules; the time loss is a plain
 MAE on a scaled softplus output (and cumulative increments for `NextK`), without HoTPP's smoothing and `max_delta`;
 no `loss_subset`, `prefetch_factor` or next-item auxiliary loss; SciPy/NumPy assignment (one per position, so use
-small `k` and short windows); `predict` keeps at least the most probable head.
+small `k` and short windows); `predict` keeps at least the most probable head. Further differences: `NextK` trains on the cumulative offset from the evaluation event to each of the next `k` events, which is HoTPP's `next_k_start` objective; HoTPP's default `next_k` trains each head on the single gap `t_{i+j} - t_{i+j-1}` (the two MAEs differ for `k > 1`, 1.97 against 1.08 on the same inputs). `DeTPP` calibrates and thresholds the raw presence logits, whereas HoTPP uses `logsigmoid` of them; the priors are equal, but the averaging of two quantiles and the moving average over batches do not commute with that map, so the thresholds and the kept head sets differ slightly. With `select="threshold"` (default) only the heads above the threshold go to T-mAP; HoTPP scores all `k` heads for T-mAP and, for OTD, takes the heads above the threshold and tops up with the most probable ones. No single `select`/`probs` setting reproduces HoTPP for both metrics (`select="all"` with `probs="sigmoid"` matches its T-mAP protocol).
 
 `Hypro` and `Diffusion` use the same `fit_forecaster` loop (`Hypro` needs `max_positions` and `num_candidates` small on a
 CPU because each training step draws `batch * max_positions * num_candidates` base samples; `fit_forecaster`'s
@@ -502,7 +544,7 @@ validation loss is stochastic for both). `Hypro.predict` returns the selected ca
 base mark probabilities as label scores (`prediction="mean-prob"` mixes them by `softmax(-energy)`). Intentional
 deviations of `Hypro`: a GRU energy model of HoTPP's size class without its 256-dimensional label embedding, context
 padding with a dedicated type, candidates are `k` events rather than a time window, random positions per sequence,
-and no checkpoint loading (pass a fitted `base`). Of `Diffusion`: the event embedding is `[log1p(gap / scale), type
+and no checkpoint loading (pass a fitted `base`). `Hypro` has only the Binary-NCE loss, as in HoTPP; the paper and the authors' code also offer Multi-NCE (eq. 4, the paper's `hypro-a-m` variant) and the distance-margin (hinge) regulariser $\Omega$ (eq. 5), which are not implemented. Its candidates are full `base.sample` draws (times and types), as in the paper's Algorithm 1; HoTPP's `hypro_rmtpp` uses conditional-mean times and sampled labels. Of `Diffusion`: the denoiser is conditioned on the raw GRU state, whereas HoTPP passes it through a head (hidden 64 with batch norm). The reverse step multiplies $x_s$ by $\sqrt{\bar\alpha_s}\,(1-\bar\alpha_{s-1})/(1-\bar\alpha_s)$ as HoTPP's `_denoising_step` does, while the paper's eqs. 9, 21 and 27 and the DDPM posterior have $\sqrt{\alpha_s}$ there. With a constant $\alpha$ the two differ for every $s \ge 2$, so the reverse chain does not reproduce the training marginals (the intermediate states are off-distribution for the denoiser); only $s=1$ is unaffected. Further, for `Diffusion`: the event embedding is `[log1p(gap / scale), type
 embedding]` shared with the history GRU, the decoder maps directly to gap and logits, and the gap loss has no
 smoothing. See the module docstring for the full list.
 
@@ -527,14 +569,19 @@ on that objective. Checkpoints record the objective and a resume under another o
   a constant per noise event) with homogeneous Poisson noise (`noise="poisson"`). Each real event is
   contrasted with noise events of intensity $\nu_k = M r_k$ per type ($M$ = `num_noise`, $r_k$ the
   per-type event rates, estimated once from the training data at the start of `fit` unless
-  `noise_rates` is given). The loss $-\sum_i \log\frac{\lambda_{m_i}(t_i)}{\lambda_{m_i}(t_i)+\nu_{m_i}}
+  `noise_rates` is given; called outside `fit` without `noise_rates`, the loss estimates them from the batch it
+  scores, so they depend on future events of the same sequences, with a bias of order 1 over the number of events
+  in the batch, while the paper needs a noise process that depends on the history only). The loss $-\sum_i \log\frac{\lambda_{m_i}(t_i)}{\lambda_{m_i}(t_i)+\nu_{m_i}}
   -\sum_j \log\frac{\nu_{k_j}}{\lambda_{k_j}(z_j)+\nu_{k_j}}$ is minimised by the true conditional
   intensity. The loss is stochastic, so `optimizer="lbfgs"` refuses it.
 - **`score_matching`** is the weighted autoregressive score matching of Cao et al. (2024). It
   needs $\partial_t\log\lambda$ and $\partial_t^2\log\lambda$ (autograd in the event time) and a fixed,
   known window end `T_obs` after the last event (an error otherwise, and with right or random truncation).
   It refuses context types and models with piecewise-constant or piecewise-linear parts (the spline
-  baselines, kernels and heads), and drops the time term of an event tied with
+  baselines, kernels and heads); the guard checks the baseline and the kernel, not the link, so `link="relu"`
+  of the inhibitive Hawkes models is accepted although it is kinked. Where $\lambda = 0$ at an observed event the
+  clamped log gives a finite loss with zero kernel gradient, which the objective cannot tell from a good fit
+  (maximum likelihood would give $-\infty$). It drops the time term of an event tied with
   its predecessor. The time term is in native time units, so `mark_weight` does not depend on `time_scale`. Plain score matching is biased for point processes because the density of an event time
   on $[t_{n-1}, T]$ does not vanish at the ends; the weight `h` (`weight="distance"` or `"natural"`)
   vanishes there and removes the boundary terms. Event types use a cross-entropy term
@@ -542,7 +589,9 @@ on that objective. Checkpoints record the objective and a resume under another o
 
 - **`crps`** (`quantile_tpp` only) is the training loss of Ben Taieb (2022): the continuous ranked
   probability score $\int_0^\infty (F(t)-\mathbb 1\{t\ge\tau\})^2\,dt$ of each inter-event time,
-  in closed form for the spline quantile function (Gauss-Legendre per bin plus the exponential tail),
+  for the spline quantile function: the tail integrals are closed form (paper eqs. 29, 30), the spline integrals
+  $\int Q$ and $\int \alpha Q$ use 8-node Gauss-Legendre quadrature per bin, not the closed forms (20) to (28)
+  (the maximum relative error against high precision is 6e-5 at logit scale 1 and 3e-3 for peaked splines at scale 3),
   summed over the scored events. The paper is unmarked; here each event's mark adds
   `mark_weight` times its negative log-probability (default 1.0). The CRPS is in scaled time units, so
   `mark_weight` is tied to `time_scale`. The censored interval after the last event has no term, so the objective
@@ -609,8 +658,10 @@ below.
   `arch.sampling.*` sets any `SamplingConfig` field. Numerically integrated models use 100
   quadrature points per interval unless `arch.ci.n_points` is set. `neural_mlp`, the MLP-kernel
   models and the inhibitive Hawkes models train with random quadrature nodes (`mc_trapezoidal`).
-  THP, SAHP, NHP and AttNHP use fixed nodes (`trapezoidal`), as in their original
-  implementations. With fixed nodes, a flexible head can learn intensity spikes between the
+  THP, SAHP, NHP, AttNHP and S2P2 use fixed nodes (`trapezoidal`; 100 nodes through `create_model`, 20 for a directly built `S2P2Process`), as in EasyTPP's
+  trapezoid option. The original codes use random nodes instead (uniform Monte Carlo times: 100 per interval for
+  THP and AttNHP, 20 for SAHP, 10 per event over the whole window for NHP, 10 per interval for S2P2), and
+  EasyTPP defaults to Monte Carlo as well. The estimand is the same. With fixed nodes, a flexible head can learn intensity spikes between the
   nodes that the survival term never sees, which inflates the training likelihood. Setting
   `arch.ci.rule=mc_trapezoidal` switches to random nodes. Predictions and evaluation always use
   fixed nodes, so they are deterministic.

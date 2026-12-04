@@ -22,7 +22,7 @@ Adapted and modified for TorchPP:
 | `torchpp/modules/nn/s2p2.py`, `S2P2Process` in `torchpp/tpp/neural.py` | `torch_s2p2.py`, `ssm/models.py`, `ssm/initializers.py` (EasyTPP commit 19f6270) |
 | `torchpp/modules/nn/anhn.py`, `ANHNProcess` in `torchpp/tpp/neural.py` | `torch_anhn.py`, `torch_baselayer.py` (EasyTPP commit 19f6270) |
 
-EasyTPP's implementations of these models follow the original authors' code: NHP (Mei & Eisner, 2017),
+EasyTPP's implementations of these models follow the original authors' code, with exceptions (the THP current-interval term, the NHP readout bias and the integral estimator; `docs/models.md` lists the differences): NHP (Mei & Eisner, 2017),
 AttNHP (Yang et al., 2022), IntensityFree (Shchur et al., 2020), THP (Zuo et al., 2020) and SAHP
 (Zhang et al., 2020). Its S2P2 follows Chang et al. (NeurIPS 2025), whose HiPPO initialisation follows S4 and S5. Its ANHN follows Xue et al. (IJCNN 2021).
 
@@ -85,6 +85,16 @@ adapted and modified for TorchPP. All three projects are under the MIT License (
 | `torchpp/tpp/eventflow.py`, metrics in `torchpp/evaluation/protocols/unmarked.py` | EventFlow, https://github.com/GavinKerrigan/eventflow | Copyright (c) 2026 Gavin Kerrigan |
 | `torchpp/tpp/edit_tpp.py`, split protocol in `scripts/data_prep/prepare_unmarked_benchmarks.py`, metrics in `torchpp/evaluation/protocols/unmarked.py` | editpp, https://github.com/martenlienen/editpp | Copyright (c) 2026 David Lüdke & Marten Lienen & Technical University of Munich |
 | metrics in `torchpp/evaluation/protocols/unmarked.py` (via Add-Thin) | TriTPP, https://github.com/shchur/triangular-tpp | Copyright (c) 2020 Oleksandr Shchur, Nicholas Gao, Marin Bilos |
+
+## Reference code compared against, not copied
+
+These repositories were read to check TorchPP's models against the authors' implementations. No code was taken
+from them; where behaviour differs, `docs/models.md` says so.
+
+- Point Set Diffusion: https://github.com/davecasp/point-set-diffusion (commit 16144a08). The repository has no
+  licence file, so nothing was adapted.
+- Mamba Hawkes Process: https://github.com/yuyangshen-02/Mamba-Hawkes-Process (commit 1e7adac). The repository
+  declares no recognised licence, so nothing was adapted.
 
 ## Unmarked benchmark datasets
 
