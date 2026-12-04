@@ -250,13 +250,17 @@ Defined in [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py).
 Neural models have no learned prior parameter. Instead, the state before any event has been
 seen comes from the data.
 
-- With an origin (`has_origin=True`), the first real event is scored and the gap
-  `[0, t_first]` is modeled. Only the transformer-encoder models (the `neural_*` heads, `thp`, `sahp`) and
-  `attnhp` prepend a learned `<bos>` event, so their no-history state is `encoder(<bos>)`. The other encoders
-  emit the initial state as the origin column, with no `<bos>` event: the GRU models (`intensity_free`, `rmtpp`,
-  `fullynn`, `quantile_tpp`) use zeros or the covariate h0, `nhp`, `odetpp`, `mamba_hawkes` and `local_thp` a
-  zero column, and `s2p2` its learned initial state. For `nhp` this differs from Mei & Eisner, who run a BOS
-  event through the CT-LSTM (see the `nhp` paragraph below).
+- With an origin (`has_origin=True`), the encoder emits a state at time 0, the first real event is
+  scored, and the gap `[0, t_first]` is modeled. NHP and AttNHP process a learned `<bos>` event at
+  time 0. In NHP the `<bos>` event (embedding row `D`) enters the continuous-time LSTM cell from
+  the zero state, as in Mei & Eisner's code. The intensity on `[0, t_first]` is the readout of the
+  state decaying from that right limit, and the first event's update starts from the decayed state.
+  The transformer encoder (the `neural_*` heads, `thp`, `sahp`, and `intensity_free`/`quantile_tpp` with
+  `encoder.type: transformer`) and `attnhp` also process a learned `<bos>`. The GRU encoder starts from zeros (with
+  covariates: the covariate h0), `odetpp`, `mamba_hawkes` and `local_thp` from a zero column, and `s2p2` from its
+  learned initial state.
+  `arch.encoder.bos_event: false` gives NHP a zero start with a constant intensity before the
+  first event; checkpoints whose arch lacks the field load with it set to `false`.
 - Without an origin (`has_origin=False`, as for the benchmark datasets), the first event *is*
   the origin. It is conditioned on but not scored, so the likelihood begins at the second
   event. The no-history column is neither scored nor integrated.
@@ -282,7 +286,7 @@ therefore comparable within one regime but not across the two. See
 | `local_thp` | `LocalTHPProcess` | numerical | THP intensity on a sliding-window attention encoder, see below |
 | `anhn` | `ANHNProcess` | numerical | Attentive Neural Hawkes Network (experimental), see below |
 
-`nhp` is the neural Hawkes process of Mei & Eisner (2017) on the continuous-time LSTM, adapted from EasyTPP; with `has_origin=False` it equals EasyTPP's NHP, and cell and decay equal the original code. Three differences from the paper and the original code. (1) The readout $\lambda_d = \mathrm{softplus}_\beta(W h(t) + b)_d$ has a bias $b$, inherited from EasyTPP; the paper's eq. 4a and the original `W_alpha` have none. (2) $\Lambda$ is a fixed 100-node trapezoid per interval, as in EasyTPP; the original code draws uniform Monte Carlo times over the whole window (10 per event). (3) With `has_origin=True` the original model reads a `BOS` event at $t=0$ from the zero state, so $\lambda$ on $[0, t_1]$ is time-varying and every later state depends on it. Here the encoder emits the all-zero state $(c, \bar c, \delta, o) = 0$ at that position, so $\lambda = \mathrm{softplus}_\beta(b)$ is constant on $[0, t_1]$ and the first event starts from $\bar c = 0$. The extra `type_emb` row for `BOS` exists but is never used (its gradient is zero). On 8-event sequences the log-likelihood differs from the original by a few tenths of a nat in this regime; it is unaffected without an origin.
+`nhp` is the neural Hawkes process of Mei & Eisner (2017) on the continuous-time LSTM, adapted from EasyTPP; with `has_origin=False` it equals EasyTPP's NHP, and cell and decay equal the original code. Two differences from the paper and the original code. (1) The readout $\lambda_d = \mathrm{softplus}_\beta(W h(t) + b)_d$ has a bias $b$, inherited from EasyTPP; the paper's eq. 4a and the original `W_alpha` have none. (2) $\Lambda$ is a fixed 100-node trapezoid per interval, as in EasyTPP; the original code draws uniform Monte Carlo times over the whole window (10 per event). With `has_origin=True` a `BOS` event (type-embedding row $D$) enters the cell from the zero state at $t=0$, as in the original code, so $\lambda$ on $[0, t_1]$ is the readout of the decaying state and the first event starts from the decayed state; `arch.encoder.bos_event: false` gives the zero start (a constant $\lambda = \mathrm{softplus}_\beta(b)$ on $[0, t_1]$ and $\bar c = 0$ at the first event). Without an origin the first event is conditioned on, as in EasyTPP.
 
 `attnhp` follows the authors' fast code (and EasyTPP) with identical outputs in float64. Differences from it: (1) an event attends to every event with time $\le$ its own, including later events of a tie, whereas the original masks by index; this is causal, but it changes the event representations that later queries read (the tied target itself is predicted from strictly earlier events). (2) The `<bos>` type embedding is a free parameter, while the original uses $\tanh(\mathrm{Emb}[\mathrm{bos}])$; the two agree at initialisation. (3) $\Lambda$ is a fixed 100-node trapezoid, whereas the original draws 100 uniform Monte Carlo times per interval and EasyTPP defaults to Monte Carlo. Its per-head stacks follow the authors' code, not the paper's eq. 1 (no "+1" denominator, one type-agnostic query).
 

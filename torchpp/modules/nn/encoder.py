@@ -238,59 +238,83 @@ class ContTimeLSTMEncoder(SequenceEncoder):
     """Neural Hawkes Process encoder: a continuous-time LSTM over the history.
 
     Runs the CT-LSTM recurrence and emits, at each position ``l``, the
-    **right-limit** state ``(c, c_bar, delta, o)`` *after* event ``l`` — the state
+    **right-limit** state ``(c, c_bar, delta, o)`` *after* event ``l``: the state
     that governs the intensity in the interval following event ``l``.  Output
     dimensionality is therefore ``n_embd = 4 * hidden_dim``; the NHP model decays
     this state to a query time and applies its own intensity head.
+
+    With ``has_origin=True`` the first output column is the state at the origin, time 0.
+    With ``bos_event=True`` (the default) it is the right-limit state of a ``<bos>`` event
+    (type embedding row ``num_event_types``) fed to the cell from the zero state at time 0,
+    as in Mei & Eisner's reference code, so the intensity on ``[0, t_1]`` is the readout of a
+    decaying state and the first event's update starts from the decayed ``<bos>`` state. With
+    ``bos_event=False`` the first column is the all-zero state: the intensity is constant on
+    ``[0, t_1]`` and the embedding row of ``<bos>`` is unused. Checkpoints saved before the
+    ``<bos>`` step existed load with ``bos_event=False``.
+
+    Args:
+        num_event_types: Number of event types.
+        hidden_dim: Width ``H`` of the cell state.
+        bias: Bias of the cell's linear layer.
+        has_origin: Emit a column for the origin, time 0, before the first event.
+        bos_event: With ``has_origin``, run the ``<bos>`` event through the cell at time 0.
+            Without ``has_origin`` it has no effect.
     """
 
     causal = True
+    _args_missing_in_old_checkpoints = {"bos_event": False}
 
     def __init__(
-        self, num_event_types: int, hidden_dim: int = 32, bias: bool = True, has_origin: bool = False
+        self,
+        num_event_types: int,
+        hidden_dim: int = 32,
+        bias: bool = True,
+        has_origin: bool = False,
+        bos_event: bool = True,
     ) -> None:
         super().__init__(n_embd=4 * hidden_dim, num_event_types=num_event_types)
         self.hidden_dim = hidden_dim
-        # has_origin: emit the zero initial state (c, c_bar, delta, o = 0) as position 0.
-        # No new parameter (deterministic zeros -> no RNG draw), so the has_origin=False
-        # path is unaffected; the zeros column matches the no-history column.
         self.has_origin = bool(has_origin)
+        self.bos_event = bool(bos_event) and self.has_origin
         self.prepends_origin = self.has_origin
         self.type_emb = nn.Embedding(num_event_types + 1, hidden_dim)
         self.cell = ContTimeLSTMCell(hidden_dim, bias=bias)
+
+    def _bos_state(self, B: int, zeros: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        """Right-limit state ``(c, c_bar, delta, o)`` after the ``<bos>`` event at time 0."""
+        emb = self.type_emb.weight[self.num_event_types].unsqueeze(0).expand(B, -1)
+        return self.cell(emb, zeros, zeros, zeros)
 
     def forward(self, ts: BatchedMVEventData) -> torch.Tensor:
         B, L = ts.time_points.shape
         H = self.hidden_dim
         dev = self.type_emb.weight.device
         dtype = self.type_emb.weight.dtype
+        zeros = torch.zeros(B, H, device=dev, dtype=dtype)
+        if self.bos_event:
+            c, c_bar, delta, o = self._bos_state(B, zeros)
+            origin = torch.cat((c, c_bar, delta, o), dim=-1).unsqueeze(1)  # (B, 1, 4H)
+        else:
+            c = c_bar = delta = o = zeros
+            origin = torch.zeros(B, 1, 4 * H, device=dev, dtype=dtype)
         if L == 0:
-            n0 = 1 if self.has_origin else 0
-            return torch.zeros(B, n0, 4 * H, device=dev, dtype=dtype)
+            return origin if self.has_origin else torch.zeros(B, 0, 4 * H, device=dev, dtype=dtype)
         dt = _inter_event_deltas(ts).to(dtype)  # (B, L)
         emb = self.type_emb(ts.event_types_idx_safe)  # (B, L, H)
-        c = torch.zeros(B, H, device=dev, dtype=dtype)
-        c_bar = torch.zeros(B, H, device=dev, dtype=dtype)
-        delta = torch.zeros(B, H, device=dev, dtype=dtype)
-        o = torch.zeros(B, H, device=dev, dtype=dtype)
         states = []
         for i in range(L):
             c_d, h_d = self.cell.decay(c, c_bar, delta, o, dt[:, i].unsqueeze(-1))
             c, c_bar, delta, o = self.cell(emb[:, i, :], h_d, c_d, c_bar)
             states.append(torch.cat((c, c_bar, delta, o), dim=-1))  # (B, 4H)
         out = torch.stack(states, dim=1)  # (B, L, 4H)
-        # Finite-clamp the states (NaN → 0, ±inf → ±bound) so the downstream decay
+        if self.has_origin:
+            out = torch.cat([origin, out], dim=1)  # (B, L+1, 4H)
+        # Finite-clamp the states (NaN -> 0, +-inf -> +-bound) so the downstream decay
         # ``c_bar + (c - c_bar)·exp(-δ·Δt)`` stays finite.  A bare nan_to_num maps
-        # +inf → the largest float, and ``c - c_bar`` then overflows to inf; a real
+        # +inf -> the largest float, and ``c - c_bar`` then overflows to inf; a real
         # finite bound keeps the difference representable.  No effect on healthy
         # (finite, in-range) states.
-        out = torch.nan_to_num(
-            out, nan=0.0, posinf=_CT_LSTM_STATE_BOUND, neginf=-_CT_LSTM_STATE_BOUND
-        )
-        if self.has_origin:
-            z = torch.zeros(B, 1, 4 * H, device=dev, dtype=dtype)
-            out = torch.cat([z, out], dim=1)  # (B, L+1, 4H)
-        return out
+        return torch.nan_to_num(out, nan=0.0, posinf=_CT_LSTM_STATE_BOUND, neginf=-_CT_LSTM_STATE_BOUND)
 
 
 class ODEDynamics(nn.Module):

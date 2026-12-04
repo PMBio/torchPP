@@ -340,6 +340,13 @@
   `time_scale` (the distance weight is unchanged), so the loss does not depend on `time_scale`.
 - `PointSetDiffusion` samples new points by an inverse-CDF truncated normal, so samples differ from
   earlier seeds (the sample law is exact for any component width).
+- `nhp` with `has_origin=True` runs a `<bos>` event (type embedding row `D`) through the
+  continuous-time LSTM at time 0, as in Mei & Eisner's code, so the intensity before the first event
+  decays from a learned state instead of being constant. Log-likelihoods and metrics of NHP models
+  with an origin change (a few tenths of a nat on short sequences); `has_origin=False` is unchanged.
+  New `arch.encoder.bos_event` (default `true`); checkpoints saved without it load with `false` and
+  behave as before. Bare state_dict files and trainer or benchmark resume of older NHP origin runs
+  rebuild with `bos_event=true` without a warning; set `arch.encoder.bos_event: false` for them.
 
 **Fixed**
 

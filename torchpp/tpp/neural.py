@@ -28,12 +28,14 @@ per-call parameter cache and the causal lookup of the parameters valid at a quer
 Parameter layout
 ----------------
 ``_full_params(ts)`` returns a tensor of shape ``(B, L+1, ...)``:
-  - Column 0        : a zeros no-history column (no learned prior)
+  - Column 0        : the no-history column. For an encoder with an origin
+                      (``prepends_origin``) it is the encoder's state at time 0 (a processed ``<bos>``
+                      event, or a zero or initial state); otherwise zeros (no learned prior)
   - Column 1..L     : parameters predicted from encoder context positions 0..L-1
+                      (``prepends_origin``: the encoder emits all L+1 columns itself)
 
-When computing intensities at event position l, we use column l.  With an origin
-(``<bos>`` at t=0) the first real event lands in column 1 = ``encoder(<bos>)`` and
-column 0 spans only the zero-width ``[0, t_bos]`` interval; without an origin the
+When computing intensities at event position l, we use column l.  With an origin the first
+real event is scored with column 0, which governs ``[0, t_1]``; without an origin the
 first event is conditioned on (dropped), so column 0 is never scored; it is integrated only for a
 row without events (the survival over ``[0, T_obs]``).
 
@@ -1460,6 +1462,9 @@ class NHPProcess(NeuralTPP):
     A :class:`ContTimeLSTMEncoder` gives the right-limit state ``(c, c_bar, delta, o)`` after each
     event; :class:`~torchpp.modules.nn.heads.CTLSTMHead` decays it to the query time and applies
     ``softplus_beta(W h(t))``. Integrated numerically per interval with the trapezoidal rule.
+    With an origin the encoder runs a ``<bos>`` event through the cell at time 0 (see
+    :class:`ContTimeLSTMEncoder`, ``bos_event``), so the intensity before the first event
+    decays from that state.
     """
 
     def __init__(

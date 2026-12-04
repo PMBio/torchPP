@@ -204,7 +204,7 @@ The following sections are present only in the models built from the correspondi
 | `arch.encoder` | `neural_*`, `thp`, `sahp` | `n_layers` (4), `n_heads` (4), `n_embd` (64), `dropout` (0.1) |
 | `arch.encoder` | `intensity_free`, `quantile_tpp` | the transformer fields plus `type` (`gru` or `transformer`) |
 | `arch.encoder` | `attnhp` | the transformer fields plus `time_emb_dim` (16), `use_layer_norm` (false) |
-| `arch.encoder` | `nhp` | `hidden_dim` (64) |
+| `arch.encoder` | `nhp` | `hidden_dim` (64), `bos_event` (true; with an origin, run a `<bos>` event through the cell at time 0) |
 | `arch.encoder` | `odetpp` | `hidden_dim` (32), `func_hidden` (64), `func_layers` (2), `max_step` (0.25, RK4 step in scaled time), `max_steps` (32, cap per interval) |
 | `arch.encoder` | `s2p2` | `hidden_dim` (32), `state_dim` (32), `n_layers` (2), `input_dependent` (false), `act_func` (`full_glu` or `gelu`), `dropout` (0.0), `pre_norm` (true), `post_norm` (false) |
 | `arch.encoder` | `mamba_hawkes` | `n_embd` (32), `n_layers` (2), `d_state` (16), `d_conv` (4), `expand` (2), `delta_mode` (`time`, `selective` or `time_selective`), `zoh` (true), `delta_floor` (`learned` or `none`), `dropout` (0.0) |

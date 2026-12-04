@@ -96,6 +96,10 @@ class CTLSTMEncoderConfig:
     """Continuous-time LSTM encoder of NHP."""
 
     hidden_dim: int = 64
+    bos_event: bool = True
+    """With an origin, feed a ``<bos>`` event to the cell at time 0 (Mei & Eisner), so that the intensity
+    before the first event decays from a learned state. ``False`` starts from the all-zero state with a constant
+    intensity until the first event. Checkpoints saved without this field load with ``False``."""
 
 
 @dataclass

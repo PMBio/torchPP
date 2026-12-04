@@ -164,6 +164,13 @@ def read_checkpoint(path: Union[str, Path]) -> dict[str, Any]:
 
 def arch_from_dict(model_type: str, values: Optional[dict]) -> ArchConfig:
     """The arch config of ``model_type`` from a stored (nested) dict."""
+    from torchpp.training.registry import resolve_model_type
+
+    if resolve_model_type(model_type) == "nhp" and values is not None:
+        encoder = values.get("encoder")
+        if isinstance(encoder, dict) and "bos_event" not in encoder:
+            # Saved before the <bos> event existed: the model has no <bos> step.
+            values = {**values, "encoder": {**encoder, "bos_event": False}}
     try:
         return build_arch(model_type, values or None)
     except ValueError as exc:

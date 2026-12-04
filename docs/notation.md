@@ -63,7 +63,7 @@ The origin regime is the `has_origin` field of the data's `TokenRoles` (next sec
   not scored, and the window starts at $t_s = t_1$.
 - `has_origin=True` means that sequences start at a real origin $t=0$ (e.g. admission or
   birth). Every event is scored and the window starts at $t_s = 0$. Transformer-encoder models
-  prepend a learned `<bos>` embedding for the empty history. This embedding is internal to the
+  prepend a learned `<bos>` embedding for the empty history, as do AttNHP and NHP. This embedding is internal to the
   encoder, never part of the data, and does not change $D$.
 
 Likelihoods are comparable within one regime but not across the two.

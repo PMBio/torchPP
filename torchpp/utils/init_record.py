@@ -40,6 +40,11 @@ def record_init(init: Callable) -> Callable:
                     bound.update(bound.pop(p.name))
                 elif p.kind is p.VAR_POSITIONAL and bound.get(p.name):
                     raise TypeError(f"{type(self).__name__}.__init__ takes *{p.name}; it cannot be recorded.")
+            # Arguments that a checkpoint without them reads as a legacy value are always recorded,
+            # so that their current default survives a save and load.
+            for name in getattr(type(self), "_args_missing_in_old_checkpoints", {}):
+                if name in sig.parameters and name not in bound:
+                    bound[name] = sig.parameters[name].default
             self.__dict__["_init_args"] = dict(bound)
 
     wrapper._tpp_records_init = True
@@ -107,7 +112,10 @@ def decode_init(value: Any) -> Any:
         cls = resolve_ref(value["cls"])
         if not getattr(cls, "_tpp_recorded", False):
             raise ValueError(f"{value['cls']} is not a TorchPP component that can be rebuilt.")
-        return cls(**decode_init(value["args"]))
+        args = decode_init(value["args"])
+        for name, default in getattr(cls, "_args_missing_in_old_checkpoints", {}).items():
+            args.setdefault(name, default)
+        return cls(**args)
     if kind == "dataclass":
         cls = resolve_ref(value["cls"])
         if not dataclasses.is_dataclass(cls):

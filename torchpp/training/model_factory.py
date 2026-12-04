@@ -113,6 +113,16 @@ def create_model(
         if "model_type" in ckpt and resolve_model_type(ckpt["model_type"]) != model_type:
             raise ValueError(f"{load_path} holds a '{ckpt['model_type']}' model, not '{model_type}'.")
         state = ckpt["state_dict"]
+        saved_encoder = (ckpt.get("arch") or {}).get("encoder")
+        if (
+            model_type == "nhp" and isinstance(saved_encoder, dict) and "bos_event" not in saved_encoder
+            and model.has_origin and arch.encoder.bos_event
+        ):
+            warnings.warn(
+                f"{load_path} stores no arch.encoder.bos_event, so its NHP weights were trained without a <bos> "
+                "event at the origin. Pass arch={'encoder': {'bos_event': False}} to reproduce the saved model.",
+                stacklevel=2,
+            )
         if "time_scale" not in state:
             raise ValueError(
                 f"{load_path} stores no time_scale, so the time units of the saved model are unknown. "

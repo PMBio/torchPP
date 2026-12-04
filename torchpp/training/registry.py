@@ -197,7 +197,9 @@ def _density_family_encoder(enc, D, has_origin, covariates=None):
 
 
 def _ct_lstm_encoder(enc, D, has_origin, covariates=None):
-    return ContTimeLSTMEncoder(num_event_types=D, hidden_dim=enc.hidden_dim, has_origin=has_origin)
+    return ContTimeLSTMEncoder(
+        num_event_types=D, hidden_dim=enc.hidden_dim, has_origin=has_origin, bos_event=enc.bos_event
+    )
 
 
 def _ode_encoder(enc, D, has_origin, covariates=None):

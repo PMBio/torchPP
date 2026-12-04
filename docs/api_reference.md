@@ -387,7 +387,7 @@ composite Hawkes models.
 - `TransformerConfig(num_event_types, n_layer=4, n_head=4, n_embd=64, dropout=0.1, token_dropout=0.0, bias=False, add_bos=False)`,
   `Transformer(config, add_bos=False)`, `TransformerEncoder(config, has_origin=False)`.
 - `GRUEncoder(num_event_types, n_embd=32, num_layers=2, dropout=0.0, eps=1e-8, has_origin=False)`.
-- `ContTimeLSTMEncoder(num_event_types, hidden_dim=32, bias=True, has_origin=False)` (NHP).
+- `ContTimeLSTMEncoder(num_event_types, hidden_dim=32, bias=True, has_origin=False, bos_event=True)` (NHP).
 - `AttNHPEncoder(num_event_types, d_model=16, d_time=16, n_layers=2, n_head=2, dropout=0.0, use_norm=False, has_origin=False)`.
 - **`IntensityHead(n_in, num_event_types)`** ([`heads.py`](../torchpp/modules/nn/heads.py)):
   base class of the heads. A head defines `forward(h)` (encoder state → parameters),
