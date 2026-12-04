@@ -21,7 +21,8 @@ from torchpp.evaluation.forecast import forecast_samples
 
 T = 10.0
 GEN = sorted(GENERATIVE_MODEL_TYPES)
-UNMARKED_GEN = [m for m in GEN if m != "ufm_tpp"]  # ufm_tpp is marked and forecasts a fixed event count
+FIXED_COUNT = ("ufm_tpp", "diffusion_tpp")  # marked, forecast a fixed event count
+UNMARKED_GEN = [m for m in GEN if m not in FIXED_COUNT]
 
 
 def _sequences(n=12, seed=0, t_max=T):
@@ -46,6 +47,7 @@ def _forecasting(model_type):
                                 "mix_components": 2},
         "ufm_tpp": {"n_forecast": 3, "steps": 3, "embed_dim": 8, "hidden_size": 16, "denoiser_width": 16,
                     "denoiser_layers": 2},
+        "diffusion_tpp": {"n_forecast": 3, "hidden_size": 8, "generation_steps": 3},
     }[model_type]
     stats = DatasetStats.from_sequences(_sequences(), D=1, T_obs=T)
     return create_model(model_type, 1, arch=arch, dataset_stats=stats, seed=0)
@@ -122,7 +124,7 @@ def test_sample_unconditional_or_forecast_returns_a_sample(model_type):
     assert torch.equal(out.sequence.time_points[:3], hist.time_points)
     new = torch.stack(out.times).reshape(-1) if n_new else torch.zeros(0)
     window_end = {"edit_tpp": getattr(model, "T", None), "point_set_diffusion": getattr(model, "T", None),
-                  "ufm_tpp": float("inf")}.get(model_type, 4.5 + 2.0)
+                  "ufm_tpp": float("inf"), "diffusion_tpp": float("inf")}.get(model_type, 4.5 + 2.0)
     assert ((new >= 4.5) & (new <= window_end)).all()
     assert torch.equal(out.sequence.time_points, torch.sort(out.sequence.time_points).values)
     assert model.sample(hist, rng=3).sequence.time_points.tolist() == out.sequence.time_points.tolist()
@@ -214,7 +216,7 @@ def test_load_model_needs_no_dataset_statistics(model_type, tmp_path):
     save_model(path, model)
     loaded = load_model(path, sampling={})
     assert loaded.arch_config == model.arch_config
-    if model_type == "ufm_tpp":
+    if model_type in FIXED_COUNT:
         assert model.iet_scale != 1.0 and loaded.iet_scale == model.iet_scale
 
 

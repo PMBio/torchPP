@@ -635,6 +635,34 @@ class UFMTPPArchConfig(ArchConfig):
     min_context: int = 1
 
 
+@dataclass
+class DiffusionTPPArchConfig(ArchConfig):
+    """Diffusion TPP (generative, marked, fixed-count forecasting). ``iet_scale`` defaults to the training data."""
+
+    n_forecast: int = 20
+    """Future events ``K`` generated per draw and used as the training target."""
+    hidden_size: int = 32
+    """GRU, embedding and denoiser width."""
+    num_layers: int = 1
+    generation_steps: int = 15
+    """Denoising steps."""
+    alpha: float = 0.5
+    """``1 -`` the corruption noise level of each step."""
+    detach_embeddings_from_step: Optional[int] = 1
+    detach_decoder: bool = False
+    diffusion_loss_weight: float = 1.0
+    decoder_loss_weight: float = 1.0
+    embedder_regularizer: float = 1.0
+    clamp_from_step: Optional[int] = None
+    max_time_delta: Optional[float] = None
+    categorical_noise: float = 0.1
+    prediction: str = "sample"
+    """``"sample"`` or ``"mode"``."""
+    iet_scale: Optional[float] = None
+    """Native-unit scale of inter-event times. ``None``: the training mean inter-event time (1 without statistics)."""
+    min_context: int = 1
+
+
 # ---------------------------------------------------------------------------
 # Building and validating
 # ---------------------------------------------------------------------------

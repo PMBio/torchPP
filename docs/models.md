@@ -37,7 +37,7 @@ minutes on a CPU, and "high" means that realistic data needs a GPU.
 | Linear-cost encoders | `mamba_hawkes`, `local_thp` | yes, learned | yes | no (quadrature) | medium (linear in the sequence length) | long event histories with a state-space or sliding-window encoder |
 | Attentive Hawkes (experimental) | `anhn` | yes, learned | yes | no (quadrature) | medium (quadratic in the sequence length) | comparison with the attentive neural Hawkes network of Xue et al. |
 | Density-based | `intensity_free`, `quantile_tpp` | yes, learned | yes | density instead of Λ | low–medium | fast, flexible next-event times when no intensity is needed; `quantile_tpp` also gives closed-form quantiles and prediction intervals |
-| Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion`, `ufm_tpp` (marked, fixed-count) | yes, as a conditioning window | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data |
+| Generative (experimental) | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion`, `ufm_tpp` and `diffusion_tpp` (marked, fixed-count); `Hypro` (Python only) | yes, as a conditioning window or the next events | n/a | no likelihood | high | comparison with published diffusion and flow-matching baselines on unmarked data; long-horizon forecasts of the next events |
 
 "Inhibition" means that an event can lower the intensity of another type. Hawkes models are
 interpretable (see [Reading a fitted model](#reading-a-fitted-model)). Neural models are more
@@ -426,7 +426,7 @@ What they can do:
 What they cannot do: `likelihood`, `intensity`, `cumulative_intensity`, `density_*`, `prob_*`,
 `survival_time`, `cdf_time` and `time_*` raise `NotImplementedError` naming the model, so
 `evaluate_tpp`, `evaluate.py`, the goodness-of-fit tools and L-BFGS do not apply. They are
-unmarked (`D = 1`) (except `ufm_tpp`, below), not terminating, work in native time units (`time_scale` plays no role) and
+unmarked (`D = 1`) (except `ufm_tpp`, `diffusion_tpp` and `Hypro`, below), not terminating, work in native time units (`time_scale` plays no role) and
 expect sequences observed on a shared window `[0, T]`; `arch.t_max` and `arch.n_max` /
 `arch.max_len` default to the largest observation window and the longest sequence of the training
 data. `edit_tpp` updates its EMA weights on every training `loss()` call, before the optimizer step. `edit_tpp` runs faster with the optional `numba` package; without it a pure-Python
@@ -481,13 +481,55 @@ sampler step count and the units open; the choices made are listed in the module
   between the last history event and `start`, and `t_max` truncates without raising (the model has no window end).
 - `model.forecast_n(histories, n, num_samples, seed)` is the fixed-count protocol of the paper:
   absolute times and types `(B, S, n)`.
-- `torchpp.tpp.ufm_tpp.ufm_forecast_samples` adapts the model to `forecast_samples` (a time
+- `torchpp.tpp.fixed_count_forecast_samples` adapts the model to `forecast_samples` (a time
   window). That is a protocol mismatch: the model cannot generate more than `n_forecast` events, a
   window in which all of them fall inside the horizon is flagged `capped`, and the scores are not
   comparable with the paper's. Count-based metrics on capped windows are biased low.
 - The paper's metrics (RMSE_x, sMAPE, RMSE_y in the CDiff reading) are in
   `torchpp.evaluation.protocols.fixed_count`, for reproduction only and not part of the headline
   forecast metrics; OTD is in `torchpp.evaluation.horizon` (see [Set metrics on predicted windows](metrics.md#set-metrics-on-predicted-windows-t-map-otd)). RMSE_x follows the CDiff reference code and the published tables (the per-sequence RMSE over events, averaged over sequences) rather than Eq. 25 as printed, which grows with $\sqrt{N}$; sMAPE follows Zeng et al., ICML 2024 (Eq. 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm (its CDiff row does equal CDiff's RMSE_e, e.g. Taxi 1.131, so the reading holds). RMSE_y follows the equation as printed, which gives slightly larger values than the reference code behind the published tables; see [Fixed-count reproduction metrics](metrics.md#fixed-count-reproduction-metrics).
+
+### Diffusion TPP (`diffusion_tpp`): marked, fixed-count forecasting
+
+`diffusion_tpp` (`torchpp.tpp.diffusion_tpp.DiffusionTPP`) is the diffusion forecaster of the HoTPP benchmark
+(`hotpp/losses/diffusion.py` with a GRU denoiser; method after Zhou et al., "Non-autoregressive diffusion-based temporal
+point processes for continuous-time long-term event prediction", Expert Systems with Applications, 2025) as a
+generative TPP. It is the same kind of model as `ufm_tpp`: marked, constructed with `num_event_types`, `n_forecast`
+and `iet_scale`, generating the next `n_forecast` events jointly from the history, evaluated through `sample`,
+`forecast_n` and the fixed-count adapter above. The difference is the joint model. UFM-TPP treats the future events as
+independent given the history; this model denoises the embeddings `[log1p(gap), type embedding]` of all `n_forecast`
+events together with a bidirectional GRU and decodes them to gaps and type logits, so the events are dependent. The
+loss is the denoising error plus a gap MAE, a type cross-entropy and an embedder regulariser, with gradient weights
+as in HoTPP; `loss()` returns the sum over the windows of each sequence, and the trainer divides by the number of events, so the minimised value is HoTPP's batch loss times about `(n - K) / n` for sequences of `n` events (relevant when carrying over a learning rate). `forecast_n` needs `n == n_forecast`. Not
+checked against published numbers. The module docstring
+([`torchpp/tpp/diffusion_tpp.py`](../torchpp/tpp/diffusion_tpp.py)) lists the remaining deviations from HoTPP.
+The tests pin the loss terms and the deterministic reverse process to the values of a standalone implementation of the
+HoTPP diffusion forecaster at a fixed seed (`tests/unit/tpp/test_diffusion_tpp.py`).
+
+### HYPRO (`Hypro`): reweighting a fitted model's continuations
+
+`torchpp.tpp.hypro.Hypro` (Xue et al., "HYPRO: A Hybridly Normalized Probabilistic Model for Long-Horizon Prediction of
+Event Sequences", NeurIPS 2022; implementation after HoTPP's `hypro.py` and `hypro/bce.py`) wraps a fitted base TPP
+and a small energy model over windows of `n_forecast` events. Its target is `p_base(x | history) exp(-E(x))`.
+The training is different from the models above: the loss samples `num_candidates` continuations from the base at a few
+positions of each sequence and trains the energy model to give the true continuation a low energy and the sampled ones a
+high energy (a binary cross-entropy, HoTPP's `HyproBCELoss`). The base is frozen in place (the object you pass is modified: no gradients, always in evaluation
+mode), so the usual `fit` optimises the energy model only. Sampling draws `num_candidates` continuations from the base and
+resamples one with weights `softmax(-E)` (`selection="sample"`, an approximate sample of the target) or returns the
+lowest-energy one (`selection="best"`, HoTPP's choice). The base is a submodule: its weights are in the `state_dict`, and
+`save_model` / `load_model` store and rebuild it from its recorded constructor arguments. There is no registry entry,
+because a fitted base cannot be given in a config:
+
+```python
+base = load_model("hawkes.pt")                      # any fitted TPP
+model = Hypro(base=base, n_forecast=10, num_candidates=20, iet_scale=mean_gap)
+fit(model, train_sequences, val_sequences, config)  # trains the energy model
+sample = model.sample(history, rng=0)               # 10 events after the history
+```
+
+`iet_scale` defaults to the `time_scale` of the base. The validation loss is stochastic (candidates are redrawn at each evaluation), so early stopping needs a large validation set or a generous patience. Sampling and training call `base.sample` once per candidate, so a training step costs
+`batch_size * max_positions * num_candidates` base samples. Differences from HoTPP are in the module docstring
+([`torchpp/tpp/hypro.py`](../torchpp/tpp/hypro.py)).
 
 ## Training objectives
 

@@ -33,11 +33,13 @@ AttNHP (Yang et al., 2022), IntensityFree (Shchur et al., 2020), THP (Zuo et al.
 - The upstream `LICENSE` is the unfilled Apache-2.0 text and the repository has no `NOTICE` file, so there is no
   copyright line to reproduce. Authors: Ivan Karpukhin and the HoTPP contributors.
 
-Adapted and modified for TorchPP (NumPy/SciPy re-implementation of the metric definitions):
+Adapted and modified for TorchPP (NumPy/SciPy re-implementation of the metric definitions; PyTorch re-implementation of the loss definitions for the two models):
 
 | TorchPP file | Adapted from (HoTPP) |
 |---|---|
 | `torchpp/evaluation/horizon.py` | `hotpp/metrics/tmap.py`, `otd.py`, `horizon.py` |
+| `torchpp/tpp/hypro.py` | `hotpp/modules/hypro.py`, `hotpp/losses/hypro/bce.py`, `experiments/methods/hypro_rmtpp.yaml` (energy objective, candidate and prefix handling, selection); method after Xue et al., HYPRO (NeurIPS 2022, arXiv:2210.01753) |
+| `torchpp/tpp/diffusion_tpp.py` | `hotpp/losses/diffusion.py`, `hotpp/losses/next_k.py`, `hotpp/nn/denoiser/gru_denoiser.py`, `experiments/methods/diffusion_gru.yaml` (noise schedule, reverse step, loss terms, GRU denoiser); method after Zhou et al., non-autoregressive diffusion TPP (Expert Systems with Applications, 2025) |
 
 ## nanoGPT and Delphi
 

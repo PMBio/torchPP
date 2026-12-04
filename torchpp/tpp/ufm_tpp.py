@@ -44,30 +44,29 @@ Choices not fixed by the paper:
   the networks, so ``lambda`` is on the order of 1 for every dataset. The public interface is in native
   units. The paper is silent on this.
 * Forecast from a cut after the last event: the first gap is conditioned to end after ``start`` (the
-  draw is repeated until it does, exact under Eq. 1), so all ``N`` events lie after ``start``.
+  draw is repeated until it does), so all ``N`` events lie after ``start``.
 * Not in the paper: one flow time ``t ~ U[0, 1]`` is shared by the ``N`` events of a sequence (the
   expectation of Eqs. 4 and 5 is over ``t``, the sum over events), the per-sequence loss is divided by
   ``N``, and ``window_end`` of the base-class sampler is ``+inf``: ``sample(..., t_max=...)`` truncates
   and never raises. :func:`~torchpp.evaluation.forecast.forecast_samples` windows are scored through
-  :func:`ufm_forecast_samples`, which marks a window whose ``N`` events all fall inside the horizon as
+  :func:`~torchpp.tpp.fixed_count_forecast_samples`, which marks a window whose ``N`` events all fall inside the horizon as
   capped.
 """
 
 from __future__ import annotations
 
 import math
-import warnings
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from .base_tpp import GenerativeTPP
-from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
+from ._fixed_count import FixedCountTPP
+from ..utils.event_data import BatchedMVEventData, TokenRoles
 
-__all__ = ["UFMTPP", "ufm_forecast_samples"]
+__all__ = ["UFMTPP"]
 
 
 # ---------------------------------------------------------------------------- network
@@ -142,7 +141,7 @@ def mark_path(y0: Tensor, y1: Tensor, t: Tensor, u: Tensor) -> Tensor:
 
 
 # ---------------------------------------------------------------------------- model
-class UFMTPP(GenerativeTPP):
+class UFMTPP(FixedCountTPP):
     """Unified flow matching TPP (Shou, 2025): marked, non-autoregressive, fixed-count forecasting.
 
     Args:
@@ -164,9 +163,6 @@ class UFMTPP(GenerativeTPP):
         min_context: Smallest context length drawn in training.
         time_scale: Accepted for API compatibility; unused (the model works in native units).
     """
-
-    _MAX_REDRAWS = 16
-    """Rounds of 64 candidate draws when conditioning a forecast on a silent interval since the last event."""
 
     def __init__(
         self,
@@ -190,25 +186,21 @@ class UFMTPP(GenerativeTPP):
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
     ):
-        self._check_generative_config("UFMTPP", terminating=terminating)
         if steps < 1:
             raise ValueError(f"steps must be at least 1, got {steps}.")
-        if n_forecast < 1 or min_context < 1:
-            raise ValueError("n_forecast and min_context must be at least 1.")
         if embed_dim % 2:
             raise ValueError("embed_dim must be even.")
-        if not iet_scale > 0:
-            raise ValueError(f"iet_scale must be positive, got {iet_scale}.")
         if isinstance(base_rate, str) and base_rate != "context":
             raise ValueError("base_rate must be 'context' or a positive float.")
         if not isinstance(base_rate, str) and not base_rate > 0:
             raise ValueError("base_rate must be 'context' or a positive float.")
-        super().__init__(D=num_event_types, seed=seed, terminating=False, time_scale=time_scale, token_roles=token_roles)
-        self.n_forecast, self.steps, self.alpha = int(n_forecast), int(steps), float(alpha)
+        super().__init__(
+            "UFMTPP", num_event_types=num_event_types, n_forecast=n_forecast, iet_scale=iet_scale,
+            min_context=min_context, time_scale=time_scale, seed=seed, terminating=terminating, token_roles=token_roles,
+        )
+        self.steps, self.alpha = int(steps), float(alpha)
         self.base_rate = base_rate if isinstance(base_rate, str) else float(base_rate)
-        self.iet_scale = float(iet_scale)
         self.eps_time, self.eps_prob = float(eps_time), float(eps_prob)
-        self.min_context = int(min_context)
         self.position_embedding = bool(position_embedding)
         self.context_time_embed = _TimeEmbed(embed_dim)
         self.context_mark_embed = nn.Embedding(num_event_types, embed_dim)
@@ -219,11 +211,6 @@ class UFMTPP(GenerativeTPP):
         )
 
     # ------------------------------------------------------------------ data plumbing
-    def _gaps(self, times: Tensor) -> Tensor:
-        """Standardised inter-event times ``(B, L)`` (parameter dtype) of padded sorted times, differenced in float64, from ``t_0 = 0``."""
-        prev = torch.cat([torch.zeros_like(times[:, :1]), times[:, :-1]], dim=1)
-        return ((times - prev) / self.iet_scale).clamp_min(0.0).to(self.context_time_embed.linear.weight.dtype)
-
     def _encode(self, gaps: Tensor, types: Tensor, c: Tensor) -> Tensor:
         """Context code ``h_c`` ``(B, d)``: the GRU state after the first ``c[b]`` events of row ``b``."""
         z = torch.cat([self.context_mark_embed(types), self.context_time_embed(gaps)], dim=-1)
@@ -287,12 +274,6 @@ class UFMTPP(GenerativeTPP):
         return (l_time + self.alpha * l_mark) / N
 
     # ------------------------------------------------------------------ sampling
-    @staticmethod
-    def _generator(rng, device) -> Optional[torch.Generator]:
-        if rng is None or isinstance(rng, torch.Generator):
-            return rng
-        return torch.Generator(device=device).manual_seed(int(rng))
-
     @torch.no_grad()
     def _integrate(self, h: Tensor, lam: Tensor, n: int, gen: Optional[torch.Generator]) -> Tuple[Tensor, Tensor]:
         """Algorithm 1: ``(x (B, n), y (B, n))``, standardised inter-event times and marks, from context codes ``h``."""
@@ -312,104 +293,12 @@ class UFMTPP(GenerativeTPP):
             y = torch.multinomial(p_new.reshape(-1, self.D), 1, generator=gen).reshape(B, n)
         return x, y
 
-    def _context(self, histories: Sequence[MVEventData]) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
-        """Padded context ``(gaps, types, c, t_last)`` of native-unit histories (all events used)."""
-        dev = self.time_scale.device
-        lens = [len(h.time_points) for h in histories]
-        if min(lens) < 1:
-            raise ValueError("Every history needs at least one event.")
-        times = torch.zeros(len(histories), max(lens), dtype=torch.float64)
-        types = torch.zeros(len(histories), max(lens), dtype=torch.long)
-        for i, h in enumerate(histories):
-            times[i, : lens[i]] = h.time_points.detach().cpu().to(torch.float64)
-            types[i, : lens[i]] = h.event_types.detach().cpu()
-        c = torch.tensor(lens, device=dev)
-        t_last = times[torch.arange(len(lens)), c.cpu() - 1]
-        return self._gaps(times.to(dev)), types.to(dev), c, t_last
-
     @torch.no_grad()
-    def forecast_n(
-        self, histories: Sequence[MVEventData], n: Optional[int] = None, num_samples: int = 1, seed: Optional[int] = 0
-    ) -> Tuple[Tensor, Tensor]:
-        """Fixed-count forecast: the next ``n`` events after each history, ``num_samples`` times.
-
-        Args:
-            histories: Context sequences in native time units; every event is context.
-            n: Events to generate (default ``n_forecast``; at most ``n_forecast`` with ``position_embedding``).
-            num_samples: Samples per history ``S``.
-            seed: Seed of the draw (``None`` uses the global RNG); the result is deterministic given it.
-
-        Returns:
-            ``(times, types)``: absolute times ``(B, S, n)`` float64 in native units (``t_c + cumsum`` of the
-            sampled inter-event times, ``t_c`` the last event of the history) and event types ``(B, S, n)`` long.
-        """
-        n = self.n_forecast if n is None else int(n)
-        if n < 1:
-            raise ValueError("n must be at least 1.")
-        if self.position_embedding and n > self.n_forecast:
-            raise ValueError(f"n={n} exceeds n_forecast={self.n_forecast}, the position embedding's range.")
-        return self._forecast(list(histories), n, int(num_samples), self._generator(seed, self.time_scale.device))
-
-    @torch.no_grad()
-    def _forecast(
-        self, histories: List[MVEventData], n: int, S: int, gen: Optional[torch.Generator]
-    ) -> Tuple[Tensor, Tensor]:
-        gaps, types, c, t_last = self._context(histories)
+    def _sample_gaps(self, gaps, types, c, num_samples, n, gen):
         h = self._encode(gaps, types, c)
         lam = self._rate(gaps, c)
-        x, y = self._integrate(h.repeat_interleave(S, 0), lam.repeat_interleave(S, 0), n, gen)
-        B = len(c)
-        x = x.reshape(B, S, n).to(torch.float64).cpu() * self.iet_scale
-        return t_last[:, None, None] + x.cumsum(-1), y.reshape(B, S, n).cpu()
+        return self._integrate(h.repeat_interleave(num_samples, 0), lam.repeat_interleave(num_samples, 0), n, gen)
 
-    def _history_mode(self) -> str:
-        return "required"
-
-    def _draw_events(self, history: Optional[MVEventData], start: Optional[float], rng):
-        """``n_forecast`` events after the history events up to ``start``; the window never ends (``+inf``)."""
-        keep = history.time_points <= start
-        if not bool(keep.any()):
-            raise ValueError("UFMTPP needs at least one history event up to the start.")
-        ctx = MVEventData(history.time_points[keep], history.event_types[keep])
-        gen = self._generator(rng, self.time_scale.device)
-        times, types = self._forecast([ctx], self.n_forecast, 1, gen)
-        if float(times[0, 0, 0]) <= start:
-            # Condition on "no event in (t_c, start]". The gaps are i.i.d. given h_c (Eq. 1), so only the first
-            # one is constrained and redrawing whole samples until the first event lies after ``start`` is
-            # exact; all ``n_forecast`` events then lie after ``start``. The redraw is bounded: if no draw
-            # qualifies, a warning is issued and the first draw is returned; the base class drops its events
-            # before ``start``.
-            for _ in range(self._MAX_REDRAWS):
-                cand_t, cand_y = self._forecast([ctx], self.n_forecast, 64, gen)
-                ok = (cand_t[0, :, 0] > start).nonzero()
-                if len(ok):
-                    return cand_t[0, ok[0, 0]], cand_y[0, ok[0, 0]], float("inf")
-            warnings.warn(
-                f"UFMTPP: no redraw put the first event after start={start}; the sample has fewer than "
-                f"n_forecast={self.n_forecast} events after the start (possibly none).",
-                RuntimeWarning, stacklevel=2,
-            )
-        return times[0, 0], types[0, 0], float("inf")
-
-
-def ufm_forecast_samples(model: UFMTPP, sequences: Sequence[MVEventData], *, horizon: float, **kwargs):
-    """:func:`~torchpp.evaluation.forecast.forecast_samples` for a UFM-TPP: a protocol mismatch.
-
-    TorchPP's forecast metrics score a time window ``(t_cut, t_cut + horizon]``, while UFM-TPP generates a
-    fixed number ``N = model.n_forecast`` of events from the last context event (paper protocol, see
-    ``forecast_n``). This adapter cuts the ``N`` generated events at the horizon and sets ``max_events = N``, so
-    ``ForecastRecord.capped[s]`` is True exactly when all ``N`` events of sample ``s`` lie inside the horizon:
-    the model cannot produce more, and a count-based metric on such windows is biased low. The first gap
-    is measured from the last event at or before the cut and is conditioned to end after ``t_cut``, so all ``N``
-    events lie after the cut. When the cut lies so far after the last event that bounded redrawing fails to
-    place the first event after it, a ``RuntimeWarning`` is issued and the sample holds fewer than ``N`` events
-    (often none).
-    Scores are not comparable with the paper's OTD / RMSE / sMAPE protocol.
-
-    Args and returns as :func:`~torchpp.evaluation.forecast.forecast_samples`; ``max_events`` is fixed.
-    """
-    from ..evaluation.forecast import forecast_samples
-
-    if "max_events" in kwargs:
-        raise TypeError("max_events is fixed to model.n_forecast by this adapter.")
-    return forecast_samples(model, sequences, horizon=horizon, max_events=model.n_forecast, **kwargs)
+    def _check_forecast_length(self, n: int) -> None:
+        if self.position_embedding and n > self.n_forecast:
+            raise ValueError(f"n={n} exceeds n_forecast={self.n_forecast}, the position embedding's range.")

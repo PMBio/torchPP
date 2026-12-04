@@ -14,7 +14,8 @@ import torch.nn as nn
 from helpers import create_model
 from torchpp.tpp.base_tpp import GenerativeTPP
 from torchpp.training.model_factory import create_model as create_registered
-from torchpp.tpp.ufm_tpp import UFMTPP, mark_path, time_path, ufm_forecast_samples
+from torchpp.tpp import fixed_count_forecast_samples
+from torchpp.tpp.ufm_tpp import UFMTPP, mark_path, time_path
 from torchpp.evaluation.protocols import fixed_count as fcm
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
@@ -320,14 +321,14 @@ def test_encoder_ignores_padding_and_later_events():
 def test_adapter_flags_windows_the_fixed_count_cannot_fill():
     m = _model(n_forecast=4).eval()
     seqs = [MVEventData(s.time_points, s.event_types, T_obs=float(s.time_points[-1])) for s in _seqs(2, length=30)]
-    wide = ufm_forecast_samples(m, seqs, horizon=2.0, num_samples=2, min_context=3, seed=0)
+    wide = fixed_count_forecast_samples(m, seqs, horizon=2.0, num_samples=2, min_context=3, seed=0)
     assert wide and all(len(r.sample_times) == 2 for r in wide)
     for r in wide:
         for s, capped in zip(r.sample_times, r.capped):
             assert len(s) <= 4 and ((s >= r.t_cut) & (s <= r.t_cut + 2.0)).all()
             assert capped == (len(s) >= 4)
     with pytest.raises(TypeError):
-        ufm_forecast_samples(m, seqs, horizon=2.0, max_events=3)
+        fixed_count_forecast_samples(m, seqs, horizon=2.0, max_events=3)
 
 
 # ------------------------------------------------------------- registry and factory

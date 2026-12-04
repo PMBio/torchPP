@@ -112,7 +112,7 @@ def fixed_count_scores(
     of ``sequences``.
 
     Args:
-        model: A model with ``forecast_n(histories, n, num_samples, seed)``, e.g. :class:`~torchpp.tpp.ufm_tpp.UFMTPP`,
+        model: A model with ``forecast_n(histories, n, num_samples, seed)``, e.g. :class:`~torchpp.tpp.ufm_tpp.UFMTPP` or :class:`~torchpp.tpp.diffusion_tpp.DiffusionTPP`,
             and ``D``.
         sequences: Sequences in native time units.
         n: Events forecast.

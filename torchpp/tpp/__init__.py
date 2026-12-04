@@ -20,6 +20,9 @@ from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.point_set_diffusion import PointSetDiffusion
 from torchpp.tpp.eventflow import EventFlow
 from torchpp.tpp.ufm_tpp import UFMTPP
+from torchpp.tpp.diffusion_tpp import DiffusionTPP
+from torchpp.tpp.hypro import Hypro
+from torchpp.tpp._fixed_count import FixedCountTPP, fixed_count_forecast_samples
 from torchpp.tpp.baseline import (
     CovariatePoissonProcess,
     BaselineTPP,
@@ -123,12 +126,16 @@ __all__ = [
     "ODETPPProcess",
     "S2P2Process",
     "ANHNProcess",
-    # Generative (non-autoregressive, unmarked; no likelihood)
+    # Generative (non-autoregressive; no likelihood)
     "AddThin",
     "EventFlow",
     "EditTPP",
     "PointSetDiffusion",
     "UFMTPP",
+    "DiffusionTPP",
+    "Hypro",
+    "FixedCountTPP",
+    "fixed_count_forecast_samples",
     # Covariate-aware
     "CovariatePoissonProcess",
     "CovConstBaselineExpKernelHawkesProcess",

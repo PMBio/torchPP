@@ -1,0 +1,22 @@
+# Diffusion TPP (after HoTPP's diffusion forecaster): marked, forecasts a fixed number of future events from the
+# context by denoising their embeddings jointly; generative, no likelihood (docs/models.md).
+# iet_scale null: the training mean inter-event time (inter-event times are standardised by it).
+model_type: diffusion_tpp
+training_preset: generative   # training/generative.yaml
+arch:
+  n_forecast: 20
+  hidden_size: 32
+  num_layers: 1
+  generation_steps: 15
+  alpha: 0.5
+  detach_embeddings_from_step: 1
+  detach_decoder: false
+  diffusion_loss_weight: 1.0
+  decoder_loss_weight: 1.0
+  embedder_regularizer: 1.0
+  clamp_from_step: null
+  max_time_delta: null
+  categorical_noise: 0.1
+  prediction: sample
+  iet_scale: null
+  min_context: 1

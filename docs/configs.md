@@ -40,7 +40,7 @@ configs/
 ├── default_fit.yaml   # base training stack (batching, eval on the first 1000 test sequences)
 ├── default_eval.yaml  # base evaluation stack
 ├── demo.yaml          # every field with a typical value and a one-line comment
-├── model/             # one YAML per model_type (44 files); each names its training family
+├── model/             # one YAML per model_type (45 files); each names its training family
 ├── data/              # the seven benchmark datasets (taxi, stackoverflow, retweet, amazon,
 │                      #   taobao, earthquake, volcano) and the 13 unmarked_* ones,
 │                      #   the synthetic_* ground-truth processes and a meds_example template
@@ -221,6 +221,7 @@ The following sections are present only in the models built from the correspondi
 | `arch.head` | `anhn` | `n_heads` (2, divides `hidden_dim`), `dropout` (0.0, on the attention weights) |
 | `arch.head` | `odetpp` | `readout` (`linear` or `mlp`), `readout_hidden` (64) |
 | flat fields | `add_thin`, `eventflow`, `edit_tpp`, `point_set_diffusion` | `t_max` and `n_max` / `max_len` (null: from the training data; `point_set_diffusion` also `mean_count`, `backbone` (`transformer`, `mamba`, `local_attention`) and `window`) plus the model's own fields (`forecast_window` or `horizon` for the window; see `torchpp/training/arch.py`) |
+| flat fields | `diffusion_tpp` | `n_forecast` (20), `hidden_size` (32), `num_layers`, `generation_steps` (15), `alpha` (0.5), `detach_embeddings_from_step`, `detach_decoder`, `diffusion_loss_weight`, `decoder_loss_weight`, `embedder_regularizer`, `clamp_from_step`, `max_time_delta`, `categorical_noise`, `prediction` (`sample` or `mode`), `iet_scale` (null: training mean gap), `min_context` |
 | flat fields | `ufm_tpp` | `n_forecast` (20), `steps` (10), `embed_dim`, `hidden_size`, `denoiser_width`, `denoiser_layers`, `alpha`, `base_rate`, `iet_scale` (null: training mean gap), `position_embedding` (a deviation from the paper) |
 
 The values a generative model takes from the training data where the field is null (`t_max`, `n_max` /

@@ -24,6 +24,7 @@ from torchpp.tpp.add_thin import AddThin
 from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.eventflow import EventFlow
 from torchpp.tpp.point_set_diffusion import PointSetDiffusion
+from torchpp.tpp.diffusion_tpp import DiffusionTPP
 from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.tpp.baseline import (
     CovariatePoissonProcess,
@@ -493,17 +494,35 @@ def _edit_tpp(arch, c):
     )
 
 
-def _ufm_tpp(arch, c):
+def _iet_scale(arch, c) -> float:
+    """``arch.iet_scale``, or the training mean inter-event time (1 without statistics) times the model's ``time_scale``."""
     scale = arch.iet_scale
     if scale is None:
         stats = c.stats
         scale = 1.0 if stats is None or stats.mean_inter_event_time <= 0 else float(stats.mean_inter_event_time)
         scale *= float(c.kw.get("time_scale", 1.0))
+    return scale
+
+
+def _ufm_tpp(arch, c):
     return UFMTPP(
         num_event_types=c.D, n_forecast=arch.n_forecast, steps=arch.steps, embed_dim=arch.embed_dim,
         hidden_size=arch.hidden_size, denoiser_width=arch.denoiser_width, denoiser_layers=arch.denoiser_layers,
-        alpha=arch.alpha, base_rate=arch.base_rate, iet_scale=scale, eps_time=arch.eps_time, eps_prob=arch.eps_prob,
-        position_embedding=arch.position_embedding, min_context=arch.min_context, **_generative_kw(c),
+        alpha=arch.alpha, base_rate=arch.base_rate, iet_scale=_iet_scale(arch, c), eps_time=arch.eps_time,
+        eps_prob=arch.eps_prob, position_embedding=arch.position_embedding, min_context=arch.min_context,
+        **_generative_kw(c),
+    )
+
+
+def _diffusion_tpp(arch, c):
+    return DiffusionTPP(
+        num_event_types=c.D, n_forecast=arch.n_forecast, hidden_size=arch.hidden_size, num_layers=arch.num_layers,
+        generation_steps=arch.generation_steps, alpha=arch.alpha,
+        detach_embeddings_from_step=arch.detach_embeddings_from_step, detach_decoder=arch.detach_decoder,
+        diffusion_loss_weight=arch.diffusion_loss_weight, decoder_loss_weight=arch.decoder_loss_weight,
+        embedder_regularizer=arch.embedder_regularizer, clamp_from_step=arch.clamp_from_step,
+        max_time_delta=arch.max_time_delta, categorical_noise=arch.categorical_noise, prediction=arch.prediction,
+        iet_scale=_iet_scale(arch, c), min_context=arch.min_context, **_generative_kw(c),
     )
 
 
@@ -790,6 +809,11 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         "reimplemented from the paper)",
         A.UFMTPPArchConfig, _ufm_tpp, lambda arch: f"ufm_tpp_{arch.n_forecast}n_{arch.hidden_size}d",
         experimental=True,
+    ),
+    "diffusion_tpp": _spec(
+        DiffusionTPP, "Diffusion TPP, marked fixed-count forecasting (after HoTPP's diffusion; generative, experimental)",
+        A.DiffusionTPPArchConfig, _diffusion_tpp,
+        lambda arch: f"diffusion_tpp_{arch.n_forecast}n_{arch.hidden_size}d", experimental=True,
     ),
 }
 

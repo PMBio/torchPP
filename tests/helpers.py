@@ -61,6 +61,7 @@ from torchpp.tpp.add_thin import AddThin
 from torchpp.tpp.point_set_diffusion import PointSetDiffusion
 from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.eventflow import EventFlow
+from torchpp.tpp.diffusion_tpp import DiffusionTPP
 from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.modules.nn.transformer import TransformerConfig
 from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder, ODEEncoder
@@ -126,9 +127,9 @@ _CI_METHOD_FORCED_MODEL_TYPES = {
 # per-event density; trained through ``loss`` and evaluated on samples. The generic fans
 # below (likelihood, density, CI and termination contracts, the registry smoke test) assume
 # an autoregressive model and an event-type count D = 3, so they run over MODEL_TYPES, which
-# leaves this family out. Its tests are tests/unit/tpp/test_{add_thin,eventflow,edit_tpp,point_set_diffusion,ufm_tpp}.py
+# leaves this family out. Its tests are tests/unit/tpp/test_{add_thin,eventflow,edit_tpp,point_set_diffusion,ufm_tpp,diffusion_tpp}.py
 # and tests/models/test_generative_models.py.
-GENERATIVE_MODEL_TYPES = {"add_thin", "eventflow", "edit_tpp", "point_set_diffusion", "ufm_tpp"}
+GENERATIVE_MODEL_TYPES = {"add_thin", "eventflow", "edit_tpp", "point_set_diffusion", "ufm_tpp", "diffusion_tpp"}
 
 # The full registry minus the generative family. Any other model added to the registry is
 # automatically exercised (``_BUILDERS`` below must grow a matching entry for every registered
@@ -401,6 +402,9 @@ _BUILDERS = {
     "ufm_tpp": lambda d, s, t: UFMTPP(
         num_event_types=d, n_forecast=4, steps=3, embed_dim=8, hidden_size=16, denoiser_width=16, denoiser_layers=2,
         seed=s, terminating=t,
+    ),
+    "diffusion_tpp": lambda d, s, t: DiffusionTPP(
+        num_event_types=d, n_forecast=3, hidden_size=8, generation_steps=3, seed=s, terminating=t,
     ),
 }
 assert set(_BUILDERS) == set(VALID_MODEL_TYPES), sorted(set(VALID_MODEL_TYPES) ^ set(_BUILDERS))
