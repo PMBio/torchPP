@@ -40,7 +40,6 @@ from torchpp import (
     # datasets
     TPPDataset, BenchmarkDataset,
 )
-from torchpp.benchmark import run_benchmark, BenchmarkResult, paired_comparison
 from torchpp.data import (
     EventTableDataset, sequences_from_dataframe, sequences_from_records, sequences_to_dataframe,
     split_sequences, save_sequences, load_sequences,
@@ -400,23 +399,3 @@ composite Hawkes models.
   `LogLinearHead`, `FullyNNHead(n_in, num_event_types, n_hidden=32)`, `RMTPPHead(n_in, num_event_types, w_init=0.1)`, `SharedSlopeHead(n_in, num_event_types, w_init=0.1)` (per-type rates with one shared slope), `SplineHead`, `PiecewiseConstantHead`,
   `MLPHead`, `THPHead`, `SAHPHead`, `CTLSTMHead`.
 
-## `torchpp.benchmark`: head-to-head comparisons
-
-[`benchmark.py`](../torchpp/benchmark.py); see [Benchmark](./benchmark.md).
-
-- **`run_benchmark(models, datasets, seeds=(0,), *, training=None, eval=None, dataset_cfg=None, out_dir=None, device=None, resume=True, verbose=True) -> BenchmarkResult`**:
-  fits and evaluates every model × dataset × seed under one protocol. `models` is a list of
-  model types or `{name: {"model_type", "arch", "training"}}`; `datasets` a list of benchmark
-  names, `{name: {"dataset_type", **cfg}}` or `{name: loader}` with `loader() -> (train, val, test, D)`.
-  Writes `runs.jsonl`, `summary.csv`, `summary.md` and `per_sequence/<run_id>.json` to `out_dir`; finished runs are skipped
-  on resume (keyed by the config, the TorchPP version and the code commit).
-- **`BenchmarkResult(runs, summary, markdown, out_dir)`**, `summarize(runs)`,
-  `summary_markdown(summary, models=None, datasets=None, metrics=...)` (names fix the order).
-- **`paired_comparison(out_dir, *, model_a, model_b, dataset, num_bootstrap=2000, seed=0) -> dict`**:
-  compares two models of a finished benchmark on the same test sequences. It returns
-  `mean_diff` (`a - b` in `ll_per_event`), `ci95` (bootstrap over sequences), `frac_a_better`,
-  `n_sequences`, `n_events`, `n_seeds_a`, `n_seeds_b`, `eval_protocol` and `seed_diffs`. See
-  [Benchmarks → Comparing models fairly](./benchmark.md#comparing-models-fairly). Every run
-  record carries `eval_protocol`, an id of everything that determines the test numbers apart from
-  the model.
-- Command line: `python -m torchpp.benchmark -c <config.yaml> [--out DIR] [--no-resume] [--device cuda]`.

@@ -283,20 +283,17 @@ print(out["auroc_macro"], out["auroc_n_types"], out["n_eligible"])
 records = tpp.forecast_samples(model, test_sequences, horizon=5.0, num_samples=10)  # the windows
 ```
 
-## Long-horizon set metrics (HoTPP protocol)
+### Set metrics on predicted windows (T-mAP, OTD)
 
-`torchpp.evaluation.protocols.horizon` reproduces the set metrics of the HoTPP benchmark (Karpukhin et al.,
+`torchpp.evaluation.horizon` holds the set metrics of the HoTPP benchmark (Karpukhin et al.,
 arXiv 2406.14341): **T-mAP** and the **optimal transport distance (OTD)**. They score a predicted
-event list for a window against the observed events and need no likelihood, so they apply to models
-without an intensity (including the statistical baselines of
-[Forecast baselines](models.md#forecast-baselines)). OTD is included to reproduce HoTPP and CDiff-style
-tables; it is not part of TorchPP's headline evaluation, which is the likelihood and the sampled-window
-scores above. Needs only NumPy (SciPy is used for the assignment when installed).
+event list for a window against the observed events and need no likelihood. OTD reproduces HoTPP and
+CDiff-style tables. Needs only NumPy (SciPy is used for the assignment when installed).
 
-**Protocol** (`horizon_windows`, `evaluate_forecaster`). For a sequence with $L$ events, predictions are
+**Protocol** (`horizon_windows`). For a sequence with $L$ events, predictions are
 made after events $s, 2s, \dots < L$ (`horizon_step`; the first $s$ events are skipped). The history is
 the events up to and including the evaluation index $i$, the initial time is $t_i$, and the target window
-is the next `target_length` events (`max(tmap_target_length, otd_steps)`; indices without that many later
+is the next `target_length` events (pass `max(tmap_target_length, otd_steps)` when both metrics are computed; indices without that many later
 events are skipped). T-mAP counts predicted and target events with $t - t_i < h$; OTD uses the first
 `otd_steps` predicted and target events regardless of $h$. Times are absolute native units.
 
@@ -308,7 +305,7 @@ average precision, multiplied by the maximum recall (matched over total targets 
 mean over all $C$ types (types without targets count 0) and over the thresholds. One HoTPP convention is kept
 as defined there: a type whose predictions are all matched, or none matched, gets AP 0. Ties in scores keep
 prediction order here (stable sort), whereas HoTPP ranks with a non-stable `argsort`, so its tie order is
-implementation-defined. With hard-label scores, as from `MostPopular` and `LastK`, ties are everywhere and T-mAP then matches HoTPP only
+implementation-defined. With hard-label scores, ties are everywhere and T-mAP then matches HoTPP only
 to about $10^{-2}$ absolute (differences of 0.002 to 0.011 in a comparison on 300 windows); with a stable
 sort in HoTPP the values are equal. The assignment solver also breaks ties among equal-cost predictions in its own way. HoTPP computes the matching per batch (the constant that marks forbidden pairs depends on the
 batch); here it is per window.
@@ -319,17 +316,18 @@ $c_\text{ins}$ per unmatched target and $c_\text{del}$ per unmatched prediction 
 first `otd_steps` predictions in time order are used (`probs` are ignored); fewer raise `ValueError`. `next-k-label-distribution-delta` is the L1 distance of the type counts.
 
 ```python
-from torchpp.forecast_baselines import MostPopular
-from torchpp.evaluation.protocols.horizon import evaluate_forecaster
+from torchpp.evaluation.horizon import HorizonPrediction, HorizonWindow, horizon_metrics
 
-out = evaluate_forecaster(MostPopular(num_types=D, k=16), test_sequences, num_types=D, horizon=10.0,
-                          horizon_step=4, tmap_deltas=[2.0], tmap_target_length=32,
-                          otd_steps=5, otd_insert_cost=1, otd_delete_cost=1)
+window = HorizonWindow(seq_index=0, index=3, t0=4.0, target_times=..., target_types=...)   # observed events after t0
+pred = HorizonPrediction(times=..., types=..., label_scores=None, probs=None)             # predicted events
+out = horizon_metrics([window], [pred], num_types=D, horizon=10.0, tmap_deltas=[2.0],
+                      tmap_target_length=32, otd_steps=5, otd_insert_cost=1, otd_delete_cost=1)
 print(out["T-mAP"], out["optimal-transport-distance"])
 ```
 
-Any object with `predict(history, horizon)` returning `HorizonPrediction(times, types, label_scores=None,
-probs=None)` works; `horizon_metrics(windows, predictions, ...)` scores predictions made elsewhere.
+`horizon_windows(times, types, horizon_step=, target_length=)` cuts a sequence into windows and
+`horizon_metrics(windows, predictions, ...)` scores one `HorizonPrediction(times, types, label_scores=None,
+probs=None)` per window.
 
 ## Fixed-count reproduction metrics
 

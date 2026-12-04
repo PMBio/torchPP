@@ -233,15 +233,6 @@ def test_add_thin_conditions_on_events_up_to_the_start():
     assert records
 
 
-def test_benchmark_rejects_generative_models_up_front():
-    from torchpp.benchmark import _model_entries, model_family
-
-    assert model_family("add_thin") == "generative"
-    for name in GEN:
-        with pytest.raises(ValueError, match="generative"):
-            _model_entries([name])
-
-
 def test_unmarked_guard_rejects_none_and_marked_counts_but_not_the_default():
     check = GenerativeTPP._check_generative_config
     for bad in (None, 3):

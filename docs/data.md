@@ -471,7 +471,7 @@ exact cluster construction. The stationary rate vector is `(I - G)^{-1} mu`.
 `hawkes_recovery_metrics(G_hat, G)` returns `rel_frob`, `abs_spectral` (spectral radii) and the
 precision and recall of the edges `G_hat > 0.05` against `G > 0`.
 
-### Synthetic datasets for train.py and the benchmark runner
+### Synthetic datasets for train.py
 
 `dataset_type: synthetic` serves the processes above as ordinary train / val / test splits with a
 known true log-likelihood. It is **not** the `omi` protocol: the `omi` protocol is one long sequence
@@ -510,9 +510,6 @@ test = load_split("synthetic", cfg, Path("."), "test")
 ll = evaluate_tpp(model, test, compute_marginals=False)["ll_per_event"]
 gap = true_ll_per_event(test, has_origin=model.token_roles.has_origin) - ll   # >= 0 up to sampling noise
 ```
-
-In `run_benchmark`, pass `{"hawkes1": {"dataset_type": "synthetic", **cfg}}` as `datasets` and
-subtract each run's reported `ll_per_event` (mean over seeds) from the reference of the test split.
 
 ## Time units
 

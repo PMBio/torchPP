@@ -59,17 +59,6 @@ def test_iter_sequence_likelihood_matches_per_sequence_likelihood():
         assert seen[i][1] == int(model.num_scored_events(s.to_batch())[0])
 
 
-def test_benchmark_per_sequence_ll_sums_to_evaluate_tpp():
-    from torchpp.benchmark import _per_sequence_ll
-
-    model = create_model("poisson", D=2)
-    seqs = _seqs()
-    ll, n = _per_sequence_ll(model, seqs, "cpu")
-    metrics = evaluate_tpp(model, seqs, device="cpu", compute_marginals=False)
-    assert sum(n) == metrics["num_scored_events"]
-    assert sum(ll) / sum(n) == pytest.approx(metrics["ll_per_event"], rel=1e-12)
-
-
 def _auroc_by_rank_loop(score, label):
     """Mann-Whitney AUROC with average ranks from an explicit loop over tie groups."""
     score, label = np.asarray(score, float), np.asarray(label, bool)

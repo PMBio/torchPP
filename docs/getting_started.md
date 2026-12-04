@@ -113,22 +113,6 @@ recommend learning rates of about 0.05–0.1 for Poisson and Hawkes models and 0
 neural models. For other file formats with `train.py`, register your dataset as described in
 [Data](./data.md#your-own-dataset).
 
-## Compare several models
-
-To fit and evaluate several models on several datasets and seeds under one protocol, and to get
-one table of mean ± sd, we use the benchmark runner:
-
-```python
-from torchpp.benchmark import run_benchmark
-
-result = run_benchmark(["poisson", "const_exp_hawkes", "neural_spline"], ["taxi"], seeds=[0, 1],
-                       training={"num_steps": 300}, out_dir="bench/taxi")
-print(result.markdown)
-```
-
-The same run from a YAML file is `python -m torchpp.benchmark -c examples/benchmarks/taxi_demo.yaml`.
-Finished runs are skipped when you run it again. See [Benchmarks](./benchmark.md).
-
 ## Tests
 
 ```bash

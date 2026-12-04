@@ -27,10 +27,10 @@ directly on the same data and metrics.
     Survival analysis and competing risks through the same models, with observation windows
     that end after the last event.
 
-- **Evaluation and benchmarks**
+- **Evaluation**
 
-    Log-likelihood, next-event metrics, goodness of fit and paired model comparisons under one
-    protocol. See [Metrics](metrics.md) and [Benchmark](benchmark.md).
+    Log-likelihood, next-event metrics, goodness of fit and forecasts of sampled windows. See
+    [Metrics](metrics.md).
 
 - **Extensible**
 

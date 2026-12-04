@@ -20,8 +20,8 @@ Two families are provided.
   branching matrix, simulated by the exact cluster construction, with recovery metrics.
 
 A third entry point, :class:`SyntheticDataset` (``dataset_type: synthetic``), serves independent
-sequences of these processes to ``train.py`` and :func:`torchpp.benchmark.run_benchmark` together
-with their true log-likelihood.
+sequences of these processes to ``train.py`` together with their true
+log-likelihood.
 
 All times are float64 and in native units.
 """

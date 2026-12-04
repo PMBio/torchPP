@@ -1,17 +1,13 @@
-"""HoTPP long-horizon metrics (T-mAP, OTD), protocol helper and the statistical forecast baselines."""
+"""Long-horizon window metrics (T-mAP, OTD) and the window protocol helper."""
 
 import itertools
 
 import numpy as np
 import pytest
-import torch
 
-from torchpp import MVEventData
-from torchpp.forecast_baselines import HistoryDensity, LastK, MostPopular
-from torchpp.evaluation.protocols.horizon import (
+from torchpp.evaluation.horizon import (
     HorizonPrediction,
     HorizonWindow,
-    evaluate_forecaster,
     horizon_metrics,
     horizon_windows,
     linear_sum_assignment,
@@ -21,10 +17,6 @@ from torchpp.evaluation.protocols.horizon import (
 )
 
 pytestmark = pytest.mark.unit
-
-
-def _hist(times, types):
-    return MVEventData(torch.tensor(times, dtype=torch.float32), torch.tensor(types))
 
 
 # ---------------------------------------------------------------- reference implementations (re-derived)
@@ -213,69 +205,3 @@ def test_otd_steps_raise_when_a_prediction_is_short():
         horizon_metrics([w], [p], num_types=1, horizon=5.0, otd_steps=2, otd_insert_cost=1, otd_delete_cost=1)
     with pytest.raises(ValueError, match="otd_insert_cost"):
         horizon_metrics([w], [p], num_types=1, horizon=5.0, otd_steps=2)
-
-
-# ---------------------------------------------------------------- baselines
-
-
-def test_most_popular_hand_cases():
-    h = _hist([0.0, 1, 2, 3], [0, 0, 1, 0])
-    p = MostPopular(2, k=3).predict(h, 10.0)
-    assert p.times.tolist() == [4.0, 5.0, 6.0] and p.types.tolist() == [0, 0, 0]
-    # greedy histogram matching: frequencies (.75, .25), k = 4 -> three 0 and one 1
-    assert MostPopular(2, k=4, prediction="distribution").predict(h, 10.0).types.tolist() == [0, 0, 0, 1]
-    # clipping and median: deltas [0, 1, 1, 5] clipped at 2 -> mean 4/3
-    h2 = _hist([0.0, 1, 2, 7], [0, 0, 1, 0])
-    assert MostPopular(2, k=1, max_time_delta=2).predict(h2, 1.0).times[0] == pytest.approx(7 + 4 / 3, rel=1e-6)
-    assert MostPopular(2, k=1, time_aggregation="median").predict(h2, 1.0).times[0] == pytest.approx(8.0)
-    s = MostPopular(2, k=50, prediction="sample", seed=0).predict(h, 10.0)
-    assert set(s.types.tolist()) == {0, 1}
-
-
-def test_history_density_hand_case():
-    h = _hist([0.0, 2, 4], [0, 0, 1])
-    p = HistoryDensity(3, horizons=[2.0, 4.0]).predict(h, 4.0)
-    # density: type 0 -> 2 / 4 = 0.5, type 1 -> 0.25, type 2 unseen (no events)
-    assert p.times.tolist() == [5.0, 5.0, 7.0, 7.0]
-    assert p.types.tolist() == [0, 1, 0, 1]
-    assert p.probs == pytest.approx([1.0, 0.5, 1.0, 0.5])
-    assert p.label_scores[0].tolist() == [0.0, -1000.0, -1000.0]
-    q = HistoryDensity(3, n_bins=2).predict(h, 4.0)
-    assert q.times.tolist() == p.times.tolist()
-
-
-def test_last_k_hand_case():
-    h = _hist([0.0, 1, 3, 4, 6], [0, 1, 2, 1, 0])
-    p = LastK(3, k=3).predict(h, 10.0)
-    assert p.types.tolist() == [2, 1, 0] and p.times.tolist() == [8.0, 9.0, 11.0]
-    short = LastK(3, k=9).predict(h, 10.0)
-    assert short.types.tolist() == [0, 1, 2, 1, 0] and short.times.tolist() == [6.0, 7.0, 9.0, 10.0, 12.0]
-
-
-def test_baselines_are_not_tpps():
-    b = MostPopular(2, k=2)
-    assert b.fit([_hist([0.0, 1], [0, 1])]) is b
-    for name in ("likelihood", "intensity", "cumulative_intensity", "loss", "sample"):
-        with pytest.raises(NotImplementedError, match="statistical forecast baseline"):
-            getattr(b, name)()
-    from torchpp import MODEL_REGISTRY
-
-    assert not {"most_popular", "history_density", "last_k"} & set(MODEL_REGISTRY)
-
-
-def test_protocol_end_to_end():
-    # a periodic single-type sequence: MostPopular and LastK predict it exactly (OTD 0)
-    seq = _hist(list(np.arange(40.0) * 0.5), [0] * 40)
-    for f in (MostPopular(1, k=3), LastK(1, k=3)):
-        out = evaluate_forecaster(f, [seq], num_types=1, horizon=1.0, horizon_step=5, otd_steps=3,
-                                  otd_insert_cost=1, otd_delete_cost=1)
-        assert out["optimal-transport-distance"] == pytest.approx(0, abs=1e-6)
-    # two types with HistoryDensity: runs the probs path and returns finite T-mAP
-    rng = np.random.default_rng(0)
-    seq2 = _hist(list(np.cumsum(rng.exponential(1.0, 60))), list(rng.integers(0, 2, 60)))
-    out = evaluate_forecaster(HistoryDensity(2, n_bins=4), [seq2], num_types=2, horizon=3.0, horizon_step=4,
-                              tmap_deltas=[1.0], tmap_target_length=16, otd_steps=3, otd_insert_cost=1,
-                              otd_delete_cost=1)
-    assert 0 <= out["T-mAP"] <= 1 and out["optimal-transport-distance"] >= 0
-    with pytest.raises(ValueError):
-        evaluate_forecaster(MostPopular(1, k=1), [seq], num_types=1, horizon=1.0)

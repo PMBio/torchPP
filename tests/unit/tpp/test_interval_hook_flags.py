@@ -83,7 +83,6 @@ def test_hook_override_is_positional_unless_declared_otherwise():
 
 
 def test_generative_and_evaluation_messages_point_at_the_evaluation_package():
-    from torchpp.benchmark import _reject_generative
     from torchpp.evaluation import evaluate_tpp
 
     model = create_model("add_thin", d=1)
@@ -93,8 +92,6 @@ def test_generative_and_evaluation_messages_point_at_the_evaluation_package():
         model.likelihood(BatchedMVEventData.from_sequences([seq]))
     with pytest.raises(NotImplementedError, match=r"torchpp\.evaluation\.forecast\.forecast_samples"):
         evaluate_tpp(model, [seq])
-    with pytest.raises(ValueError, match=r"torchpp\.evaluation\.forecast\.forecast_samples"):
-        _reject_generative("m", "add_thin")
 
 
 class _ShiftedHook(NeuralTPP):

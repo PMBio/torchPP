@@ -121,7 +121,6 @@ def test_training_layer_imports_no_evaluation_code():
 def test_entry_points_use_the_shared_pipeline():
     assert "torchpp.experiment" in _imports(REPO / "train.py")
     assert "torchpp.experiment" in _imports(REPO / "evaluate.py")
-    assert "torchpp.evaluation.next_event" in _imports(REPO / "torchpp" / "benchmark.py")
     assert len((REPO / "train.py").read_text().splitlines()) < 80
 
 

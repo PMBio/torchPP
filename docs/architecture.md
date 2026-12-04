@@ -416,7 +416,7 @@ flowchart TB
         TPP["tpp/<br/>model classes"]
         MODULES["modules/<br/>intensity + nn building blocks"]
         DATA["data/<br/>dataset loaders · dataset registry"]
-        EVALUATION["evaluation/<br/>next_event · single_pass · forecast · goodness_of_fit · protocols"]
+        EVALUATION["evaluation/<br/>next_event · single_pass · forecast · horizon · goodness_of_fit · protocols"]
         UTILS["utils/<br/>event_data · math · batching · cache_scope"]
     end
     subgraph ext["External artifacts"]
@@ -443,8 +443,8 @@ flowchart TB
 Within the library, `utils/` is the foundation and has no module-level dependencies on the other subpackages (its
 compatibility alias modules, below, resolve to `evaluation/` only when imported).
 `data/` and `modules/` build on it, `tpp/` on `modules/`, `evaluation/` on `tpp/`, and `training/`
-connects everything to the config. `experiment.py` and `benchmark.py` sit above `training/` and
-`evaluation/`: the run pipeline and the benchmark use both, and `training/` imports no evaluation code. A test (`tests/unit/test_import_layering.py`)
+connects everything to the config. `experiment.py` sits above `training/` and
+`evaluation/`: the run pipeline uses both, and `training/` imports no evaluation code. A test (`tests/unit/test_import_layering.py`)
 pins these directions for module-level imports. A new metric that scores a model belongs in
 `evaluation/`; code that `tpp/` or `modules/` needs belongs in `utils/`. The paths
 `torchpp.utils.evaluation` and `torchpp.training.dataset_registry` are aliases of
@@ -533,6 +533,5 @@ sequenceDiagram
 | Intensity grid (`IntensityGrid`) | [`torchpp/utils/intensity_grid.py`](../torchpp/utils/intensity_grid.py) |
 | Evaluation metrics | [`torchpp/evaluation/next_event.py`](../torchpp/evaluation/next_event.py) |
 | Datasets, event-table I/O | [`torchpp/data/`](../torchpp/data/) |
-| Benchmark runner | [`torchpp/benchmark.py`](../torchpp/benchmark.py) |
 | Run pipeline (`train.py`) | [`torchpp/experiment.py`](../torchpp/experiment.py) |
 | Config schema, factory | [`torchpp/training/`](../torchpp/training/) |

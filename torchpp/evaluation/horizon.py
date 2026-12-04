@@ -1,4 +1,4 @@
-"""Long-horizon set metrics of the HoTPP benchmark: T-mAP and optimal transport distance (OTD).
+"""Long-horizon set metrics on predicted event windows: T-mAP and optimal transport distance (OTD).
 
 Adapted from the HoTPP benchmark (https://github.com/ivan-chai/hotpp-benchmark, Apache License 2.0;
 ``hotpp/metrics/tmap.py``, ``otd.py`` and ``horizon.py``, commit a3431c76088924182464d5531d1be1bc6b524098).
@@ -6,7 +6,8 @@ The Apache-2.0 LICENSE of that repository carries no copyright line; credit goes
 HoTPP contributors. See ``THIRD_PARTY_NOTICES.md``. The code here is a NumPy/SciPy re-implementation of the
 metric definitions for single windows, not a copy of the torchmetrics classes.
 
-OTD is included to reproduce HoTPP and CDiff-style tables. It is not part of TorchPP's headline evaluation.
+The metrics score a predicted event list per window (``HorizonPrediction``) against the observed events and
+need no likelihood.
 
 Protocol (``horizon_windows``): for a sequence with event times ``t_0 <= ... <= t_{L-1}``, predictions are
 made after events ``step, 2*step, ...`` (indices ``< L``; the first ``step`` events are skipped). The history
@@ -40,8 +41,7 @@ try:
 except ImportError:  # scipy is an optional dependency; a NumPy solver is used instead
     _scipy_lsa = None
 
-__all__ = ["linear_sum_assignment", "HorizonWindow", "HorizonPrediction", "horizon_windows", "tmap", "otd", "horizon_metrics",
-           "evaluate_forecaster"]
+__all__ = ["linear_sum_assignment", "HorizonWindow", "HorizonPrediction", "horizon_windows", "tmap", "otd", "horizon_metrics"]
 
 _MIN_LOG_PROB = -100.0
 
@@ -343,44 +343,3 @@ def horizon_metrics(
         out["optimal-transport-distance"] = float(np.mean(dists))
         out["next-k-label-distribution-delta"] = float(np.mean(label_deltas))
     return out
-
-
-def evaluate_forecaster(
-    forecaster: Any,
-    sequences: Sequence[Any],
-    *,
-    num_types: int,
-    horizon: float,
-    horizon_step: int = 1,
-    tmap_deltas: Optional[Sequence[float]] = None,
-    tmap_target_length: int = 32,
-    otd_steps: Optional[int] = None,
-    otd_insert_cost: Optional[float] = None,
-    otd_delete_cost: Optional[float] = None,
-) -> Dict[str, Any]:
-    """HoTPP's long-horizon protocol for a forecaster with ``predict(history, horizon)``.
-
-    ``sequences`` are ``MVEventData`` (or objects with ``time_points`` and ``event_types``). For every window of
-    ``horizon_windows`` the forecaster gets the history up to the evaluation index and returns a
-    ``HorizonPrediction``-like object with ``times``, ``types`` (and optionally ``label_scores``, ``probs``); the
-    metrics of ``horizon_metrics`` follow. ``tmap_target_length`` and ``otd_steps`` set the window length as in HoTPP.
-    """
-    from ...utils.event_data import MVEventData
-
-    target_length = max(tmap_target_length if tmap_deltas is not None else 0, otd_steps or 0)
-    if target_length == 0:
-        raise ValueError("Give tmap_deltas and/or otd_steps.")
-    windows, predictions = [], []
-    for si, seq in enumerate(sequences):
-        times = np.asarray(seq.time_points, dtype=np.float64)
-        types = np.asarray(seq.event_types, dtype=np.int64)
-        for w in horizon_windows(times, types, horizon_step=horizon_step, target_length=target_length, seq_index=si):
-            history = MVEventData(seq.time_points[:w.index + 1], seq.event_types[:w.index + 1])
-            p = forecaster.predict(history, horizon)
-            if not isinstance(p, HorizonPrediction):
-                p = HorizonPrediction(*p)
-            windows.append(w)
-            predictions.append(p)
-    return horizon_metrics(windows, predictions, num_types=num_types, horizon=horizon, tmap_deltas=tmap_deltas,
-                           tmap_target_length=tmap_target_length if tmap_deltas is not None else None,
-                           otd_steps=otd_steps, otd_insert_cost=otd_insert_cost, otd_delete_cost=otd_delete_cost)

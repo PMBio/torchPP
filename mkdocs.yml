@@ -5,7 +5,6 @@ repo_url: https://github.com/PMBio/torchPP
 repo_name: PMBio/torchPP
 docs_dir: docs
 exclude_docs: |
-  examples/benchmarks/
   examples/README.md
   examples/survival/README.md
   examples/survival/survival_tools.py
@@ -88,11 +87,9 @@ nav:
       - Getting started: getting_started.md
       - Models: models.md
       - Hawkes structure learning: hawkes_structure_learning.md
-      - Model cards: model_cards.md
       - Data: data.md
       - Datasets: datasets.md
       - Metrics: metrics.md
-      - Benchmark: benchmark.md
       - Uncertainty: uncertainty.md
       - Plotting: plotting.md
       - Configs: configs.md
@@ -132,7 +129,6 @@ nav:
       - Data: api/data.md
       - Synthetic data: api/synthetic.md
       - MEDS: api/meds.md
-      - Benchmark: api/benchmark.md
       - Training: api/training.md
       - Run pipeline: api/experiment.md
 

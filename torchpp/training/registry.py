@@ -118,10 +118,10 @@ class ModelSpec:
     run_name: Callable[[Any], str]
     experimental: bool = False
     family: str = ""
-    """Model family: ``"classical"``, ``"neural"`` or ``"generative"``. The benchmark reads it for the default
-    learning rate and the tuning space; a test keeps it equal to the ``training_preset`` of the built-in YAML
-    model presets. ``train.py`` still takes the training preset from the YAML ``training_preset``. Empty:
-    inferred from the model class and its architecture config (see :func:`infer_family`)."""
+    """Model family: ``"classical"``, ``"neural"`` or ``"generative"``. A test keeps it equal to the
+    ``training_preset`` of the built-in YAML model presets; ``train.py`` takes the training preset from the YAML
+    ``training_preset``. Empty: inferred from the model class and its architecture config (see
+    :func:`infer_family`)."""
 
     def __post_init__(self) -> None:
         if not self.family:
@@ -849,10 +849,10 @@ def register_model(
         run_name: ``run_name(arch) -> str`` for default save paths. Default: ``name``.
         experimental: Mark the model as experimental.
         aliases: Further names accepted for this ``model_type``.
-        family: ``"classical"``, ``"neural"`` or ``"generative"``; the benchmark uses it for the default learning
-            rate and tuning space (``train.py`` takes its training preset from the model YAML). Default: inferred
-            (a generative class is ``"generative"``; an architecture config with an ``encoder`` field or an MLP
-            kernel is ``"neural"``; otherwise ``"classical"``).
+        family: ``"classical"``, ``"neural"`` or ``"generative"``; ``train.py`` takes its
+            training preset from the model YAML. Default: inferred (a generative class is ``"generative"``; an
+            architecture config with an ``encoder`` field or an MLP kernel is ``"neural"``; otherwise
+            ``"classical"``).
 
     Example:
         >>> @register_model("my_poisson", description="Poisson with a custom prior")

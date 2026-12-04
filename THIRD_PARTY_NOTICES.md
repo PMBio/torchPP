@@ -33,15 +33,11 @@ AttNHP (Yang et al., 2022), IntensityFree (Shchur et al., 2020), THP (Zuo et al.
 - The upstream `LICENSE` is the unfilled Apache-2.0 text and the repository has no `NOTICE` file, so there is no
   copyright line to reproduce. Authors: Ivan Karpukhin and the HoTPP contributors.
 
-Adapted and modified for TorchPP (NumPy/SciPy re-implementation of the metric definitions and baselines):
+Adapted and modified for TorchPP (NumPy/SciPy re-implementation of the metric definitions):
 
 | TorchPP file | Adapted from (HoTPP) |
 |---|---|
-| `torchpp/evaluation/protocols/horizon.py` | `hotpp/metrics/tmap.py`, `otd.py`, `horizon.py` |
-| `torchpp/forecast_baselines.py` | `hotpp/modules/most_popular.py`, `history_density.py`, `recent_history.py` |
-| `torchpp/forecasters.py` (`NextK`, `DeTPP`) | `hotpp/modules/next_k.py`, `hotpp/losses/next_k.py`, `hotpp/losses/detection.py`, `experiments/methods/detection.yaml` (loss structure, matching cost, presence calibration); method after Karpukhin and Savchenko, DeTPP (arXiv:2408.13131) |
-| `torchpp/forecasters.py` (`Hypro`) | `hotpp/modules/hypro.py`, `hotpp/losses/hypro/bce.py`, `experiments/methods/hypro_rmtpp.yaml` (energy objective, candidate and prefix handling, selection); method after Xue et al., HYPRO (NeurIPS 2022, arXiv:2210.01753) |
-| `torchpp/forecasters.py` (`Diffusion`) | `hotpp/losses/diffusion.py`, `hotpp/losses/next_k.py`, `hotpp/nn/denoiser/gru_denoiser.py`, `experiments/methods/diffusion_gru.yaml` (noise schedule, reverse step, loss terms, GRU denoiser); method after Zhou et al., non-autoregressive diffusion TPP (Expert Systems with Applications, 2025) |
+| `torchpp/evaluation/horizon.py` | `hotpp/metrics/tmap.py`, `otd.py`, `horizon.py` |
 
 ## nanoGPT and Delphi
 

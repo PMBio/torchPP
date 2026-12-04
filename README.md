@@ -37,8 +37,7 @@ they can be compared directly.
   event.
 - **Evaluation.** Next-event metrics from one pass over each sequence, goodness of fit and
   calibration (`gof_time_rescaling`, `mark_calibration`), long-horizon forecasts
-  (`forecast_metrics`), `run_benchmark` over models, datasets and seeds, and `paired_comparison`
-  to test the difference between two models on the same test sequences.
+  (`forecast_metrics`).
 - **Plots.** `torchpp.plot` draws intensities, events, kernels, the branching matrix, Q-Q and
   reliability diagrams.
 
@@ -81,9 +80,6 @@ other entry points are:
 - [Datasets](docs/datasets.md) lists the named datasets with sources and terms and loads them with
   `torchpp.datasets.load("taxi")`.
 - [Models](docs/models.md) explains which model to use when.
-- [Model cards](docs/model_cards.md) tabulates the properties of every registered model.
-- [Benchmarks](docs/benchmark.md) explains how to compare models and datasets under one protocol
-  and test the [difference between two models](docs/benchmark.md#comparing-models-fairly).
 - [Plotting](docs/plotting.md) shows the plot functions with a gallery.
 - [Metrics](docs/metrics.md) defines the evaluation metrics and the
   [goodness-of-fit and calibration](docs/metrics.md#goodness-of-fit-and-calibration) checks.

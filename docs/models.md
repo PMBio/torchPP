@@ -427,7 +427,7 @@ What they can do:
 
 What they cannot do: `likelihood`, `intensity`, `cumulative_intensity`, `density_*`, `prob_*`,
 `survival_time`, `cdf_time` and `time_*` raise `NotImplementedError` naming the model, so
-`evaluate_tpp`, `evaluate.py`, `run_benchmark`, the goodness-of-fit tools and L-BFGS do not apply. They are
+`evaluate_tpp`, `evaluate.py`, the goodness-of-fit tools and L-BFGS do not apply. They are
 unmarked (`D = 1`) (except `ufm_tpp`, below), not terminating, work in native time units (`time_scale` plays no role) and
 expect sequences observed on a shared window `[0, T]`; `arch.t_max` and `arch.n_max` /
 `arch.max_len` default to the largest observation window and the longest sequence of the training
@@ -489,68 +489,7 @@ sampler step count and the units open; the choices made are listed in the module
   comparable with the paper's. Count-based metrics on capped windows are biased low.
 - The paper's metrics (RMSE_x, sMAPE, RMSE_y in the CDiff reading) are in
   `torchpp.evaluation.protocols.fixed_count`, for reproduction only and not part of the headline
-  forecast metrics; OTD is not implemented. RMSE_x follows the CDiff reference code and the published tables (the per-sequence RMSE over events, averaged over sequences) rather than Eq. 25 as printed, which grows with $\sqrt{N}$; sMAPE follows Zeng et al., ICML 2024 (Eq. 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm (its CDiff row does equal CDiff's RMSE_e, e.g. Taxi 1.131, so the reading holds). RMSE_y follows the equation as printed, which gives slightly larger values than the reference code behind the published tables; see [Fixed-count reproduction metrics](metrics.md#fixed-count-reproduction-metrics).
-
-## Forecast baselines
-
-`torchpp.forecast_baselines` holds the statistical baselines of the HoTPP benchmark. They are not temporal
-point processes: no intensity, density or likelihood, no parameters, and they are outside the model
-registry (`create_model`, `fit`, the benchmark runner). Calling `likelihood`, `intensity`,
-`cumulative_intensity`, `loss` or `sample` raises `NotImplementedError`. Each has
-`predict(history, horizon)` returning the predicted events after the last event of the history, and plugs into
-the [HoTPP protocol](metrics.md#long-horizon-set-metrics-hotpp-protocol). Import it explicitly:
-`from torchpp.forecast_baselines import MostPopular`.
-
-| Baseline | Prediction |
-|---|---|
-| `MostPopular(D, k)` | `k` events at the mean (or median, or moving-average) inter-event time, labelled by the mode, a sample or a histogram-matching sequence of the history label frequencies |
-| `HistoryDensity(D, horizons)` | per horizon interval, one event per seen type with occurrence probability from the label density over time; maximises T-mAP |
-| `LastK(D, k)` | replays the last `k` events (their inter-event times and types) |
-
-Short histories use what is available; HoTPP's `LastK` wraps around the padded sequence instead.
-Two more differences from HoTPP. `HistoryDensity` takes its active classes from the types seen in the
-history of each sequence; HoTPP takes them over the whole evaluation batch and also emits zero-probability
-events for unseen types (score $-100$ in T-mAP, and they take positions in OTD), so its numbers depend on
-the batch. `MostPopular` with `exp_moving_avg` replaces the median delta by the moving average; HoTPP uses
-the moving average for the delta only with the mean aggregation and keeps the prefix median otherwise
-(at length 30 the first step is 0.917 here and 0.817 in HoTPP).
-These baselines rank first on several of HoTPP's long-horizon tasks, so report them next to any forecaster.
-
-## Trainable forecasters
-
-`torchpp.forecasters` holds the trainable horizon forecasters of HoTPP: `NextK`, `DeTPP`, `Hypro` and `Diffusion`. Like the
-baselines above they are not temporal point processes (no intensity or likelihood, outside the registry) and plug
-into `evaluate_forecaster` through `predict(history, horizon)`. They are a sibling module because they are
-trained, carry parameters and have a loss, which the stateless `ForecastBaseline` family deliberately does not.
-Import explicitly: `from torchpp.forecasters import NextK, DeTPP, Hypro, Diffusion, fit_forecaster`.
-
-| Forecaster | Prediction and loss |
-|---|---|
-| `NextK(D, k)` | a GRU state after each event predicts the next `k` events at once: time offsets (cumulative positive increments) with mean absolute error, types with cross-entropy |
-| `DeTPP(D, k, horizon=...)` | `k` heads, each with a presence logit, type logits and a time offset. The events of the next `horizon` are assigned to heads by minimum-cost matching (Hungarian), matched heads get MAE and cross-entropy and presence 1, the others presence 0. Inference keeps heads above a per-head threshold calibrated during training and sorts them by time |
-| `Hypro(base, D, k)` | HYPRO. `base` is a fitted TorchPP process; its `sample` gives `num_candidates` continuations of `k` events. A small GRU energy model reads the last `context` events plus a continuation and the lowest-energy candidate is predicted. Trained with HoTPP's contrastive loss `-[log sigmoid(-E_true) + sum_s log sigmoid(E_s)]` against sampled negatives; only the energy model has parameters (the base is not trained or saved) |
-| `Diffusion(D, k)` | HoTPP's `DiffusionLoss`: a bidirectional-GRU denoiser, conditioned on the history state, turns noise into the embeddings of the next `k` events (`generation_steps`, `alpha`); a linear decoder gives time gaps and type logits. Loss: embedding MSE + gap MAE + cross-entropy + embedding regulariser. `prediction="sample"` or `"mode"` |
-
-`fit_forecaster(model, train_seqs, val_seqs, *, steps, lr, seed)` is a minimal seeded Adam loop with early stopping
-on the validation loss. Both follow HoTPP's `NextKLoss` and `DetectionLoss` (full windows only for Next-K; matching
-cost from the pairwise MAE, cross-entropy and presence likelihood ratio, with `match_weights` as in HoTPP; the loss is
-the mean time MAE and mean cross-entropy over matched pairs plus the mean presence BCE over all heads; per-head
-thresholds from moving averages of match frequencies and presence-logit quantiles over full-window positions).
-`DeTPP.predict` returns `sigmoid(presence logit)` as `probs` (default), equal to HoTPP's `PRESENCE_PROB`
-(`exp(logsigmoid(raw))`); `probs="odds"` returns `exp(presence logit)`. Intentional deviations: a small GRU backbone instead of the Lightning modules; the time loss is a plain
-MAE on a scaled softplus output (and cumulative increments for `NextK`), without HoTPP's smoothing and `max_delta`;
-no `loss_subset`, `prefetch_factor` or next-item auxiliary loss; SciPy/NumPy assignment (one per position, so use
-small `k` and short windows); `predict` keeps at least the most probable head. Further differences: `NextK` trains on the cumulative offset from the evaluation event to each of the next `k` events, which is HoTPP's `next_k_start` objective; HoTPP's default `next_k` trains each head on the single gap `t_{i+j} - t_{i+j-1}` (the two MAEs differ for `k > 1`, 1.97 against 1.08 on the same inputs). `DeTPP` calibrates and thresholds the raw presence logits, whereas HoTPP uses `logsigmoid` of them; the priors are equal, but the averaging of two quantiles and the moving average over batches do not commute with that map, so the thresholds and the kept head sets differ slightly. With `select="threshold"` (default) only the heads above the threshold go to T-mAP; HoTPP scores all `k` heads for T-mAP and, for OTD, takes the heads above the threshold and tops up with the most probable ones. No single `select`/`probs` setting reproduces HoTPP for both metrics (`select="all"` with `probs="sigmoid"` matches its T-mAP protocol).
-
-`Hypro` and `Diffusion` use the same `fit_forecaster` loop (`Hypro` needs `max_positions` and `num_candidates` small on a
-CPU because each training step draws `batch * max_positions * num_candidates` base samples; `fit_forecaster`'s
-validation loss is stochastic for both). `Hypro.predict` returns the selected candidate's times and types with `log`
-base mark probabilities as label scores (`prediction="mean-prob"` mixes them by `softmax(-energy)`). Intentional
-deviations of `Hypro`: a GRU energy model of HoTPP's size class without its 256-dimensional label embedding, context
-padding with a dedicated type, candidates are `k` events rather than a time window, random positions per sequence,
-and no checkpoint loading (pass a fitted `base`). `Hypro` has only the Binary-NCE loss, as in HoTPP; the paper and the authors' code also offer Multi-NCE (eq. 4, the paper's `hypro-a-m` variant) and the distance-margin (hinge) regulariser $\Omega$ (eq. 5), which are not implemented. Its candidates are full `base.sample` draws (times and types), as in the paper's Algorithm 1; HoTPP's `hypro_rmtpp` uses conditional-mean times and sampled labels. Of `Diffusion`: the denoiser is conditioned on the raw GRU state, whereas HoTPP passes it through a head (hidden 64 with batch norm). The reverse step multiplies $x_s$ by $\sqrt{\bar\alpha_s}\,(1-\bar\alpha_{s-1})/(1-\bar\alpha_s)$ as HoTPP's `_denoising_step` does, while the paper's eqs. 9, 21 and 27 and the DDPM posterior have $\sqrt{\alpha_s}$ there. With a constant $\alpha$ the two differ for every $s \ge 2$, so the reverse chain does not reproduce the training marginals (the intermediate states are off-distribution for the denoiser); only $s=1$ is unaffected. Further, for `Diffusion`: the event embedding is `[log1p(gap / scale), type
-embedding]` shared with the history GRU, the decoder maps directly to gap and logits, and the gap loss has no
-smoothing. See the module docstring for the full list.
+  forecast metrics; OTD is in `torchpp.evaluation.horizon` (see [Set metrics on predicted windows](metrics.md#set-metrics-on-predicted-windows-t-map-otd)). RMSE_x follows the CDiff reference code and the published tables (the per-sequence RMSE over events, averaged over sequences) rather than Eq. 25 as printed, which grows with $\sqrt{N}$; sMAPE follows Zeng et al., ICML 2024 (Eq. 27); RMSE_y is read as their per-type count RMSE (RMSE_e), which the UFM-TPP paper does not confirm (its CDiff row does equal CDiff's RMSE_e, e.g. Taxi 1.131, so the reading holds). RMSE_y follows the equation as printed, which gives slightly larger values than the reference code behind the published tables; see [Fixed-count reproduction metrics](metrics.md#fixed-count-reproduction-metrics).
 
 ## Training objectives
 

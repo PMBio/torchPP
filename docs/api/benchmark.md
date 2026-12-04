@@ -1,3 +1,0 @@
-# torchpp.benchmark
-
-::: torchpp.benchmark

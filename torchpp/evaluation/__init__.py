@@ -9,6 +9,7 @@ that only needs arrays belongs in a module of its own without a ``tpp`` import. 
 * :mod:`~torchpp.evaluation.goodness_of_fit`: time-rescaling and mark calibration.
 * :mod:`~torchpp.evaluation.ll_decomposition`: likelihood decomposition by gap size.
 * :mod:`~torchpp.evaluation.forecast`: sampled window forecasts (CRPS, AUROC, ...).
+* :mod:`~torchpp.evaluation.horizon`: T-mAP and OTD set metrics on predicted event windows (needs no likelihood).
 * :mod:`~torchpp.evaluation.graph_recovery`: recovered interaction graphs against ground truth.
 * :mod:`~torchpp.evaluation.contiguous_split`: :func:`score_contiguous_split`, the ``omi`` test score.
 * :mod:`~torchpp.evaluation.stats`: :func:`auroc` ``(labels, scores)``, the one implementation.

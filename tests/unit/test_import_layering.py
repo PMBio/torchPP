@@ -21,9 +21,7 @@ SUBPACKAGES = [
     "torchpp.datasets",
     "torchpp.evaluation",
     "torchpp.training",
-    "torchpp.benchmark",
     "torchpp.plot",
-    "torchpp.forecasters",
 ]
 
 
