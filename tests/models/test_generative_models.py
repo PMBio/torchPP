@@ -99,7 +99,7 @@ def test_likelihood_and_density_apis_raise_naming_the_family(model_type):
 def test_evaluate_tpp_refuses_generative_models():
     from torchpp.utils.evaluation import evaluate_tpp
 
-    with pytest.raises(NotImplementedError, match="generative"):
+    with pytest.raises(NotImplementedError, match="has no likelihood"):
         evaluate_tpp(_BUILDERS["add_thin"](1, 0, False), _sequences(2))
 
 
@@ -169,6 +169,14 @@ def test_trainer_still_labels_likelihood_models_as_log_likelihood(capsys):
     out = _fit_log(model, capsys)
     assert "Val LL (per event)" in out
     assert "Val loss" not in out
+
+
+def test_likelihood_kind_and_history_capability():
+    assert create_model("poisson", 1, seed=0).likelihood_kind == "exact"
+    assert create_model("poisson", 1, seed=0).conditions_on_history
+    assert all(spec.cls.likelihood_kind == "none" for spec in MODEL_REGISTRY.values() if issubclass(spec.cls, GenerativeTPP))
+    assert not _BUILDERS["add_thin"](1, 0, False).conditions_on_history
+    assert _forecasting("add_thin").conditions_on_history
 
 
 def test_trainer_quantity_signs():

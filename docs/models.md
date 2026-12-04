@@ -409,8 +409,9 @@ density families. All three are registered with `experimental=True`.
 What they can do:
 
 - Train through `loss` with `fit` / `train.py` (`-c model/add_thin -c data/unmarked_taxi`). The
-  trainer reports the per-event validation loss, not a log-likelihood, and `train.py` writes
-  `best_val_loss`. The validation loss is a Monte Carlo estimate (random diffusion or flow times),
+  trainer reports the per-event validation loss, not a log-likelihood. `train.py` writes `best_val_loss` to
+  the metrics file for every model and `best_val_ll` only for models with `likelihood_kind == "exact"`.
+  The validation loss is a Monte Carlo estimate (random diffusion or flow times),
   so best-model selection by it is noisy; early stopping is off by default.
 - Sample with `model.sample(history, rng=..., t_max=..., num_steps=...)`, which returns a
   `Sample`. `num_steps` caps the number of returned events (it does not set the integration

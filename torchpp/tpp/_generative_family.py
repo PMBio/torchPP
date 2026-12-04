@@ -41,6 +41,12 @@ class GenerativeTPP(TemporalPointProcess):
 
     _defines_contract = "all"
 
+    likelihood_kind = "none"
+
+    @property
+    def conditions_on_history(self) -> bool:
+        return self._history_mode() != "none"
+
     @staticmethod
     def _check_generative_config(
         name: str, *, terminating: bool, num_event_types: int = 1, unmarked_message: Optional[str] = None

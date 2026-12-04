@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from ..tpp.base_tpp import TemporalPointProcess, IntensityBasedTPP, DensityBasedTPP, GenerativeTPP
+from ..tpp.base_tpp import TemporalPointProcess, IntensityBasedTPP, DensityBasedTPP
 from ..utils.event_data import MVEventData, BatchedMVEventData, TokenRoles, scored_event_mask
 from ..data.base_dataset import TPPDataset
 from ..utils.cache_scope import cache_scope, cached, scoped
@@ -314,10 +314,10 @@ def evaluate_tpp(
             - num_predictions: Total number of predictions made
     """
     model = unwrap_compiled(model)
-    if isinstance(model, GenerativeTPP):
+    if model.likelihood_kind == "none":
         raise NotImplementedError(
-            f"evaluate_tpp reports likelihood-based metrics, which the generative model {type(model).__name__} "
-            "does not have. Evaluate samples instead, e.g. torchpp.evaluation.forecast.forecast_samples."
+            f"evaluate_tpp reports likelihood-based metrics, but {type(model).__name__} "
+            "has no likelihood. Evaluate samples instead, e.g. torchpp.evaluation.forecast.forecast_samples."
         )
     if isinstance(sequences, TPPDataset):
         sequences = list(sequences)

@@ -32,12 +32,12 @@ from omegaconf import OmegaConf
 from torchpp.data.base_dataset import TPPDataset
 from torchpp.data.registry import get_data_root
 from torchpp.evaluation.next_event import evaluate_tpp, format_metrics
-from torchpp.tpp.base_tpp import GenerativeTPP, TemporalPointProcess
+from torchpp.tpp.base_tpp import TemporalPointProcess
 from torchpp.training.checkpoint import save_model
 from torchpp.training.config import EvalConfig, FitConfig
 from torchpp.training.model_factory import create_model
 from torchpp.training.registry import resolve_model_type
-from torchpp.training.trainer import FitResult, fit
+from torchpp.training.trainer import FitResult, _quantity, fit
 from torchpp.training.training_helpers import (
     eval_split_report,
     init_wandb_run,
@@ -82,8 +82,8 @@ class RunOutcome:
     model: TemporalPointProcess
     save_path: Path
     """The saved model file. Beside it: ``.yaml`` (the config), ``.metrics.json`` and the resume ``.ckpt``."""
-    generative: bool
-    """A generative model reports a loss instead of a log-likelihood and has no test log-likelihood."""
+    has_likelihood: bool
+    """A model without a likelihood reports a loss instead of a log-likelihood and has no test log-likelihood."""
     test_metrics: Optional[dict] = None
     test_report: dict = field(default_factory=dict)
     """How much of the test split was evaluated (:func:`~torchpp.training.training_helpers.eval_split_report`)."""
@@ -267,10 +267,11 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
     num_epochs = (config.training.num_steps * config.batching.batch_size) / max(len(data.train), 1)
     print(f"\nApprox. epochs: {num_epochs:.2f}")
     print("Starting training…")
-    generative = isinstance(unwrap_compiled(model), GenerativeTPP)
-    if generative:
+    lbl, _, sign = _quantity(model)
+    has_likelihood = unwrap_compiled(model).likelihood_kind == "exact"
+    if not has_likelihood:
         print(
-            "(Generative model: no likelihood exists. 'Val loss (per event)' is the training objective on the "
+            "(This model has no likelihood. 'Val loss (per event)' is the training objective on the "
             "validation set per event; lower is better. No test log-likelihood is computed.)\n"
         )
     else:
@@ -309,7 +310,6 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
     print(f"\nModel saved to {save_path} (config: {save_path.with_suffix('.yaml')})")
 
     print("\nTraining complete!")
-    lbl, sign = ("loss", -1.0) if generative else ("LL", 1.0)
     if result.train_ll:
         print(f"  Final train {lbl}: {sign * result.train_ll[-1]:.4f}")
     if result.val_ll:
@@ -321,9 +321,9 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
 
     test_metrics: Optional[dict] = None
     test_report: dict = {}
-    if config.eval.run_test_eval and generative:
+    if config.eval.run_test_eval and not has_likelihood:
         print(
-            "\nSkipping the test evaluation: it reports likelihood-based metrics, which a generative model "
+            "\nSkipping the test evaluation: it reports likelihood-based metrics, which this model "
             "does not have. Evaluate samples instead (torchpp.evaluation.forecast.forecast_samples)."
         )
     elif config.eval.run_test_eval:
@@ -333,7 +333,8 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
     metrics_path = save_path.with_suffix(".metrics.json")
     metrics_path.write_text(json.dumps(
         {
-            **({"best_val_loss": None if best_val_ll is None else -best_val_ll} if generative else {"best_val_ll": best_val_ll}),
+            "best_val_loss": None if best_val_ll is None else -best_val_ll,
+            **({"best_val_ll": best_val_ll} if has_likelihood else {}),
             "steps": result.steps,
             "test": test_metrics,
             **test_report,
@@ -346,7 +347,7 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
         result=result,
         model=result.model,
         save_path=save_path,
-        generative=generative,
+        has_likelihood=has_likelihood,
         test_metrics=test_metrics,
         test_report=test_report,
         wandb_run=wandb_run,
@@ -362,11 +363,10 @@ def log_wandb_summary(outcome: RunOutcome) -> None:
     final_train_ll = float(result.train_ll[-1]) if result.train_ll else None
     final_val_ll = float(result.val_ll[-1]) if result.val_ll else None
 
-    if outcome.generative:  # a loss, not a log-likelihood
-        wandb.summary["best_val_loss"] = None if best_val_ll is None else -best_val_ll
-        wandb.summary["final_val_loss"] = None if final_val_ll is None else -final_val_ll
-        wandb.summary["final_train_loss"] = None if final_train_ll is None else -final_train_ll
-    else:
+    wandb.summary["best_val_loss"] = None if best_val_ll is None else -best_val_ll
+    wandb.summary["final_val_loss"] = None if final_val_ll is None else -final_val_ll
+    wandb.summary["final_train_loss"] = None if final_train_ll is None else -final_train_ll
+    if outcome.has_likelihood:
         wandb.summary["best_val_ll"] = best_val_ll
         wandb.summary["final_val_ll"] = final_val_ll
         wandb.summary["final_train_ll"] = final_train_ll
@@ -375,20 +375,18 @@ def log_wandb_summary(outcome: RunOutcome) -> None:
         for key, value in outcome.test_metrics.items():
             wandb.summary[f"test_{key}"] = value
 
-    if outcome.generative:
-        payload = {
-            "final/train_loss": None if final_train_ll is None else -final_train_ll,
-            "final/val_loss": None if final_val_ll is None else -final_val_ll,
-            "final/best_val_loss": None if best_val_ll is None else -best_val_ll,
-            "artifact/save_path": str(outcome.save_path),
-        }
-    else:
-        payload = {
+    payload = {
+        "final/train_loss": None if final_train_ll is None else -final_train_ll,
+        "final/val_loss": None if final_val_ll is None else -final_val_ll,
+        "final/best_val_loss": None if best_val_ll is None else -best_val_ll,
+        "artifact/save_path": str(outcome.save_path),
+    }
+    if outcome.has_likelihood:
+        payload.update({
             "final/train_log_likelihood": final_train_ll,
             "final/val_log_likelihood": final_val_ll,
             "final/best_val_log_likelihood": best_val_ll,
-            "artifact/save_path": str(outcome.save_path),
-        }
+        })
     if outcome.test_metrics is not None:
         for key, value in outcome.test_metrics.items():
             payload[f"test/{key}"] = value

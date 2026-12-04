@@ -246,6 +246,17 @@ class TemporalPointProcess(nn.Module, ABC):
 
     _defines_contract = "all"
 
+    likelihood_kind: Literal["exact", "none"] = "exact"
+    """``"exact"``: :meth:`likelihood` is the exact log-likelihood and the trainer reports ``-loss`` per event as a
+    log-likelihood. ``"none"``: the model has no likelihood and is trained and evaluated on its :meth:`loss` and on
+    samples; likelihood-based evaluation refuses it."""
+
+    @property
+    def conditions_on_history(self) -> bool:
+        """Whether :meth:`sample` conditions on the events of the ``ts`` it is given (``False`` for a model that
+        generates whole sequences from scratch)."""
+        return True
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         _check_contract_overrides(cls)

@@ -21,7 +21,6 @@ from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEnc
 from torchpp.modules.nn.transformer import TransformerConfig, TransformerEncoder
 from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.add_thin import AddThin
-from torchpp.tpp.base_tpp import GenerativeTPP
 from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.eventflow import EventFlow
 from torchpp.tpp.point_set_diffusion import PointSetDiffusion
@@ -128,7 +127,7 @@ class ModelSpec:
             try:
                 family = infer_family(self.cls, self.config_cls)
             except TypeError:  # an arch config with required fields cannot be instantiated: inspect the class only
-                family = "generative" if issubclass(self.cls, GenerativeTPP) else "classical"
+                family = "generative" if self.cls.likelihood_kind != "exact" else "classical"
             object.__setattr__(self, "family", family)
         elif self.family not in MODEL_FAMILIES:
             raise ValueError(f"family must be one of {MODEL_FAMILIES}, got {self.family!r}.")
@@ -138,11 +137,11 @@ MODEL_FAMILIES = ("classical", "neural", "generative")
 
 
 def infer_family(cls: type, config_cls: type) -> str:
-    """``"generative"`` for :class:`~torchpp.tpp.base_tpp.GenerativeTPP` models, ``"neural"`` for models whose
+    """``"generative"`` for models without a likelihood (``likelihood_kind != "exact"``), ``"neural"`` for models whose
     architecture config has a neural encoder or an MLP kernel, else ``"classical"``. An arch config that cannot
     be built without arguments raises ``TypeError``; :class:`ModelSpec` then falls back to ``"classical"``
     (pass ``family=`` to ``register_model`` for another value)."""
-    if issubclass(cls, GenerativeTPP):
+    if cls.likelihood_kind != "exact":
         return "generative"
     arch = config_cls()
     if hasattr(arch, "encoder"):

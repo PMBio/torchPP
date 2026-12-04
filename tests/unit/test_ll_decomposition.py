@@ -179,7 +179,7 @@ def test_generative_model_raises():
     from helpers import _BUILDERS
 
     model = _BUILDERS["add_thin"](1, 0, False)
-    with pytest.raises(NotImplementedError, match="generative"):
+    with pytest.raises(NotImplementedError, match="no per-event likelihood"):
         ll_decomposition(model, [seq([0.5, 1.0], [0, 0])])
 
 

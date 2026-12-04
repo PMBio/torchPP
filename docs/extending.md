@@ -253,6 +253,10 @@ names the hook to implement instead.
 
 A new model *family* — a different way to define the likelihood — is a new base class that
 sets `_defines_contract = "all"` and defines the public methods itself.
+A family without a likelihood sets the class attribute `likelihood_kind = "none"` (the default is `"exact"`):
+the trainer then reports the per-event loss instead of a log-likelihood, and `evaluate_tpp` and L-BFGS refuse the
+model. A model that cannot condition on a history overrides the property `conditions_on_history`, which
+`forecast_samples` reads.
 
 Input value checks (`t >= T_obs`, event types below `D`, `0 <= T_low <= T`) need a host sync
 on GPU. Switch them off for the current thread with `torchpp.set_validation(False)` or for a

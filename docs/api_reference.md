@@ -77,6 +77,10 @@ from torchpp.data import (
     share one computation of the history, which is one encoder pass for neural models. The
     outputs are identical with or without it. Each public call already does this for its own
     queries.
+  - `likelihood_kind`: `"exact"` (default) or `"none"` (the generative models). The trainer reports a
+    log-likelihood only for `"exact"`; `evaluate_tpp` and L-BFGS refuse `"none"`.
+  - `conditions_on_history`: whether `sample` conditions on the given history (`False` for a generative
+    model without a forecast window); `forecast_samples` reads it.
 
   Predictions start at `T_obs` when it lies after the last event
   ([Notation → Forecasting](./notation.md#forecasting-from-t_obs)). `token_roles`
@@ -208,8 +212,8 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   makes the run reproducible: it seeds the global RNG and the training shuffle and restores the
   global RNG state afterwards. It does not change the initial weights; seed before building the
   model for that.
-- **`FitResult(model, best_val_ll, train_ll, val_ll, steps)`**: `best_val_ll` is `None`
-  without validation.
+- **`FitResult(model, best_val_ll, train_ll, val_ll, steps)`**: `best_val_ll` is the best per-event
+  validation `-loss` (the log-likelihood when `likelihood_kind == "exact"`) and `None` without validation.
 - **`default_fit_config(num_steps=1000, learning_rate=0.01, eval_freq=100, batch_size=32, **training) -> FitConfig`**:
   a complete config for Python use.
 - **`save_model(path, model, *, model_type=None, D=None, arch=None, seed=None, dataset_type=None, dataset=None) -> Path`**

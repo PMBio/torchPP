@@ -30,7 +30,7 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from torchpp.tpp.base_tpp import GenerativeTPP, TemporalPointProcess
+from torchpp.tpp.base_tpp import TemporalPointProcess
 from torchpp.utils.validation import is_validating, set_validation
 from omegaconf import MISSING
 
@@ -45,7 +45,7 @@ except ImportError:  # pragma: no cover
     wandb = None
 
 
-# Number of recent steps over which the training LL moving average is computed.
+# Number of recent steps over which the training moving average of the tracked quantity is computed.
 _LL_MA_WINDOW = 50
 
 
@@ -57,8 +57,8 @@ class FitResult:
     """The trained model, with the best validation weights restored (if validation ran)."""
 
     best_val_ll: Optional[float]
-    """Best per-event validation log-likelihood (``None`` without validation). For a generative
-    model it is ``-loss`` per event, a loss and not a log-likelihood (logs and W&B show the loss)."""
+    """Best per-event validation ``-loss`` (``None`` without validation). It is the log-likelihood for a model
+    with ``likelihood_kind == "exact"``; for any other model it is a negated loss and logs and W&B show the loss."""
 
     train_ll: list[float] = field(default_factory=list)
     """Per-step per-event training log-likelihood."""
@@ -76,12 +76,12 @@ _unwrap = unwrap_compiled
 def _quantity(model) -> tuple[str, str, float]:
     """``(log label, W&B metric stem, sign)`` of the per-event quantity that is tracked.
 
-    Training maximises ``-loss`` per scored event. For intensity and density models that is the
-    log-likelihood. A generative model (:class:`~torchpp.tpp.base_tpp.GenerativeTPP`) has no
-    likelihood: the quantity is reported as a loss (``sign = -1`` turns ``-loss`` back into ``loss``).
+    Training maximises ``-loss`` per scored event. For a model with an exact likelihood
+    (``likelihood_kind == "exact"``) that is the log-likelihood. Any other model is reported as a loss
+    (``sign = -1`` turns ``-loss`` back into ``loss``).
     Early stopping and best-model selection use ``-loss`` in both cases.
     """
-    if isinstance(_unwrap(model), GenerativeTPP):
+    if _unwrap(model).likelihood_kind != "exact":
         return "loss", "loss", -1.0
     return "LL", "log_likelihood", 1.0
 
@@ -161,7 +161,7 @@ def _aggregate_val_ll(model, test_events, device) -> tuple[float, int]:
 
     Runs in eval mode (dropout off) and restores the previous mode. Early stopping and
     best-model selection use this quantity, always the log-likelihood even when the training
-    objective is another one. It equals the per-event
+    objective is another one (for a model without a likelihood it is ``-loss``). It equals the per-event
     log-likelihood for intensity and density models (whose ``loss`` is ``-likelihood``)
     and excludes the regulariser.
 
@@ -554,10 +554,10 @@ def _lbfgs_train_loader(events_batch: DataLoader) -> DataLoader:
 
 def _check_lbfgs_model(model: TemporalPointProcess, config: FitConfig) -> None:
     """Refuse models L-BFGS cannot optimise reliably; warn about settings it ignores."""
-    if isinstance(model, GenerativeTPP):
+    if model.likelihood_kind != "exact":
         raise ValueError(
-            f"optimizer='lbfgs' needs a deterministic objective; {type(model).__name__} trains on a sampled "
-            "simulation loss. Use optimizer='adamw'."
+            f"optimizer='lbfgs' needs a deterministic likelihood objective; {type(model).__name__} has no "
+            "likelihood and trains on a sampled loss. Use optimizer='adamw'."
         )
     ci = getattr(model, "ci_config", None)
     if ci is not None and ci.mode != "closed_form":
@@ -842,7 +842,8 @@ def fit(
     ``config.training.optimizer="lbfgs"`` it runs full-batch L-BFGS instead (one step is an
     outer L-BFGS step; models with a numerical cumulative intensity are refused).  Validation
     runs every ``training.eval_freq`` steps and at the last step; the weights with the best
-    per-event validation log-likelihood are restored at the end.
+    per-event validation ``-loss`` (the log-likelihood when ``model.likelihood_kind == "exact"``) are
+    restored at the end.
 
     Args:
         model:  Any TemporalPointProcess (e.g. from :func:`~torchpp.training.create_model`).

@@ -173,7 +173,7 @@ def ll_decomposition(
     model = unwrap_compiled(model)
     if not isinstance(model, AutoregressiveTPP):
         raise NotImplementedError(
-            f"{type(model).__name__} has no per-event likelihood (generative family); "
+            f"{type(model).__name__} has no per-event likelihood; "
             "ll_decomposition needs an intensity- or density-based model."
         )
     roles = model.token_roles

@@ -39,6 +39,15 @@ def _config(tmp_path: Path, *extra: str) -> FitConfig:
     return load_config(FitConfig, argv=argv, configs_dir=REPO / "configs")
 
 
+def test_run_fit_without_likelihood_writes_loss_only(tmp_path, capsys):
+    outcome = experiment.run_fit(_config(tmp_path, "-c", "model/ufm_tpp"), tmp_path)
+    out = capsys.readouterr().out
+    metrics = json.loads(outcome.metrics_path.read_text())
+    assert not outcome.has_likelihood and outcome.test_metrics is None
+    assert "best_val_ll" not in metrics and metrics["best_val_loss"] == -outcome.result.best_val_ll
+    assert metrics["test"] is None and "Skipping the test evaluation" in out and "LL" not in out
+
+
 def test_eval_options_maps_the_eval_config():
     cfg = EvalConfig(limit_test_size=None, compute_marginal_type=False, eval_batch_size=7,
                      integrate_marginal_via_grid=False, grid_points_per_unit_time=50.0)
@@ -61,10 +70,11 @@ def test_run_fit_trains_saves_evaluates_and_writes_metrics(tmp_path, capsys):
     outcome = experiment.run_fit(_config(tmp_path), tmp_path)
     out = capsys.readouterr().out
     assert outcome.save_path == (tmp_path / "m.pth").resolve() and outcome.save_path.is_file()
-    assert outcome.result.steps == 6 and not outcome.generative
+    assert outcome.result.steps == 6 and outcome.has_likelihood
     assert outcome.save_path.with_suffix(".yaml").is_file()
     metrics = json.loads(outcome.metrics_path.read_text())
     assert metrics["steps"] == 6 and metrics["best_val_ll"] == outcome.result.best_val_ll
+    assert metrics["best_val_loss"] == -outcome.result.best_val_ll
     assert metrics["test"]["ll_per_event"] == outcome.test_metrics["ll_per_event"]
     assert metrics["n_test_sequences"] == outcome.test_report["n_test_sequences"]
     assert "Running Test Evaluation" in out and "Training complete!" in out
