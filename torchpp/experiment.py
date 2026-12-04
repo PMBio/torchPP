@@ -54,6 +54,8 @@ from torchpp.utils.batching import print_length_analysis
 from torchpp.utils.compile_utils import unwrap_compiled
 from torchpp.utils.event_data import DatasetStats, MVEventData
 
+__all__ = ["RunData", "RunOutcome", "eval_options", "evaluate_split", "run_fit", "log_wandb_summary"]
+
 try:
     import wandb
 except ImportError:  # pragma: no cover
@@ -117,7 +119,7 @@ def evaluate_split(
     return evaluate_tpp(model=model, sequences=sequences, device=device, verbose=verbose, **options)
 
 
-def load_run_data(config: FitConfig, root: Path, *, data_root: Optional[Path] = None) -> RunData:
+def _load_run_data(config: FitConfig, root: Path, *, data_root: Optional[Path] = None) -> RunData:
     """Load the train and validation splits and the dataset statistics (cached under ``root``); prints a summary."""
     data_root = get_data_root() if data_root is None else data_root
     dataset_train, dataset_val, D = load_train_val_datasets(config.dataset_type, dict(config.dataset), data_root)
@@ -132,7 +134,7 @@ def load_run_data(config: FitConfig, root: Path, *, data_root: Optional[Path] = 
     return RunData(train=dataset_train, val=dataset_val, D=D, stats=stats)
 
 
-def make_run_loaders(config: FitConfig, data: RunData):
+def _make_run_loaders(config: FitConfig, data: RunData):
     """Train and validation dataloaders for the batching and truncation settings of ``config``."""
     collate_fn_train, collate_fn_val = make_collate_fns(
         config.batching, config.arch.seed, has_origin=data.train.token_roles.has_origin
@@ -147,7 +149,7 @@ def make_run_loaders(config: FitConfig, data: RunData):
     )
 
 
-def build_run_model(config: FitConfig, data: RunData) -> TemporalPointProcess:
+def _build_run_model(config: FitConfig, data: RunData) -> TemporalPointProcess:
     """The model of ``config`` for ``data`` (compiled when ``compile.enable``); seeds the global RNG for training."""
     model = create_model(
         model_type=config.model_type,
@@ -243,9 +245,9 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
     config = copy.deepcopy(config)  # the caller's config is not modified (W&B run name, ...)
     root = Path(root)
     data_root = get_data_root() if data_root is None else data_root
-    data = load_run_data(config, root, data_root=data_root)
-    loaders = make_run_loaders(config, data)
-    model = build_run_model(config, data)
+    data = _load_run_data(config, root, data_root=data_root)
+    loaders = _make_run_loaders(config, data)
+    model = _build_run_model(config, data)
     run_name = model.run_name
 
     dataset_name = config.dataset.get("dataset_name")

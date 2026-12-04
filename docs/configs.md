@@ -155,7 +155,7 @@ source for the complete schema and the docstring of each field.
 
 | Field | Notable knobs |
 |---|---|
-| `model_type` | one of [`VALID_MODEL_TYPES`](./models.md) (or the alias `hawkes`). **Required.** |
+| `model_type` | one of the [registered models](./models.md) (or the alias `hawkes`). **Required.** |
 | `device` | `auto` (default), `cuda`, `cuda:1`, `cpu`. |
 | `dataset_type` | `benchmark`, or any dataset registered with `@register_dataset`. |
 | `dataset` | Dict consumed by the dataset loader. Validated at runtime. |
@@ -230,7 +230,7 @@ rebuilds the model without dataset statistics.
 
 `configs/demo.yaml` lists the same sections with comments. In Python, `create_model` takes the
 same structure as a dict (`arch={"kernel": {"num_knots": 8}}`) or as the model's config
-dataclass (`torchpp.build_arch("spline_spline_hawkes", {...})`).
+dataclass (`torchpp.training.build_arch("spline_spline_hawkes", {...})`).
 
 `has_origin` is not a config option. It is part of the dataset's `default_token_roles`, which
 is a fixed property of the data, so it is set on the dataset class and not overridden per run.

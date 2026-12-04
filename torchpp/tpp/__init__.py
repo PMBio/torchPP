@@ -50,8 +50,6 @@ __all__ = [
     "GenerativeTPP",
     "CIConfig",
     "SamplingConfig",
-    "ObjectiveSpec",
-    "register_objective",
     "Sample",
     "BaselineTPP",
     "HawkesProcess",

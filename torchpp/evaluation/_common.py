@@ -8,7 +8,7 @@ loop and the eval-mode/device context. A new next-event metric builds on these i
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -16,6 +16,11 @@ import torch
 
 from ..tpp.base_tpp import DensityBasedTPP
 from ..utils.event_data import BatchedMVEventData, MVEventData, scored_event_mask
+
+
+COND_TYPE_INTENSITY_FLOOR = 1e-12  # floor on the divisor of the conditional type distribution
+EVENTS_PER_BATCH = 10_000  # events one evaluation batch aims at
+MAX_SEQUENCES_PER_BATCH = 64
 
 
 def uses_strict_history(model) -> bool:
@@ -31,10 +36,44 @@ def predictive_ci_config(model):
     return None if isinstance(model, DensityBasedTPP) else model._predictive_ci_config()
 
 
+def sequences_per_batch(length: int, cap: int = MAX_SEQUENCES_PER_BATCH) -> int:
+    """Number of full sequences of ``length`` events per batch: about ``EVENTS_PER_BATCH`` events, between 1 and ``cap``."""
+    return max(1, min(cap, EVENTS_PER_BATCH // max(int(length), 1)))
+
+
 def sequence_batch_size(lengths: Sequence[int]) -> int:
-    """Number of full sequences per batch, aiming at about 10,000 events, between 1 and 64."""
-    median_len = max(int(np.median(list(lengths))), 1)
-    return max(1, min(64, 10_000 // median_len))
+    """Number of full sequences per batch for sequences of these lengths (their median sets the size)."""
+    return sequences_per_batch(int(np.median(list(lengths))))
+
+
+def conditional_type_distribution(intensity: torch.Tensor) -> torch.Tensor:
+    """``intensity / intensity.sum(-1)`` for ``(..., D)`` intensities, with the divisor floored."""
+    return intensity / intensity.sum(dim=-1, keepdim=True).clamp(min=COND_TYPE_INTENSITY_FLOOR)
+
+
+def next_event_log_likelihoods(
+    intensity: torch.Tensor, ci: torch.Tensor, target_type: torch.Tensor, restricted: bool
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    """Per-target log-likelihoods from ``(B, D)`` intensities at the targets and window cumulative intensities.
+
+    Both inputs already have the ignored and context columns zeroed. Returns ``(joint, time, cond,
+    num_floored)``: ``log p(t, m | H)``, ``log p(t | H)``, ``log p(m | t, H)`` and the number of targets whose
+    intensity is below the smallest normal number (they are floored there). Quantities stay in log space
+    (``log lambda - Lambda``), so a large ``Lambda`` does not underflow. ``restricted`` is True when a type
+    is ignored: the time and type factors are then built from the retained totals.
+    """
+    idx = torch.arange(intensity.shape[0], device=intensity.device)
+    tiny = torch.finfo(intensity.dtype).tiny
+    num_floored = int((intensity[idx, target_type] < tiny).sum())
+    total_ci = ci.sum(dim=1)
+    if restricted:
+        log_target = torch.log(intensity[idx, target_type].clamp(min=tiny))
+        log_total = torch.log(intensity.sum(dim=1).clamp(min=tiny))
+        return log_target - total_ci, log_total - total_ci, log_target - log_total, num_floored
+    log_joint = torch.log(intensity.clamp(min=tiny)) - total_ci.unsqueeze(1)
+    time_ll = torch.logsumexp(log_joint, dim=1)
+    joint = log_joint[idx, target_type]
+    return joint, time_ll, joint - time_ll, num_floored
 
 
 def target_type_mask(predictable: torch.Tensor, ignored_types: Sequence[int]) -> torch.Tensor:
@@ -46,17 +85,21 @@ def target_type_mask(predictable: torch.Tensor, ignored_types: Sequence[int]) ->
 
 
 @contextmanager
-def eval_on_device(model, device) -> Iterator[torch.device]:
-    """Eval mode on ``device`` inside the block; the caller's mode and device are restored afterwards."""
+def eval_on_device(model, device, *, no_grad: bool = False) -> Iterator[torch.device]:
+    """Eval mode on ``device`` inside the block, with gradients off if ``no_grad``.
+
+    The caller's mode and device are restored afterwards.
+    """
     was_training = model.training
     first = next(iter(model.buffers()), None)
     first = first if first is not None else next(iter(model.parameters()), None)
     original_device = first.device if first is not None else None
     try:
-        model.eval()
-        target = torch.device(device)
-        model.to(target)
-        yield target
+        with torch.no_grad() if no_grad else nullcontext():
+            model.eval()
+            target = torch.device(device)
+            model.to(target)
+            yield target
     finally:
         model.train(was_training)
         if original_device is not None:
@@ -160,11 +203,11 @@ def resolve_device(model, device) -> torch.device:
 
 
 def item_batch_size(items, batch_size) -> int:
-    """Prediction items per batch: ``batch_size`` if given, else about 10,000 history events (4 to 512 items)."""
+    """Prediction items per batch: ``batch_size`` if given, else about ``EVENTS_PER_BATCH`` history events (4 to 512 items)."""
     if batch_size is not None:
         return max(1, int(batch_size))
     median_hist = np.median([it["history_length"] for it in items]) if items else 1
-    return int(min(512, max(4, 10_000 / max(median_hist, 1))))
+    return int(min(512, max(4, EVENTS_PER_BATCH / max(median_hist, 1))))
 
 
 def iter_item_batches(model, items, batch_size, device):
@@ -181,20 +224,3 @@ def iter_item_batches(model, items, batch_size, device):
         )
         with model.conditioned_on(batch):
             yield start, start + len(chunk), batch, t, m, t_last
-
-
-class EvalNoGrad:
-    """Put ``model`` in eval mode and gradients off, restoring the previous mode."""
-
-    def __init__(self, model):
-        self.model = model
-
-    def __enter__(self):
-        self.was_training = self.model.training
-        self.model.eval()
-        self._ctx = torch.no_grad()
-        self._ctx.__enter__()
-
-    def __exit__(self, *exc):
-        self._ctx.__exit__(*exc)
-        self.model.train(self.was_training)

@@ -63,16 +63,6 @@ from omegaconf import MISSING
 
 from torchpp.training._schema import ConfigError
 
-# Registry helpers re-exported for convenience.
-from torchpp.data.registry import (  # noqa: F401
-    DATASET_REGISTRY,
-    register_dataset,
-)
-
-
-# Valid ``model_type`` strings come from the model registry (single source of truth).
-from torchpp.training.registry import MODEL_ALIASES, VALID_MODEL_TYPES  # noqa: E402,F401
-
 
 # ---------------------------------------------------------------------------
 # Config groups
@@ -315,7 +305,7 @@ class FitConfig:
 
     # Required — no default; must be supplied via YAML or CLI
     model_type: str = MISSING
-    """Model identifier string, e.g. ``spline_exp_hawkes``.  See VALID_MODEL_TYPES."""
+    """Model identifier string, e.g. ``spline_exp_hawkes``.  See :data:`torchpp.training.registry.MODEL_REGISTRY`."""
 
     device: str = "auto"
     """Compute device. ``auto`` resolves to ``cuda`` if available, else ``cpu``."""

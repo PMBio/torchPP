@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from torchpp.data.synthetic import hawkes_recovery_metrics, simulate_mv_hawkes
+from torchpp.data.synthetic import simulate_mv_hawkes
+from torchpp.evaluation import graph_recovery_metrics
 from torchpp.training import create_model, fit_hawkes_em
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
@@ -64,7 +65,7 @@ def test_monotone_with_fitted_beta(data):
 def test_recovers_truth_with_beta_fixed(data):
     model = _model(beta=data.beta)
     fit_hawkes_em(model, data.sequences, num_iters=120, tol=1e-10)
-    assert hawkes_recovery_metrics(model.branching_matrix(), data.G)["rel_frob"] < 0.15
+    assert graph_recovery_metrics(model.branching_matrix(), data.G)["rel_frob"] < 0.15
     torch.testing.assert_close(_mu(model), torch.as_tensor(data.mu), atol=0.03, rtol=0.0)
 
 

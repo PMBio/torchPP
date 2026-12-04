@@ -2,7 +2,7 @@
 
 Each entry maps a ``model_type`` string to its class, a one-line description, its
 architecture config class (:mod:`torchpp.training.arch`), a builder (arch config →
-model) and the run-name rule used for default save paths. ``VALID_MODEL_TYPES``,
+model) and the run-name rule used for default save paths. The valid ``model_type`` values,
 :func:`~torchpp.training.model_factory.create_model` and the test matrix are all
 derived from :data:`MODEL_REGISTRY`.
 """
@@ -118,38 +118,6 @@ class ModelSpec:
     build: Callable[[Any, BuildContext], Any]
     run_name: Callable[[Any], str]
     experimental: bool = False
-    family: str = ""
-    """Model family: ``"classical"``, ``"neural"`` or ``"generative"``. A test keeps it equal to the
-    ``training_preset`` of the built-in YAML model presets; ``train.py`` takes the training preset from the YAML
-    ``training_preset``. Empty: inferred from the model class and its architecture config (see
-    :func:`infer_family`)."""
-
-    def __post_init__(self) -> None:
-        if not self.family:
-            try:
-                family = infer_family(self.cls, self.config_cls)
-            except TypeError:  # an arch config with required fields cannot be instantiated: inspect the class only
-                family = "generative" if self.cls.likelihood_kind != "exact" else "classical"
-            object.__setattr__(self, "family", family)
-        elif self.family not in MODEL_FAMILIES:
-            raise ValueError(f"family must be one of {MODEL_FAMILIES}, got {self.family!r}.")
-
-
-MODEL_FAMILIES = ("classical", "neural", "generative")
-
-
-def infer_family(cls: type, config_cls: type) -> str:
-    """``"generative"`` for models without a likelihood (``likelihood_kind != "exact"``), ``"neural"`` for models whose
-    architecture config has a neural encoder or an MLP kernel, else ``"classical"``. An arch config that cannot
-    be built without arguments raises ``TypeError``; :class:`ModelSpec` then falls back to ``"classical"``
-    (pass ``family=`` to ``register_model`` for another value)."""
-    if cls.likelihood_kind != "exact":
-        return "generative"
-    arch = config_cls()
-    if hasattr(arch, "encoder"):
-        return "neural"
-    kernel = getattr(arch, "kernel", None)
-    return "neural" if kernel is not None and hasattr(kernel, "emb_dim") else "classical"
 
 
 def _transformer_config(enc: A.TransformerEncoderConfig, D: int) -> TransformerConfig:
@@ -535,8 +503,8 @@ def _unmarked_extent(arch, c, name: str, *, count_field: str) -> tuple[float, in
 
 
 def _generative_kw(c) -> dict:
-    """Shared arguments of the generative models, which work in native time units."""
-    return {**c.kw, "time_scale": 1.0}
+    """Shared arguments of the generative models, which work in native time units: no ``time_scale``."""
+    return {k: v for k, v in c.kw.items() if k != "time_scale"}
 
 
 def _add_thin(arch, c):
@@ -893,14 +861,12 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
 MODEL_ALIASES: dict[str, str] = {"hawkes": "const_exp_hawkes"}
 """Short names accepted wherever a ``model_type`` is expected."""
 
-VALID_MODEL_TYPES: list[str] = list(MODEL_REGISTRY)
-
 
 def resolve_model_type(model_type: str) -> str:
     """Canonical ``model_type`` for a registered name or alias; raises ``ValueError`` otherwise."""
     name = MODEL_ALIASES.get(model_type, model_type)
     if name not in MODEL_REGISTRY:
-        valid = ", ".join(VALID_MODEL_TYPES + list(MODEL_ALIASES))
+        valid = ", ".join([*MODEL_REGISTRY, *MODEL_ALIASES])
         raise ValueError(f"Unknown model_type '{model_type}'. Valid choices: {valid}")
     return name
 
@@ -915,7 +881,6 @@ def register_model(
     run_name: Optional[Callable[[Any], str]] = None,
     experimental: bool = False,
     aliases: tuple = (),
-    family: Optional[str] = None,
 ):
     """Register a model class under ``model_type`` ``name``; usable as a class decorator.
 
@@ -937,10 +902,6 @@ def register_model(
         run_name: ``run_name(arch) -> str`` for default save paths. Default: ``name``.
         experimental: Mark the model as experimental.
         aliases: Further names accepted for this ``model_type``.
-        family: ``"classical"``, ``"neural"`` or ``"generative"``; ``train.py`` takes its
-            training preset from the model YAML. Default: inferred (a generative class is ``"generative"``; an
-            architecture config with an ``encoder`` field or an MLP kernel is ``"neural"``; otherwise
-            ``"classical"``).
 
     Example:
         >>> @register_model("my_poisson", description="Poisson with a custom prior")
@@ -966,9 +927,7 @@ def register_model(
             builder,
             run_name if run_name is not None else (lambda arch: name),
             experimental=experimental,
-            family=family or "",
         )
-        VALID_MODEL_TYPES.append(name)
         for alias in aliases:
             MODEL_ALIASES[alias] = name
         return model_cls

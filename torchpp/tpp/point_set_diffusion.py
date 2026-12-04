@@ -198,7 +198,6 @@ class PointSetDiffusion(GenerativeTPP):
             schedule (``abar`` is their cumulative product).
             The sampler starts from pure noise, so ``prod(alphas)`` should be 0 (the paper requires
             ``abar_T = 0``); otherwise the prior does not match the forward process.
-        time_scale: accepted for API compatibility; the model works in native units.
 
     Randomness comes from the global torch RNG.
     """
@@ -221,7 +220,6 @@ class PointSetDiffusion(GenerativeTPP):
         backbone: str = "transformer",
         window: int = 16,
         alphas: Optional[Sequence[float]] = None,
-        time_scale: float = 1.0,
         seed: Optional[int] = 42,
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
@@ -231,7 +229,7 @@ class PointSetDiffusion(GenerativeTPP):
             raise ValueError(f"mean_count must be positive, got {mean_count}.")
         if backbone not in ("transformer", "mamba", "local_attention"):
             raise ValueError(f"backbone must be 'transformer', 'mamba' or 'local_attention', got '{backbone}'.")
-        super().__init__(D=1, seed=seed, terminating=False, time_scale=time_scale, token_roles=token_roles)
+        super().__init__(D=1, seed=seed, terminating=False, token_roles=token_roles)
         self.T, self.n_max = float(max_time), int(n_max)
         if alphas is None:
             alpha_bar = alpha_bar_schedule(steps)

@@ -1,9 +1,4 @@
-"""Foundation modules: event data containers, math helpers, batching and validation.
-
-``evaluate_tpp`` and ``format_metrics`` are importable from here. They live in the evaluation layer
-above the models, so they are resolved on first access (PEP 562) and importing this package never
-imports :mod:`torchpp.tpp`.
-"""
+"""Foundation modules: event data containers, math helpers, batching, validation and the Laplace posterior."""
 
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData, DatasetStats, TokenRoles
 from torchpp.utils.math import (
@@ -22,6 +17,7 @@ from torchpp.utils.batching import (
     analyze_length_distribution,
     print_length_analysis,
 )
+from torchpp.utils.laplace import LaplacePosterior, laplace_posterior
 from torchpp.utils.validation import is_validating, set_validation, validation
 
 __all__ = [
@@ -48,28 +44,7 @@ __all__ = [
     "collate_batch_with_truncation",
     "analyze_length_distribution",
     "print_length_analysis",
-    # Evaluation
-    "evaluate_tpp",
-    "format_metrics",
+    # Uncertainty
+    "LaplacePosterior",
+    "laplace_posterior",
 ]
-
-_LAZY = {
-    "evaluate_tpp": "torchpp.evaluation",
-    "format_metrics": "torchpp.evaluation",
-}
-
-
-def __getattr__(name):
-    import importlib
-
-    module = _LAZY.get(name)
-    if module is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-    value = getattr(importlib.import_module(module), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__():
-    return sorted(set(globals()) | set(_LAZY))

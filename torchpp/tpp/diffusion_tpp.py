@@ -102,7 +102,6 @@ class DiffusionTPP(FixedCountTPP):
             zeros and is deterministic.
         iet_scale: Native-unit scale of the inter-event times (the training mean); the networks see ``gap / iet_scale``.
         min_context: Smallest number of events before a training window.
-        time_scale: Accepted for API compatibility; unused (the model works in native units).
         seed: Seed of the weight initialisation.
         terminating: Must be False.
         token_roles: As for :class:`~torchpp.tpp.base_tpp.GenerativeTPP`.
@@ -130,7 +129,6 @@ class DiffusionTPP(FixedCountTPP):
         prediction: str = "sample",
         iet_scale: float = 1.0,
         min_context: int = 1,
-        time_scale: float = 1.0,
         seed: Optional[int] = 42,
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
@@ -143,7 +141,7 @@ class DiffusionTPP(FixedCountTPP):
             raise ValueError("prediction must be 'sample' or 'mode'.")
         super().__init__(
             "DiffusionTPP", num_event_types=num_event_types, n_forecast=n_forecast, iet_scale=iet_scale,
-            min_context=min_context, time_scale=time_scale, seed=seed, terminating=terminating, token_roles=token_roles,
+            min_context=min_context, seed=seed, terminating=terminating, token_roles=token_roles,
         )
         self.hidden_size, self.num_layers = int(hidden_size), int(num_layers)
         self.generation_steps, self.prediction = int(generation_steps), prediction

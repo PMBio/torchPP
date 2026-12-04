@@ -16,8 +16,13 @@ from tqdm import tqdm
 from ..tpp.base_tpp import IntensityBasedTPP
 from ..utils.event_data import BatchedMVEventData, MVEventData, scored_event_mask
 from ..utils.cache_scope import scoped
+from ._common import (
+    MAX_SEQUENCES_PER_BATCH,
+    conditional_type_distribution,
+    next_event_log_likelihoods,
+    sequences_per_batch,
+)
 
-_COND_TYPE_INTENSITY_FLOOR = 1e-12  # as in evaluation.next_event
 _EXPANSION_ELEMENTS = 20_000_000  # rows x events x types per expansion chunk
 
 
@@ -105,25 +110,12 @@ def single_pass_batch(model, batch: BatchedMVEventData, ignore: List[int], ignor
         ci = ci * valid_mask
 
     target_type = batch.event_types[rows, cols]
-    idx = torch.arange(rows.shape[0], device=device)
-    tiny = torch.finfo(lam.dtype).tiny
-    num_floored = int((lam[idx, target_type] < tiny).sum())
-    total_ci = ci.sum(dim=1)
-    if ignore_indices:
-        log_target = torch.log(lam[idx, target_type].clamp(min=tiny))
-        log_total = torch.log(lam.sum(dim=1).clamp(min=tiny))
-        joint, time_ll, cond = log_target - total_ci, log_total - total_ci, log_target - log_total
-    else:
-        log_joint = torch.log(lam.clamp(min=tiny)) - total_ci.unsqueeze(1)
-        time_ll = torch.logsumexp(log_joint, dim=1)
-        joint = log_joint[idx, target_type]
-        cond = joint - time_ll
-    type_dist = lam / lam.sum(dim=1, keepdim=True).clamp(min=_COND_TYPE_INTENSITY_FLOOR)
+    joint, time_ll, cond, num_floored = next_event_log_likelihoods(lam, ci, target_type, bool(ignore_indices))
     return {
         "joint": joint,
         "time": time_ll,
         "cond": cond,
-        "type_dist": type_dist,
+        "type_dist": conditional_type_distribution(lam),
         "target_type": target_type,
         "num_floored": num_floored,
     }
@@ -140,20 +132,18 @@ def evaluate_single_pass(
 ):
     """Accumulate next-event metrics over whole sequences, batched by length.
 
-    A batch holds at most ``eval_batch_size`` sequences (64 when ``None``) and about 10 000 events
-    (a single longer sequence is still one batch). ``verbose`` shows a progress bar.
+    A batch holds at most ``eval_batch_size`` sequences (``MAX_SEQUENCES_PER_BATCH`` when ``None``) and about
+    ``EVENTS_PER_BATCH`` events (a single longer sequence is still one batch). ``verbose`` shows a progress bar.
     """
     order = sorted(range(len(sequences)), key=lambda i: -len(sequences[i]))
     lengths = [max(len(sequences[i]), 1) for i in order]
     out = {k: [] for k in ("joint", "time", "cond", "top1", "top5")}
     num_floored = 0
-    event_cap = 10_000
-    seq_cap = 64 if eval_batch_size is None else max(1, int(eval_batch_size))
+    seq_cap = MAX_SEQUENCES_PER_BATCH if eval_batch_size is None else max(1, int(eval_batch_size))
     groups = []
     start = 0
     while start < len(order):
-        # ~10k events per batch, as the per-prefix evaluation targets.
-        bs = max(1, min(seq_cap, event_cap // lengths[start]))
+        bs = sequences_per_batch(lengths[start], seq_cap)
         groups.append(order[start : start + bs])
         start += bs
     for idx in tqdm(groups, desc="Evaluating", disable=not verbose):

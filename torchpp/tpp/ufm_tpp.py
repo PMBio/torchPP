@@ -161,7 +161,6 @@ class UFMTPP(FixedCountTPP):
         eps_prob: Lower clamp of the mark probabilities of Eq. 8.
         position_embedding: Deviation from the paper: embed the index of the future event in the denoiser.
         min_context: Smallest context length drawn in training.
-        time_scale: Accepted for API compatibility; unused (the model works in native units).
     """
 
     def __init__(
@@ -181,7 +180,6 @@ class UFMTPP(FixedCountTPP):
         eps_prob: float = 1e-8,
         position_embedding: bool = False,
         min_context: int = 1,
-        time_scale: float = 1.0,
         seed: Optional[int] = 42,
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
@@ -196,7 +194,7 @@ class UFMTPP(FixedCountTPP):
             raise ValueError("base_rate must be 'context' or a positive float.")
         super().__init__(
             "UFMTPP", num_event_types=num_event_types, n_forecast=n_forecast, iet_scale=iet_scale,
-            min_context=min_context, time_scale=time_scale, seed=seed, terminating=terminating, token_roles=token_roles,
+            min_context=min_context, seed=seed, terminating=terminating, token_roles=token_roles,
         )
         self.steps, self.alpha = int(steps), float(alpha)
         self.base_rate = base_rate if isinstance(base_rate, str) else float(base_rate)

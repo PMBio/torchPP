@@ -26,6 +26,52 @@ def test_sequence_batch_size_formula(lengths):
     assert _common.sequence_batch_size(lengths) == max(1, min(64, 10_000 // median))
 
 
+def test_sequences_per_batch_caps_and_floors():
+    assert _common.sequences_per_batch(1) == 64
+    assert _common.sequences_per_batch(500) == 20
+    assert _common.sequences_per_batch(50_000) == 1
+    assert _common.sequences_per_batch(10, cap=3) == 3
+
+
+def test_conditional_type_distribution_normalises_and_floors():
+    lam = torch.tensor([[1.0, 3.0], [0.0, 0.0]])
+    out = _common.conditional_type_distribution(lam)
+    assert out[0].tolist() == [0.25, 0.75] and out[1].tolist() == [0.0, 0.0]
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_next_event_log_likelihoods_match_the_closed_forms(restricted):
+    lam = torch.tensor([[2.0, 1.0], [0.5, 0.0]], dtype=torch.float64)
+    ci = torch.tensor([[0.3, 0.2], [0.1, 0.0]], dtype=torch.float64)
+    target = torch.tensor([0, 0])
+    joint, time_ll, cond, floored = _common.next_event_log_likelihoods(lam, ci, target, restricted)
+    total = ci.sum(1)
+    assert floored == 0
+    assert torch.allclose(joint, torch.log(lam[[0, 1], target]) - total)
+    if restricted:
+        # the time factor is built from the retained totals; a zero intensity is floored, not -inf
+        assert torch.allclose(time_ll, torch.log(lam.sum(1)) - total)
+    else:
+        # the time factor is the logsumexp over types of log lambda_d - total Lambda
+        assert torch.allclose(time_ll[0], torch.logsumexp(torch.log(lam[0]) - total[0], 0))
+        assert torch.isfinite(time_ll).all()
+    assert torch.allclose(cond, joint - time_ll)
+
+
+def test_next_event_log_likelihoods_count_floored_targets():
+    lam = torch.tensor([[0.0, 1.0]], dtype=torch.float64)
+    ci = torch.zeros(1, 2, dtype=torch.float64)
+    joint, _, _, floored = _common.next_event_log_likelihoods(lam, ci, torch.tensor([0]), False)
+    assert floored == 1 and torch.isfinite(joint).all()
+
+
+def test_eval_on_device_can_switch_gradients_off():
+    model = create_model("poisson", D=2)
+    with _common.eval_on_device(model, "cpu", no_grad=True):
+        assert not torch.is_grad_enabled()
+    assert torch.is_grad_enabled()
+
+
 def test_target_type_mask_drops_ignored_without_touching_input():
     pred = torch.tensor([True, False, True, True])
     out = _common.target_type_mask(pred, (3,))

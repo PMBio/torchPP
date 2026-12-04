@@ -9,12 +9,12 @@ import torch
 from torchpp.data.synthetic import (
     MV_HAWKES_G,
     OMI_PROCESSES,
-    hawkes_recovery_metrics,
     omi_sequences,
     simulate_mv_hawkes,
     simulate_omi,
 )
 from torchpp.evaluation.contiguous_split import score_contiguous_split
+from torchpp.evaluation.graph_recovery import graph_recovery_metrics
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
 from helpers import const_exp_hawkes
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
@@ -192,9 +192,14 @@ def test_multivariate_rates_and_recovery_metrics():
     again = simulate_mv_hawkes(num_sequences=3, T=50.0, seed=7)
     again2 = simulate_mv_hawkes(num_sequences=3, T=50.0, seed=7)
     assert all(torch.equal(x.time_points, y.time_points) for x, y in zip(again.sequences, again2.sequences))
-    m = hawkes_recovery_metrics(MV_HAWKES_G, MV_HAWKES_G)
-    assert m == {"rel_frob": 0.0, "abs_spectral": 0.0, "precision": 1.0, "recall": 1.0}
-    m = hawkes_recovery_metrics(torch.full((3, 3), 0.2, dtype=DT), MV_HAWKES_G)
+    m = graph_recovery_metrics(MV_HAWKES_G, MV_HAWKES_G, threshold=0.05)
+    assert {k: m[k] for k in ("rel_frob", "abs_spectral", "precision", "recall")} == {
+        "rel_frob": 0.0,
+        "abs_spectral": 0.0,
+        "precision": 1.0,
+        "recall": 1.0,
+    }
+    m = graph_recovery_metrics(torch.full((3, 3), 0.2, dtype=DT), MV_HAWKES_G, threshold=0.05)
     assert m["recall"] == 1.0 and m["precision"] == pytest.approx(6 / 9) and m["rel_frob"] > 0
 
 

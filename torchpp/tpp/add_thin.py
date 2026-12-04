@@ -11,8 +11,7 @@ that were thinned away. Sequences live on ``[0, T]``; forecasting maps the windo
 ``[s, s + W]`` onto ``[0, T]`` and conditions on a GRU embedding of the history up to ``s`` (training windows use events with ``t < s``,
 sampling keeps events with ``t <= s``).
 
-Times are kept in native units, as in the reference: the HPP rate 1 is per native time unit and
-``time_scale`` is accepted for API compatibility but unused. The model is unmarked (``D = 1``)
+Times are kept in native units, as in the reference: the HPP rate 1 is per native time unit. The model is unmarked (``D = 1``)
 and belongs to the generative family (:class:`~torchpp.tpp.base_tpp.GenerativeTPP`).
 """
 
@@ -103,7 +102,6 @@ class AddThin(GenerativeTPP):
             ``W`` and the model is conditioned on a GRU history embedding.
         min_history: training/eval windows need more than this many history events (reference: 5).
         min_future: training/eval windows need more than this many future events (reference: 1).
-        time_scale: accepted for API compatibility; unused (the model works in native units).
 
     Randomness comes from the global torch RNG, as in the reference.
     """
@@ -123,13 +121,12 @@ class AddThin(GenerativeTPP):
         forecast_window: Optional[float] = None,
         min_history: int = 5,
         min_future: int = 1,
-        time_scale: float = 1.0,
         seed: Optional[int] = 42,
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
     ):
         self._check_generative_config("AddThin", terminating=terminating, num_event_types=num_event_types)
-        super().__init__(D=1, seed=seed, terminating=False, time_scale=time_scale, token_roles=token_roles)
+        super().__init__(D=1, seed=seed, terminating=False, token_roles=token_roles)
         self.T = float(max_time)
         self.n_max = int(n_max)
         self.steps = steps

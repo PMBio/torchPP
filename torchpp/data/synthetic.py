@@ -440,37 +440,6 @@ def simulate_mv_hawkes(
     return MVHawkesData(sequences=seqs, G=G, mu=mu, beta=float(beta), T=float(T))
 
 
-def hawkes_recovery_metrics(G_hat, G, *, threshold: float = 0.05) -> Dict[str, float]:
-    """Compare an estimated branching matrix with the true one.
-
-    :func:`torchpp.evaluation.graph_recovery.graph_recovery_metrics` is the general version (ranking
-    metrics, thresholds relative to the estimate, absolute-value support). This one keeps the
-    metrics of the synthetic benchmark: a signed ``G_hat > threshold`` edge set and ``abs_spectral``.
-
-    Args:
-        G_hat: Estimate ``(D, D)`` (array or tensor), ``[target, source]``.
-        G: True branching matrix, same layout.
-        threshold: Entries of ``G_hat`` above it count as predicted edges; entries of ``G`` above 0
-            are the true edges.
-
-    Returns:
-        ``rel_frob`` = ``||G_hat - G||_F / ||G||_F``; ``abs_spectral`` = ``|rho(G_hat) - rho(G)|``
-        with ``rho`` the spectral radius; ``precision`` and ``recall`` of the predicted edge set
-        (0 when its denominator is empty).
-    """
-    Gh = np.asarray(G_hat.detach().cpu() if torch.is_tensor(G_hat) else G_hat, dtype=float)
-    Gt = np.asarray(G.detach().cpu() if torch.is_tensor(G) else G, dtype=float)
-    rho = lambda M: float(max(abs(np.linalg.eigvals(M))))  # noqa: E731
-    pred, true = Gh > threshold, Gt > 0
-    tp = float((pred & true).sum())
-    return {
-        "rel_frob": float(np.linalg.norm(Gh - Gt) / np.linalg.norm(Gt)),
-        "abs_spectral": abs(rho(Gh) - rho(Gt)),
-        "precision": tp / pred.sum() if pred.sum() else 0.0,
-        "recall": tp / true.sum() if true.sum() else 0.0,
-    }
-
-
 # ---------------------------------------------------------------------------------------------
 # Independent sequences as a registered dataset
 # ---------------------------------------------------------------------------------------------

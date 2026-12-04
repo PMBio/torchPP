@@ -288,16 +288,29 @@ this clearly and add tests in `tests/models/test_terminating_values.py`.
 In your own code, you register the class with `register_model`.
 
 ```python
+import torch
+import torch.nn.functional as F
 import torchpp
+from torch import nn
 
 @torchpp.register_model("my_tpp", description="My TPP")
 class MyTPP(torchpp.IntensityBasedTPP):
-    def __init__(self, D, *, seed=None, terminating=False, time_scale=1.0,
+    def __init__(self, D, *, num_basis=8, seed=None, terminating=False, time_scale=1.0,
                  token_roles=None, ci_config=None, sampling_config=None):
         super().__init__(D, seed=seed, terminating=terminating, time_scale=time_scale,
                          token_roles=token_roles, ci_config=ci_config,
                          sampling_config=sampling_config)
-        ...
+        self.num_basis = num_basis  # a model with an architecture dataclass reads it in its layers
+        self.raw_mu = nn.Parameter(torch.zeros(D))
+
+    def _intensities_at_queries(self, query_times, ts):
+        B, Q = query_times.shape
+        return F.softplus(self.raw_mu).view(1, 1, -1).expand(B, Q, -1)
+
+    def _closed_form_ci(self, ts, T_low, T):
+        hi = self._effective_T(T, ts)
+        lo = self._effective_T(T_low, ts) if T_low is not None else 0.0
+        return F.softplus(self.raw_mu).unsqueeze(0) * (hi - lo)
 
 model = torchpp.create_model("my_tpp", D=3)
 ```
@@ -315,10 +328,10 @@ class MyTPPArch(IntensityArchConfig):
     num_basis: int = 8
 
 torchpp.register_model(
-    "my_tpp", MyTPP, config_cls=MyTPPArch,
+    "my_tpp_arch", MyTPP, config_cls=MyTPPArch,
     build=lambda arch, ctx: MyTPP(ctx.D, num_basis=arch.num_basis, **ctx.kw),
 )
-model = torchpp.create_model("my_tpp", D=3, arch={"num_basis": 16})
+model = torchpp.create_model("my_tpp_arch", D=3, arch={"num_basis": 16})
 ```
 
 The `arch:` section in YAML then accepts exactly these fields, plus the shared `seed`, `ci` and
@@ -328,34 +341,41 @@ model then works with `create_model`, with `save_model` / `load_model` (construc
 recorded automatically) and with the command line, for example
 `python train.py -c default_fit -c data/taxi model_module=my_pkg.my_tpp model_type=my_tpp
 training_preset=classical`. `model_module` is imported before the config is validated, and a
-model without a preset needs `training_preset`. `register_model(..., family="neural")` sets the
-model family; it is inferred when omitted (an `encoder` section or an MLP kernel in the arch
-config means `neural`).
+model without a preset needs `training_preset`.
 
-Inside the library, you add one entry to `MODEL_REGISTRY` in
-[`torchpp/training/registry.py`](../torchpp/training/registry.py). The entry contains the class,
-a one-line description, its architecture dataclass in
-[`torchpp/training/arch.py`](../torchpp/training/arch.py) (reuse a section such as
-`BaselineKnotsConfig` where it fits), a builder (`(arch, ctx) -> model`) and a run-name rule.
-`VALID_MODEL_TYPES`, `create_model` and the config validation are all derived from the registry.
+### A built-in model
 
-For the tests, add a small configuration of the model to `_BUILDERS` in
-[`tests/helpers.py`](../tests/helpers.py). Importing the helpers fails until every registered
-model has an entry, and the parametrized test matrix then covers the new model.
+A model that ships with the library touches these files:
 
-If the model should be selectable with the `-c model/<name>` shorthand, add
-[`configs/model/<name>.yaml`](../configs/model/) with at least the following content:
+1. [`torchpp/training/registry.py`](../torchpp/training/registry.py): one entry in `MODEL_REGISTRY`
+   with the class, a one-line description, its architecture dataclass, a builder
+   (`(arch, ctx) -> model`) and a run-name rule. `create_model`, the list of valid `model_type`
+   values and the config validation are derived from it.
+2. [`torchpp/training/arch.py`](../torchpp/training/arch.py): the architecture dataclass (reuse a
+   section such as `BaselineKnotsConfig` where it fits).
+3. [`configs/model/<name>.yaml`](../configs/model/): the `-c model/<name>` preset. It sets
+   `model_type`, the `arch:` fields and `training_preset` (`classical`, `neural` or `generative`,
+   the file in `configs/training/` that `train.py` uses), for example:
 
-```yaml
-# configs/model/my_tpp.yaml
-model_type: my_tpp
+   ```yaml
+   # configs/model/my_tpp.yaml
+   model_type: my_tpp
+   training_preset: classical
 
-arch:
-  num_basis: 8                  # the fields of the model's architecture dataclass
-```
+   arch:
+     num_basis: 8                # the fields of the model's architecture dataclass
+   ```
 
-If your model exports user-facing classes, also add them to the re-exports in
-[`torchpp/__init__.py`](../torchpp/__init__.py) and to the [API reference](./api_reference.md).
+   Where a YAML value differs from the dataclass default, add the model to `PINNED` in
+   [`tests/unit/test_preset_defaults_pinned.py`](../tests/unit/test_preset_defaults_pinned.py): the
+   test fails until the difference is declared.
+4. [`tests/helpers.py`](../tests/helpers.py): a small configuration of the model in `_BUILDERS`.
+   Importing the helpers fails until every registered model has an entry, and the parametrized
+   test matrix then covers the new model.
+5. [`torchpp/tpp/__init__.py`](../torchpp/tpp/__init__.py): export the class if it is user-facing
+   (`torchpp` re-exports everything in `torchpp.tpp.__all__`).
+6. [`docs/models.md`](./models.md) and the [API reference](./api_reference.md): a table row and the
+   signature.
 
 ## 5. Test it
 

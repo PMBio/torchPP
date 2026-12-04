@@ -8,7 +8,8 @@ import pytest
 import torch
 
 import torchpp as t
-from torchpp.data.synthetic import hawkes_recovery_metrics, simulate_mv_hawkes
+from torchpp.data.synthetic import simulate_mv_hawkes
+from torchpp.evaluation import graph_recovery_metrics
 from torchpp.modules.intensity import LowRankExpKernelModule, LowRankExpKernelParams
 from helpers import hawkes
 from torchpp.tpp.hawkes import HawkesProcess
@@ -178,7 +179,7 @@ def test_recovers_rank_two_branching_matrix():
     for _ in range(3):
         opt.step(closure)
     G_hat = model.branching_matrix().detach()
-    assert hawkes_recovery_metrics(G_hat, G)["rel_frob"] < 0.3
+    assert graph_recovery_metrics(G_hat, G)["rel_frob"] < 0.3
 
 
 def test_large_vocabulary_scales_without_dense_matrix():

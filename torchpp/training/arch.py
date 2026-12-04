@@ -726,8 +726,3 @@ def build_arch(model_type: str, values: Union[None, dict, ArchConfig] = None, pr
             return values
         values = dataclasses.asdict(values)
     return _section_build(cls, dict(values), prefix, model_type)
-
-
-def arch_dict(arch: ArchConfig) -> dict:
-    """Plain nested dict of an arch config (for checkpoints and printing)."""
-    return dataclasses.asdict(arch)

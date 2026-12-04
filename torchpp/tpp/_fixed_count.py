@@ -43,7 +43,6 @@ class FixedCountTPP(GenerativeTPP):
         n_forecast: Number of future events ``N`` generated per draw and used as the training target.
         iet_scale: Native-unit scale of the inter-event times (the training mean).
         min_context: Smallest context length used in training.
-        time_scale: Accepted for API compatibility; unused (the model works in native units).
         seed: As for :class:`~torchpp.tpp.base_tpp.GenerativeTPP`.
         terminating: Must be False.
         token_roles: As for :class:`~torchpp.tpp.base_tpp.GenerativeTPP`.
@@ -63,7 +62,6 @@ class FixedCountTPP(GenerativeTPP):
         n_forecast: int,
         iet_scale: float,
         min_context: int,
-        time_scale: float,
         seed: Optional[int],
         terminating: bool,
         token_roles: Optional[TokenRoles],
@@ -73,7 +71,7 @@ class FixedCountTPP(GenerativeTPP):
             raise ValueError("n_forecast and min_context must be at least 1.")
         if not iet_scale > 0:
             raise ValueError(f"iet_scale must be positive, got {iet_scale}.")
-        super().__init__(D=num_event_types, seed=seed, terminating=False, time_scale=time_scale, token_roles=token_roles)
+        super().__init__(D=num_event_types, seed=seed, terminating=False, token_roles=token_roles)
         self.n_forecast, self.min_context = int(n_forecast), int(min_context)
         self.iet_scale = float(iet_scale)
 

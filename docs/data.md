@@ -469,8 +469,9 @@ score = mnll - seq.true_nll_per_event("test")
 of a 3-type Hawkes process with `mu = 0.1`, a branching matrix `G` of spectral radius 0.6
 (`G[target, source]`, kernel `G beta exp(-beta t)`, `beta = 1`) and the true parameters, using the
 exact cluster construction. The stationary rate vector is `(I - G)^{-1} mu`.
-`hawkes_recovery_metrics(G_hat, G)` returns `rel_frob`, `abs_spectral` (spectral radii) and the
-precision and recall of the edges `G_hat > 0.05` against `G > 0`.
+`torchpp.evaluation.graph_recovery_metrics(G_hat, G, threshold=0.05)` returns `rel_frob`, `abs_spectral`
+(difference of the spectral radii) and the precision and recall of the edges `|G_hat| > 0.05` against `|G| > 0`,
+among other scores.
 
 ### Synthetic datasets for train.py
 

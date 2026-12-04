@@ -33,7 +33,7 @@ def create_model(
     """Instantiate a TPP model by name.
 
     Args:
-        model_type:     One of the strings in ``VALID_MODEL_TYPES``.
+        model_type:     A key of :data:`~torchpp.training.registry.MODEL_REGISTRY` or an alias.
         D:              Number of event types (dimension).
         arch:           Architecture of this model type (see :mod:`torchpp.training.arch`):
                         its config dataclass or a nested dict of its fields, e.g.

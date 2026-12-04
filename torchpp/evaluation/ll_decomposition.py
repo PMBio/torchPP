@@ -23,8 +23,8 @@ import torch
 from ..tpp.base_tpp import AutoregressiveTPP
 from ..utils.compile_utils import unwrap_compiled
 from ._common import (
-    EvalNoGrad,
     _build_prediction_items,
+    eval_on_device,
     item_batch_size,
     iter_item_batches,
     resolve_device,
@@ -195,7 +195,7 @@ def ll_decomposition(
 
     ll_joint, ll_time = np.zeros(n), np.zeros(n)
     bs = item_batch_size(items, batch_size)
-    with EvalNoGrad(model):
+    with eval_on_device(model, device, no_grad=True):
         for lo, hi, batch, t, m, _ in iter_item_batches(model, items, bs, device):
             joint = model.density_joint(t, batch, log=True).double()  # (B, D)
             ll_joint[lo:hi] = joint.gather(1, m[:, None]).squeeze(1).cpu().numpy()
@@ -218,7 +218,7 @@ def ll_decomposition(
             ids = nonempty[lo : lo + bsz]
             batch = BatchedMVEventData(mv_events=[sequences[i] for i in ids]).to(device)
             last = torch.stack([sequences[i].time_points[-1] for i in ids]).to(device, batch.time_points.dtype)
-            with EvalNoGrad(model):
+            with eval_on_device(model, device, no_grad=True):
                 full = model.likelihood(batch).double().cpu().numpy()
                 events = model.likelihood(batch, T=last).double().cpu().numpy()
             total_ll += float(full.sum())

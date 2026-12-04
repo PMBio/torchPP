@@ -422,13 +422,12 @@ class EditTPP(GenerativeTPP):
         ema_power: float = 2 / 3,
         per_sequence_mean: bool = True,
         eval_seed: int = 0,
-        time_scale: float = 1.0,
         seed: Optional[int] = 42,
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
     ):
         self._check_generative_config("EditTPP", terminating=terminating, num_event_types=num_event_types)
-        super().__init__(D=1, seed=seed, terminating=False, time_scale=time_scale, token_roles=token_roles)
+        super().__init__(D=1, seed=seed, terminating=False, token_roles=token_roles)
         self.T = float(T)
         self.delta = float(delta) * self.T
         self.noise_rate = float(noise_rate)

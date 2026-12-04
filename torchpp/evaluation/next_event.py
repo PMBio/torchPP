@@ -20,7 +20,11 @@ from ..utils.intensity_grid import IntensityGrid
 from ._common import (
     _build_prediction_items,
     iter_sequence_likelihood,
+    COND_TYPE_INTENSITY_FLOOR,
+    conditional_type_distribution,
     eval_on_device,
+    item_batch_size,
+    next_event_log_likelihoods,
     predictive_ci_config,
     uses_strict_history,
 )
@@ -31,7 +35,6 @@ from .single_pass import evaluate_single_pass, single_pass_is_faster, supports_s
 # density is a CIConfig knob now: pass ``grid_points_per_unit_time=None`` to let the
 # model resolve it from ``model.ci_config.grid_points_per_unit_time``.
 _EVAL_SNAP_ATOL = 1e-8  # snap a query time within this of t_last onto t_last
-_COND_TYPE_INTENSITY_FLOOR = 1e-12  # floor on the conditional-type-distribution divisor
 
 
 @scoped
@@ -127,8 +130,7 @@ def evaluate_at_time(
     survival = torch.exp(-total_ci)  # (B, 1)
     pdf = intensity * survival  # (B, D)
     cdf = 1 - survival.squeeze(1)  # (B,)
-    total_intensity = intensity.sum(dim=1, keepdim=True).clamp(min=_COND_TYPE_INTENSITY_FLOOR)  # (B, 1)
-    cond_type_dist = intensity / total_intensity  # (B, D)
+    cond_type_dist = conditional_type_distribution(intensity)  # (B, D)
 
     result = {
         "intensity": intensity,
@@ -399,12 +401,7 @@ def _evaluate_items(
     # =========================================================================
     # Step 2: Determine batch size
     # =========================================================================
-    if eval_batch_size is None:
-        median_hist_len = np.median([item["history_length"] for item in items_to_eval])
-        # Conservative heuristic targeting ~10K total events per batch.
-        target_total_events = 10_000
-        eval_batch_size = max(4, int(target_total_events / max(median_hist_len, 1)))
-        eval_batch_size = min(eval_batch_size, 512)
+    eval_batch_size = item_batch_size(items_to_eval, eval_batch_size)
 
     # =========================================================================
     # Step 3: Evaluate in batches
@@ -507,34 +504,17 @@ def _evaluate_items(
                 type_intensity_at_t = eval_result["intensity"]  # (B, D) — ignored cols = 0
                 type_distribution_at_t = eval_result["cond_type_dist"]  # (B, D) — for conditional accuracy
 
-                tiny = torch.finfo(type_intensity_at_t.dtype).tiny
-
-                # Diagnostic: events the model assigned below-tiny intensity (intensity-specific).
-                num_floored_intensity += int((type_intensity_at_t[batch_indices, target_type] < tiny).sum())
-
-                # --- Universal LLs via the predictive contract (family-agnostic) ---
+                # Universal LLs via the predictive contract (family-agnostic):
                 # density_joint(log=True) = log λ_d(T) − Λ_total(T); the time-marginal and
                 # conditional-mark LLs follow by the exact mark-axis identities (logsumexp /
-                # subtraction).  ``ignore_indices`` restricts the process to the retained types
-                # — an intensity-specific operation — so that path reduces the ignore-masked
-                # intensity/CI from ``evaluate_at_time`` instead of the full-support contract.
-                if ignore_indices:
-                    total_ci = eval_result["ci"].sum(dim=1)  # (B,) over retained types
-                    log_target = torch.log(type_intensity_at_t[batch_indices, target_type].clamp(min=tiny))
-                    log_total = torch.log(type_intensity_at_t.sum(dim=1).clamp(min=tiny))
-                    batch_joint_ll = log_target - total_ci
-                    batch_time_ll = log_total - total_ci
-                    batch_cond_ll = log_target - log_total
-                else:
-                    # density_joint(log=True) = log λ_d(T) − Λ_total(T): reuse the intensity + CI
-                    # ``evaluate_at_time`` already computed (identical clamp/global-CI semantics to
-                    # IntensityBasedTPP.density_joint), avoiding a second forward pass.
-                    total_ci = eval_result["ci"].sum(dim=1)  # (B,)
-                    log_joint = torch.log(type_intensity_at_t.clamp(min=tiny)) - total_ci.unsqueeze(1)  # (B, D)
-                    log_time = torch.logsumexp(log_joint, dim=1)  # (B,) = density_time(log=True)
-                    batch_joint_ll = log_joint[batch_indices, target_type]
-                    batch_time_ll = log_time
-                    batch_cond_ll = batch_joint_ll - log_time  # = prob_mark_given_time(log=True)[target]
+                # subtraction). ``ignore_indices`` restricts the process to the retained types
+                # (an intensity-specific operation), so the ignore-masked intensity and CI from
+                # ``evaluate_at_time`` are reduced instead of the full-support contract.
+                # Events the model assigned below-tiny intensity are counted as a diagnostic.
+                batch_joint_ll, batch_time_ll, batch_cond_ll, n_floored = next_event_log_likelihoods(
+                    type_intensity_at_t, eval_result["ci"], target_type, bool(ignore_indices)
+                )
+                num_floored_intensity += n_floored
 
                 if compute_marginals:
                     mean_time_pred = eval_result["mean_time"]  # (B,)

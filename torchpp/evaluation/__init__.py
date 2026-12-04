@@ -15,8 +15,8 @@ that only needs arrays belongs in a module of its own without a ``tpp`` import. 
 * :mod:`~torchpp.evaluation.stats`: :func:`auroc` ``(labels, scores)``, the one implementation.
 * :mod:`~torchpp.evaluation.protocols`: metrics of other papers, for reproduction only.
 
-The function ``ll_decomposition`` is exported from :mod:`torchpp` and from its module
-:mod:`torchpp.evaluation.ll_decomposition`, not from this package, so that the module name is not shadowed.
+The function ``ll_decomposition`` is imported from its module :mod:`torchpp.evaluation.ll_decomposition`,
+not from this package, so that the module name is not shadowed.
 """
 
 from torchpp.evaluation.next_event import evaluate_at_time, evaluate_tpp, format_metrics

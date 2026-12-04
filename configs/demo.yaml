@@ -6,7 +6,7 @@
 # Copy it and edit, or stack other presets on top (later wins). Schema and docstrings:
 # torchpp/training/config.py and torchpp/training/arch.py.
 
-model_type: const_exp_hawkes   # one of VALID_MODEL_TYPES (docs/models.md); alias: hawkes
+model_type: const_exp_hawkes   # one of the registered models (docs/models.md); alias: hawkes
 device: auto                   # auto | cpu | cuda | cuda:<index>
 model_module: null             # module imported first, to register your own model_type (e.g. my_pkg.model)
 

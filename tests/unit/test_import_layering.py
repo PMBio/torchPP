@@ -45,29 +45,6 @@ def test_subpackage_imports_first_with_stub_root(module):
     assert res.returncode == 0, res.stderr[-2000:]
 
 
-def test_utils_lazy_evaluation_names():
-    code = """
-        import importlib, sys, types
-        root = types.ModuleType("torchpp")
-        root.__path__ = [%r]
-        sys.modules["torchpp"] = root
-        import torchpp.utils as u
-        assert "torchpp.tpp" not in sys.modules
-        assert "evaluate_tpp" in dir(u)
-        from torchpp.utils import evaluate_tpp, format_metrics
-        import torchpp.evaluation as ev
-        assert evaluate_tpp is ev.evaluate_tpp and format_metrics is ev.format_metrics
-        try:
-            u.nonexistent
-        except AttributeError:
-            pass
-        else:
-            raise SystemExit("missing AttributeError")
-    """ % str(ROOT)
-    res = _run(code)
-    assert res.returncode == 0, res.stderr[-2000:]
-
-
 def test_data_layer_does_not_import_training():
     code = f"""
         import importlib, sys, types

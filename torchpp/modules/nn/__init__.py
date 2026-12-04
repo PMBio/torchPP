@@ -13,13 +13,14 @@ from torchpp.modules.nn.heads import (
     PoissonHead,
     FullyNNHead,
     RMTPPHead,
-    SharedSlopeHead,
     SAHPHead,
     ScaledSoftplus,
     SplineHead,
     THPHead,
 )
+from torchpp.modules.nn.lognormal_mixture import LogNormalMixtureDistribution
 from torchpp.modules.nn.s2p2 import S2P2Encoder, S2P2Head
+from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from torchpp.modules.nn.transformer import Transformer, TransformerConfig, TransformerEncoder
 
 __all__ = [
@@ -35,7 +36,6 @@ __all__ = [
     "LogLinearHead",
     "FullyNNHead",
     "RMTPPHead",
-    "SharedSlopeHead",
     "SplineHead",
     "PiecewiseConstantHead",
     "MLPHead",
@@ -49,4 +49,7 @@ __all__ = [
     "S2P2Head",
     "ANHNEncoder",
     "ANHNHead",
+    "MambaEncoder",
+    "LocalAttentionEncoder",
+    "LogNormalMixtureDistribution",
 ]

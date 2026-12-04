@@ -9,7 +9,7 @@ Covers:
   - Type coercion and nested dataclass construction
   - device="auto" resolution
   - arch.seed=None randomisation
-  - model_type validation against VALID_MODEL_TYPES
+  - model_type validation against MODEL_REGISTRY
   - Unknown key rejection
   - StandaloneEvalConfig loading
   - Every real config preset file can be parsed without error (schema compatibility)
@@ -24,7 +24,6 @@ from omegaconf import MissingMandatoryValue, OmegaConf
 
 from torchpp.training.arch import IntensityArchConfig, SplineBaselineSplineKernelArchConfig
 from torchpp.training.config import (
-    VALID_MODEL_TYPES,
     BatchingConfig,
     CompileConfig,
     EvalConfig,
@@ -35,6 +34,7 @@ from torchpp.training.config import (
     TrainingConfig,
     WandbConfig,
 )
+from torchpp.training.registry import MODEL_REGISTRY
 from torchpp.training.config_utils import (
     ConfigError,
     _dataclass_to_omegaconf,
@@ -464,8 +464,8 @@ def test_model_preset_loads_cleanly(model_preset: str):
     """Every model config preset must load without error alongside default_fit."""
     argv = ["-c", "default_fit", "-c", model_preset]
     cfg = load_config(FitConfig, argv=argv, configs_dir=CONFIGS_DIR)
-    assert cfg.model_type in VALID_MODEL_TYPES, (
-        f"{model_preset} sets model_type='{cfg.model_type}' which is not in VALID_MODEL_TYPES"
+    assert cfg.model_type in MODEL_REGISTRY, (
+        f"{model_preset} sets model_type='{cfg.model_type}' which is not in MODEL_REGISTRY"
     )
 
 
@@ -541,28 +541,25 @@ def test_every_shipped_preset_loads(preset: str):
 
 
 # ---------------------------------------------------------------------------
-# VALID_MODEL_TYPES completeness
+# MODEL_REGISTRY completeness
 # ---------------------------------------------------------------------------
 
 
 class TestValidModelTypes:
     def test_all_model_presets_in_valid_types(self):
-        """Every model/*.yaml that sets model_type must be in VALID_MODEL_TYPES."""
+        """Every model/*.yaml that sets model_type must be in MODEL_REGISTRY."""
         missing = []
         for preset_path in (CONFIGS_DIR / "model").glob("*.yaml"):
             raw = OmegaConf.load(preset_path)
             model_type = OmegaConf.select(raw, "model_type", default=None)
-            if model_type is not None and model_type not in VALID_MODEL_TYPES:
+            if model_type is not None and model_type not in MODEL_REGISTRY:
                 missing.append(f"{preset_path.name}: model_type={model_type!r}")
         assert not missing, (
-            "The following model presets have model_type values not in VALID_MODEL_TYPES:\n" + "\n".join(missing)
+            "The following model presets have model_type values not in MODEL_REGISTRY:\n" + "\n".join(missing)
         )
 
-    def test_valid_model_types_no_duplicates(self):
-        assert len(VALID_MODEL_TYPES) == len(set(VALID_MODEL_TYPES)), "VALID_MODEL_TYPES contains duplicates"
-
-    def test_valid_model_types_non_empty(self):
-        assert len(VALID_MODEL_TYPES) > 0
+    def test_model_registry_non_empty(self):
+        assert len(MODEL_REGISTRY) > 0
 
 
 # ---------------------------------------------------------------------------

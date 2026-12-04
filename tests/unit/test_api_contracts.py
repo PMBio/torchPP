@@ -14,7 +14,7 @@ from torchpp.tpp.base_tpp import CIConfig, SamplingConfig
 from torchpp.training import create_model, load_model, register_model, save_model
 from torchpp.training.config import FitConfig
 from torchpp.training.config_utils import ConfigError, load_config
-from torchpp.training.registry import MODEL_ALIASES, MODEL_REGISTRY, VALID_MODEL_TYPES
+from torchpp.training.registry import MODEL_ALIASES, MODEL_REGISTRY
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 _LOG_METHODS = (
@@ -119,7 +119,6 @@ def registered_model():
 
     yield TmpPoisson
     MODEL_REGISTRY.pop("tmp_registered_poisson")
-    VALID_MODEL_TYPES.remove("tmp_registered_poisson")
     MODEL_ALIASES.pop("tmp_alias")
 
 
@@ -169,5 +168,3 @@ def test_model_module_registers_a_model_for_the_cli(tmp_path, monkeypatch):
         assert cfg.model_type == "tmp_cli_poisson"
     finally:
         MODEL_REGISTRY.pop("tmp_cli_poisson", None)
-        if "tmp_cli_poisson" in VALID_MODEL_TYPES:
-            VALID_MODEL_TYPES.remove("tmp_cli_poisson")

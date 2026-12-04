@@ -11,7 +11,7 @@ from dataclasses import replace
 
 import torch
 
-from torchpp.training.config import VALID_MODEL_TYPES
+from torchpp.training.registry import MODEL_REGISTRY
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData
 from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.baseline import (
@@ -285,7 +285,7 @@ GENERATIVE_MODEL_TYPES = {"add_thin", "eventflow", "edit_tpp", "point_set_diffus
 # The full registry minus the generative family. Any other model added to the registry is
 # automatically exercised (``_BUILDERS`` below must grow a matching entry for every registered
 # type, generative ones included; importing this module fails on a missing type).
-MODEL_TYPES = [m for m in VALID_MODEL_TYPES if m not in GENERATIVE_MODEL_TYPES]
+MODEL_TYPES = [m for m in MODEL_REGISTRY if m not in GENERATIVE_MODEL_TYPES]
 
 # Contract archetypes: a representative model per distinct base-class branch.
 # Relation/shape contracts run over THIS set instead of the full model fan;
@@ -516,7 +516,7 @@ _BUILDERS = {
         num_event_types=d, n_forecast=3, hidden_size=8, generation_steps=3, seed=s, terminating=t,
     ),
 }
-assert set(_BUILDERS) == set(VALID_MODEL_TYPES), sorted(set(VALID_MODEL_TYPES) ^ set(_BUILDERS))
+assert set(_BUILDERS) == set(MODEL_REGISTRY), sorted(set(MODEL_REGISTRY) ^ set(_BUILDERS))
 
 
 def create_model(model_type: str, d: int = D, seed: int = SEED, terminating: bool = False):

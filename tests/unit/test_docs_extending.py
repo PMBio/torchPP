@@ -93,3 +93,17 @@ def test_kernel_recipe_evaluates_and_samples():
     for mode in ("inversion", "thinning"):
         sample = model.sample(_sequences(1)[0], num_steps=5, rng=0, sampling_config=SamplingConfig(mode=mode))
         assert len(sample.times) == 5 and all(torch.isfinite(t).all() for t in sample.times)
+
+
+def test_registration_examples_register_and_build_through_create_model():
+    ns: dict = {}
+    try:
+        exec(_block("@torchpp.register_model(\"my_tpp\""), ns)
+        assert type(ns["model"]).__name__ == "MyTPP" and ns["model"].D == 3
+        exec(_block("class MyTPPArch"), ns)
+        assert ns["model"].D == 3 and MODEL_REGISTRY["my_tpp_arch"].config_cls is ns["MyTPPArch"]
+        metrics = evaluate_tpp(ns["model"], _sequences())
+        assert metrics["num_predictions"] > 0
+    finally:
+        MODEL_REGISTRY.pop("my_tpp", None)
+        MODEL_REGISTRY.pop("my_tpp_arch", None)

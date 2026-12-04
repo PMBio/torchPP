@@ -216,7 +216,7 @@ def _early_stopping_step(
     return best_val_ll, False, early_stop_counter, False
 
 
-def make_scheduler(optim: torch.optim.Optimizer, training) -> torch.optim.lr_scheduler.LRScheduler:
+def _make_scheduler(optim: torch.optim.Optimizer, training) -> torch.optim.lr_scheduler.LRScheduler:
     """Learning-rate schedule from a :class:`~torchpp.training.config.TrainingConfig`.
 
     ``scheduler_type``: ``step``, ``cosine``, ``linear_warmup_cosine`` or ``none``.
@@ -439,7 +439,7 @@ def _train_loop(
         lr=config.training.learning_rate,
         weight_decay=config.training.weight_decay,
     )
-    scheduler = make_scheduler(optim, config.training)
+    scheduler = _make_scheduler(optim, config.training)
 
     st = _LoopState(model, config, opts, test_events, "adamw")
     lbl, sign = st.lbl, st.sign

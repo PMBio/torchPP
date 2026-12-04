@@ -68,3 +68,9 @@ def test_non_finite_inputs_raise():
 def test_metrics_are_plain_floats():
     m = graph_recovery_metrics(np.array([[0.0, 0.3], [0.1, 0.0]]), np.array([[0.0, 1.0], [0.0, 0.0]]), threshold=0.05)
     assert all(type(v) is float for v in m.values())
+
+
+def test_abs_spectral_is_the_difference_of_spectral_radii():
+    At = np.diag([0.5, 0.2])
+    m = graph_recovery_metrics(np.diag([0.8, 0.1]), At)
+    assert m["abs_spectral"] == pytest.approx(0.3)

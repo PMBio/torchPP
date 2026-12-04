@@ -330,7 +330,7 @@ def load_dataset_stats(
 # ---------------------------------------------------------------------------
 
 
-def collate_batch(mv_l: list[MVEventData]) -> BatchedMVEventData:
+def _collate_batch(mv_l: list[MVEventData]) -> BatchedMVEventData:
     """Standard collate function without truncation."""
     if not mv_l:
         return BatchedMVEventData([], [])
@@ -344,7 +344,7 @@ def make_collate_fns(batching: BatchingConfig, seed: int, has_origin: bool = Fal
     generator seeded with ``seed``; validation keeps a fixed crop.
     """
     if batching.max_sequence_length is None:
-        return collate_batch, collate_batch
+        return _collate_batch, _collate_batch
     check_truncation(batching.truncation_strategy, has_origin)
     kw = dict(max_length=batching.max_sequence_length, truncation_strategy=batching.truncation_strategy)
     collate_val = functools.partial(collate_batch_with_truncation, **kw, seed=seed)

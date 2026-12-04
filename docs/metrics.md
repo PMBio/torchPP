@@ -204,10 +204,11 @@ there are no exact ties). A Poisson process and IntensityFree are fitted for 200
 all sequences.
 
 ```python
-import torchpp as tpp
+from torchpp.evaluation import dataset_tie_report
+from torchpp.evaluation.ll_decomposition import ll_decomposition
 
-print(tpp.dataset_tie_report(sequences, gap_thresholds=(0.0, 1e-3))["near_zero"][0]["fraction"])  # 0.349
-r = tpp.ll_decomposition(model, sequences, gap_thresholds=(0.0, 1e-3))
+print(dataset_tie_report(sequences, gap_thresholds=(0.0, 1e-3))["near_zero"][0]["fraction"])  # 0.349
+r = ll_decomposition(model, sequences, gap_thresholds=(0.0, 1e-3))
 near = r["near_zero"][0]
 print(r["ll_per_event"], near["share_ll"], near["mean_ll"], near["mean_ll_rest"], near["ll_per_event_excluding"])
 ```

@@ -85,7 +85,8 @@ def graph_recovery_metrics(
         ``2p / (1 + p)`` with ``p`` the edge density); ``f1``, ``precision``, ``recall`` at ``threshold``; ``hamming`` (number of entries where the
         predicted and true supports differ); ``hamming_frac`` (that count over the scored
         entries); ``rel_frob`` = ``||A_hat - A_true||_F / ||A_true||_F`` over all entries (``nan``
-        for a zero ``A_true``); ``threshold`` (the one used).
+        for a zero ``A_true``); ``abs_spectral`` = ``|rho(A_hat) - rho(A_true)|`` with ``rho`` the
+        spectral radius of the signed matrix, over all entries; ``threshold`` (the one used).
     """
     Ah, At, keep = _flatten(A_hat, A_true, ignore_diagonal)
     score, label = np.abs(Ah)[keep], (np.abs(At) > true_threshold)[keep]
@@ -103,6 +104,7 @@ def graph_recovery_metrics(
     else:
         best_f1 = float("nan")
     nt = np.linalg.norm(At)
+    rho = lambda M: float(max(abs(np.linalg.eigvals(M))))  # noqa: E731
     return {
         "auroc": auroc(label, score),
         "auprc": auprc(label, score),
@@ -113,5 +115,6 @@ def graph_recovery_metrics(
         "hamming": float((pred != label).sum()),
         "hamming_frac": float((pred != label).mean()) if label.size else float("nan"),
         "rel_frob": float(np.linalg.norm(Ah - At) / nt) if nt > 0 else float("nan"),
+        "abs_spectral": abs(rho(Ah) - rho(At)),
         "threshold": float(threshold),
     }

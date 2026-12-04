@@ -5,14 +5,12 @@ to the source, where every class and function has its full docstring. The concep
 in [Notation](./notation.md), [Architecture](./architecture.md) and [Models](./models.md).
 
 The symbols in the block below are re-exported from the package root. All other symbols are
-imported from their subpackage, for example `from torchpp.training import default_fit_config`.
+imported from their subpackage, for example `from torchpp.evaluation import auroc` or `from torchpp.training import MODEL_REGISTRY`.
 
 ```python
 from torchpp import (
-    # data containers and batching
+    # data containers
     MVEventData, BatchedMVEventData, DatasetStats, TokenRoles,
-    BucketBatchSampler, TruncationStrategy, collate_batch_with_truncation,
-    analyze_length_distribution, print_length_analysis,
     # base classes and configs
     TemporalPointProcess, AutoregressiveTPP, IntensityBasedTPP, DensityBasedTPP, GenerativeTPP,
     BaselineTPP, HawkesProcess, NeuralTPP,
@@ -22,17 +20,12 @@ from torchpp import (
     # models with their own intensity or density
     IntensityFreeProcess, QuantileTPP, AttNHPProcess, ANHNProcess,
     # model registry, training, checkpoints
-    create_model, register_model, MODEL_REGISTRY, MODEL_ALIASES, VALID_MODEL_TYPES,
-    fit, FitResult, save_model, load_model,
+    create_model, register_model, fit, FitResult, default_fit_config, save_model, load_model,
     # evaluation and input checks
-    evaluate_tpp, forecast_samples, forecast_metrics, gof_time_rescaling, mark_calibration, ll_decomposition, dataset_tie_report,
-    graph_recovery_metrics, laplace_posterior, auroc, auprc, crps_fair, score_contiguous_split, set_validation, validation, is_validating,
+    evaluate_tpp, forecast_samples, forecast_metrics, gof_time_rescaling, mark_calibration,
+    set_validation, validation, is_validating,
     # datasets
-    TPPDataset, BenchmarkDataset,
-)
-from torchpp.data import (
-    EventTableDataset, sequences_from_dataframe, sequences_from_records, sequences_to_dataframe,
-    split_sequences, save_sequences, load_sequences,
+    TPPDataset, BenchmarkDataset, sequences_from_dataframe, split_sequences,
 )
 ```
 
@@ -166,12 +159,12 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   without touching the global RNG. The descriptive run name is `model.run_name`, and
   `model.model_type` and `model.arch_config` record how the model was built. To use saved
   weights, call `load_model`, or build the model and call `model.load_state_dict(...)`.
-- **`MODEL_REGISTRY`**, **`MODEL_ALIASES`**, **`VALID_MODEL_TYPES`**, `resolve_model_type(name)`
+- **`MODEL_REGISTRY`**, **`MODEL_ALIASES`**, `resolve_model_type(name)`
   ([`registry.py`](../torchpp/training/registry.py)): one `ModelSpec` per `model_type`, with
-  the class, description, builder, run-name rule, experimental flag and training `family`
-  (`classical`, `neural` or `generative`). `hawkes` is an alias of
-  `const_exp_hawkes`.
-- **`register_model(name, cls=None, *, build=None, description='', run_name=None, experimental=False, aliases=(), family=None)`**:
+  the class, description, arch config, builder, run-name rule and experimental flag.
+  `hawkes` is an alias of `const_exp_hawkes`. The valid `model_type` values are the keys of
+  `MODEL_REGISTRY`.
+- **`register_model(name, cls=None, *, build=None, description='', run_name=None, experimental=False, aliases=())`**:
   adds your own model to the registry and can also be used as a class decorator. The model then
   works with `create_model`, checkpoints and the command line (`model_module=<module>`).
 - **`fit(model, train, val=None, config=None, *, device=None, wandb_run=None, profiler=None, checkpoint_path=None, resume=False, checkpoint_freq=0, verbose=False, validate_every_step=False, seed=None) -> FitResult`**
@@ -219,6 +212,8 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 - Dataset registry ([`data/registry.py`](../torchpp/data/registry.py)):
   `register_dataset(name)` (class decorator), `load_split(dataset_type, cfg, root, split)`,
   `get_data_root()` (`$TORCHPPDATA`, default `~/data/torchpp`).
+- Also in `torchpp.training`: `FitConfig`, `ArchConfig`, `build_arch`, `MODEL_REGISTRY`, `MODEL_ALIASES`,
+  `fit_hawkes_em`. `register_objective` and `ObjectiveSpec` are in `torchpp.tpp`.
 
 ## `torchpp.data`: datasets
 
@@ -260,8 +255,6 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
     earlier events.
   - `simulate_mv_hawkes(*, num_sequences=200, T=200.0, G=None, mu=None, beta=1.0, seed=0) -> MVHawkesData`:
     exponential-kernel Hawkes sequences with a known branching matrix `G` (`[target, source]`).
-  - `hawkes_recovery_metrics(G_hat, G, *, threshold=0.05) -> dict[str, float]`: `rel_frob`,
-    `abs_spectral`, `precision` and `recall` of an estimated branching matrix.
 
 ## `torchpp.utils`: data containers, batching, evaluation
 
@@ -311,7 +304,7 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   [Metrics → Goodness of fit and calibration](./metrics.md#goodness-of-fit-and-calibration).
 - **`ll_decomposition(model, sequences, *, gap_thresholds=(0.0, 1e-3), mean_gap=None, return_per_event=False, batch_size=None, device=None) -> dict`**
   and **`dataset_tie_report(sequences, *, gap_thresholds=(0.0, 1e-3)) -> dict`**
-  ([`ll_decomposition.py`](../torchpp/evaluation/ll_decomposition.py), also exported from `torchpp`):
+  ([`ll_decomposition.py`](../torchpp/evaluation/ll_decomposition.py); `from torchpp.evaluation.ll_decomposition import ll_decomposition`, `dataset_tie_report` also from `torchpp.evaluation`):
   per-event log-likelihood contributions grouped by the gap to the previous event (ties and
   near-zero gaps), and the data-only tie statistics. Keys in
   [Metrics → Ties and where the log-likelihood comes from](./metrics.md#ties-and-where-the-log-likelihood-comes-from).
@@ -328,6 +321,19 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 - `evaluate_at_time(model, T, ts, ignored_types=None, compute_marginals=True, integrate_marginal_via_grid=True, grid_points_per_unit_time=None) -> dict`:
   the predictive quantities of an intensity model at time `T`.
 - `format_metrics(metrics, prefix='') -> str`.
+- `graph_recovery_metrics(A_hat, A_true, *, ignore_diagonal=False, threshold=None, true_threshold=0.0) -> dict`
+  (`from torchpp.evaluation import graph_recovery_metrics`): scores a recovered `(D, D)` interaction matrix
+  (`[target, source]`) against the true one: `auroc`, `auprc`, `best_f1`, `f1`, `precision`, `recall`,
+  `hamming`, `hamming_frac`, `rel_frob`, `abs_spectral` (difference of the spectral radii) and the
+  `threshold` used.
+- Also in `torchpp.evaluation`: `auroc(labels, scores)`, `auprc(labels, scores)`, `crps_fair`,
+  `ks_statistic`, `ks_pvalue`, `pce`, `expected_calibration_error`, `score_contiguous_split`,
+  `ForecastRecord`.
+
+[`laplace.py`](../torchpp/utils/laplace.py)
+
+- `laplace_posterior(model, sequences, ...)` and `LaplacePosterior` (`from torchpp.utils import ...`):
+  Gaussian approximation of the posterior of a fitted parametric model. See [Uncertainty](./uncertainty.md).
 
 [`validation.py`](../torchpp/utils/validation.py)
 
@@ -378,6 +384,6 @@ composite Hawkes models.
   methods must be finite at `params = 0`. `ScaledSoftplus(num_marks, threshold=20.0)` is the
   per-type scaled softplus used by THP, SAHP, NHP and AttNHP.
 - Intensity heads for `NeuralTPP(encoder, head)`: `PoissonHead`,
-  `LogLinearHead`, `FullyNNHead(n_in, num_event_types, n_hidden=32)`, `RMTPPHead(n_in, num_event_types, w_init=0.1)`, `SharedSlopeHead(n_in, num_event_types, w_init=0.1)` (per-type rates with one shared slope), `SplineHead`, `PiecewiseConstantHead`,
+  `LogLinearHead`, `FullyNNHead(n_in, num_event_types, n_hidden=32)`, `RMTPPHead(n_in, num_event_types, w_init=0.1)`, `SplineHead`, `PiecewiseConstantHead`,
   `MLPHead`, `THPHead`, `SAHPHead`, `CTLSTMHead`.
 

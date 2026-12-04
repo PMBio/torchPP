@@ -28,8 +28,8 @@ import torch
 from ..tpp.base_tpp import IntensityBasedTPP
 from ..utils.compile_utils import unwrap_compiled
 from ._common import (
-    EvalNoGrad,
     _build_prediction_items,
+    eval_on_device,
     item_batch_size,
     iter_item_batches,
     resolve_device,
@@ -296,7 +296,7 @@ def gof_time_rescaling(
     cols_t = torch.as_tensor(cols, device=device)
     bs = item_batch_size(items, batch_size)
     cfg = model._predictive_ci_config() if is_intensity else None
-    with EvalNoGrad(model):
+    with eval_on_device(model, device, no_grad=True):
         for lo, hi, batch, t, _, t_last in iter_item_batches(model, items, bs, device):
             c = None
             if is_intensity and (not plain or want_ci):
@@ -535,7 +535,7 @@ def mark_calibration(
     stats = _MarkStats(model.D, num_bins)
     marg = _MarkStats(model.D, num_bins) if marginal else None
     bs = item_batch_size(items, batch_size)
-    with EvalNoGrad(model):
+    with eval_on_device(model, device, no_grad=True):
         for _, _, batch, t, m, _ in iter_item_batches(model, items, bs, device):
             target = m.cpu().numpy()
             stats.update(_restrict(model.prob_mark_given_time(t, batch, log=False), keep_t).cpu().numpy(), target, keep)

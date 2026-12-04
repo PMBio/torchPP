@@ -255,7 +255,7 @@ The table below lists a selection of the models.
 is built the same way.
 
 All 45 types are defined in the model registry (`torchpp/training/registry.py`,
-`VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
+`MODEL_REGISTRY`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 
 ## Datasets
@@ -286,7 +286,7 @@ pytest tests/unit tests/contract -q           # fast
 pytest tests/ -k "poisson and not neural"     # the model matrix, scoped to one model
 ```
 
-The model tests are parametrized over `VALID_MODEL_TYPES`. The full matrix takes a while, so we
+The model tests are parametrized over `MODEL_REGISTRY`. The full matrix takes a while, so we
 recommend scoping it with `-k`. See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 
 ## Layout

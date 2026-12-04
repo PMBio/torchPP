@@ -321,7 +321,6 @@ class EventFlow(GenerativeTPP):
         seed: Optional[int] = 42,
         terminating: bool = False,
         token_roles: Optional[TokenRoles] = None,
-        time_scale: Optional[float] = None,
     ):
         self._check_generative_config(
             "EventFlow",
@@ -337,8 +336,7 @@ class EventFlow(GenerativeTPP):
             raise ValueError(f"train_target must be one of {TRAIN_TARGETS}, got {train_target!r}")
         if horizon is not None and not 0 < 2 * horizon < t_max:
             raise ValueError(f"need 0 < 2 * horizon < t_max, got horizon={horizon}, t_max={t_max}")
-        # The model's time unit: normalise(t) = t / time_scale - 1 with time_scale = T / 2. The
-        # ``time_scale`` argument is accepted for API compatibility and ignored.
+        # The model's time unit: normalise(t) = t / time_scale - 1 with time_scale = T / 2.
         super().__init__(D=1, seed=seed, terminating=False, time_scale=t_max / 2.0, token_roles=token_roles)
         self.t_max, self.horizon, self.n_max = float(t_max), horizon, int(n_max)
         self.forecasting = horizon is not None

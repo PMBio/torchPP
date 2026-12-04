@@ -207,8 +207,3 @@ def test_dataset_tie_report_values():
     assert [g["fraction"] for g in r["near_zero"]] == [pytest.approx(2 / 5), pytest.approx(1.0)]
     clean = dataset_tie_report([seq([1.0, 2.0], [0, 0])])
     assert clean["max_tie_group"] == 1 and clean["tie_fraction"] == 0.0
-
-
-def test_exported_at_top_level():
-    assert t.ll_decomposition is ll_decomposition and t.dataset_tie_report is dataset_tie_report
-    assert {"ll_decomposition", "dataset_tie_report"} <= set(t.__all__)

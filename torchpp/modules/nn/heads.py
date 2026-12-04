@@ -240,30 +240,6 @@ class FullyNNHead(IntensityHead):
         return (a * torch.tanh(bd) * (1.0 - torch.tanh(params) * torch.tanh(params + bd))).sum(-1) + c * dt
 
 
-class SharedSlopeHead(IntensityHead):
-    """Per-type log-linear rates with one shared slope: ``lambda_d(tau) = exp(v_d . h + b_d + w tau)``.
-
-    A variant of :class:`RMTPPHead` in which the history sets one log-rate per type instead of
-    a ground rate and a type softmax. The cumulative intensity is closed form.
-    """
-
-    closed_form = True
-
-    def __init__(self, n_in: int, num_event_types: int, w_init: float = 0.1):
-        super().__init__(n_in, num_event_types)
-        self.linear = nn.Linear(n_in, num_event_types)
-        self.w = nn.Parameter(torch.tensor(float(w_init)))
-
-    def forward(self, h: torch.Tensor) -> torch.Tensor:
-        return self.linear(h)  # (..., D) log-rates at tau = 0
-
-    def intensity(self, params: torch.Tensor, tau: torch.Tensor) -> torch.Tensor:
-        return torch.exp(params + self.w.to(params.dtype) * tau.unsqueeze(-1))
-
-    def integral(self, params: torch.Tensor, t_lo: torch.Tensor, t_hi: torch.Tensor) -> torch.Tensor:
-        return loglinear_cumulative_intensity(params, self.w.to(params.dtype).expand_as(params), t_hi - t_lo)
-
-
 class _KnotHead(IntensityHead):
     """Shared parts of the spline and piecewise-constant heads: ``K`` heights per type."""
 
