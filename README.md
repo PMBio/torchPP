@@ -22,7 +22,7 @@ they can be compared directly.
 - **One interface for 45 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
   (THP, SAHP, NHP, AttNHP, RMTPP, FullyNN, IntensityFree, an experimental neural-ODE TPP, an experimental state-space TPP (S2P2), an experimental attentive Hawkes network (ANHN)) and
   experimental generative models (Add-Thin, EventFlow, EdiTPP, Point Set Diffusion for unmarked data;
-  UFM-TPP and a diffusion TPP for marked fixed-count forecasts, HYPRO for reweighting a fitted model's continuations; no likelihood) share the calls for intensity, likelihood and sampling. Intensity-based and
+  UFM-TPP and a diffusion TPP for marked fixed-count forecasts, no likelihood; HYPRO, for Python use, reweights a fitted model's continuations) share the calls for intensity, likelihood and sampling. Intensity-based and
   density-based models sit behind the same interface.
 - **Composable and exact.** `HawkesProcess(baseline, kernel, D, link=...)` and
   `NeuralTPP(encoder, head)` combine any baseline with any kernel and any encoder with any
