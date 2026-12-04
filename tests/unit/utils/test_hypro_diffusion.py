@@ -355,7 +355,7 @@ def test_hypro_keeps_large_absolute_times():
     assert m.predict(h, 5.0).times.tolist() == [shift + 2.0, shift + 3.0]
 
 
-@pytest.mark.parametrize("alpha", [0.0, 1.0, 1.5])
+@pytest.mark.parametrize("alpha", [0.0, 1.0, 1.5, 1 - 1e-8, 1e-50])
 def test_diffusion_rejects_alpha_outside_open_unit_interval(alpha):
     with pytest.raises(ValueError, match="alpha"):
         Diffusion(2, 2, alpha=alpha)

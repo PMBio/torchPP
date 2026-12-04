@@ -168,9 +168,10 @@ def test_detpp_hand_computed_hotpp_loss_and_calibration():
 def test_detpp_probs_modes():
     m = DeTPP(2, 3, hidden=4)
     h = _periodic(5, D=2)
-    p = m.predict(h, 1.0)
-    m.probs = "sigmoid"
     q = m.predict(h, 1.0)
+    assert m.probs == "sigmoid" and np.all((q.probs > 0) & (q.probs < 1))
+    m.probs = "odds"
+    p = m.predict(h, 1.0)
     assert np.allclose(np.log(p.probs), np.log(q.probs / (1 - q.probs)), atol=1e-5)
 
 

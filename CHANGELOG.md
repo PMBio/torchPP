@@ -382,7 +382,8 @@
   `verbose` on the single-pass path.
 - Trained forecasters (`NextK`, `DeTPP`, `Diffusion`, `Hypro`) keep absolute event times in float64,
   so predictions are correct for large timestamps; `Hypro` hands its base the float64 history unchanged; `fit_forecaster` without `val_seqs` keeps the
-  last state; `Diffusion` rejects `alpha=1`.
+  last state; `Diffusion` rejects an `alpha` that is 0 or 1 at the precision of its schedule buffer (an alpha
+  within about 6e-8 of 1 rounds to 1 in float32 and gave NaN forecasts).
 - Benchmark: summary tables show the number of finite values behind each mean (`n=`, and
   `<metric>_n` in `summary.csv`); `paired_comparison` raises when one model name has runs with
   different settings, tuning state or code versions; tuning nested architecture fields

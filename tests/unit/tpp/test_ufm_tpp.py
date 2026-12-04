@@ -416,7 +416,8 @@ def test_training_recovers_a_context_dependent_target():
 # ------------------------------------------------------------- reproduction metrics
 def test_metrics_by_hand():
     pred, true = np.array([[1.0, 2.0], [3.0, 0.0]]), np.array([[1.0, 4.0], [0.0, 0.0]])
-    assert fcm.rmse_x(pred, true) == pytest.approx(math.sqrt((4.0 + 9.0) / 2))
+    # per-forecast RMSE over events, averaged over forecasts: sqrt(4/2) and sqrt(9/2)
+    assert fcm.rmse_x(pred, true) == pytest.approx((math.sqrt(2.0) + math.sqrt(4.5)) / 2)
     assert fcm.smape(pred, true) == pytest.approx(100 * np.mean([0.0, 2 * 2 / 6, 2.0, 0.0]))
     pt, tt = np.array([[0, 0, 1], [2, 2, 2]]), np.array([[0, 1, 1], [0, 1, 2]])
     # counts: pred [[2,1,0],[0,0,3]], true [[1,2,0],[1,1,1]]; squared diffs mean per row: 2/3 and 6/3
@@ -443,3 +444,13 @@ def test_fixed_count_scores_runs_end_to_end_and_is_seed_deterministic():
     assert a == fcm.fixed_count_scores(m, seqs, n=4, num_samples=3, seed=0)
     with pytest.raises(ValueError):
         fcm.fixed_count_scores(m, seqs[-1:], n=4)
+
+
+def test_rmse_x_is_per_event_scale():
+    rng = np.random.default_rng(0)
+    d = rng.exponential(size=(50, 1))
+    pred1, true1 = d, np.zeros_like(d)
+    # N identical copies of each error: the metric does not grow with N
+    predn, truen = np.repeat(pred1, 20, axis=1), np.zeros((50, 20))
+    assert fcm.rmse_x(predn, truen) == pytest.approx(fcm.rmse_x(pred1, true1))
+    assert fcm.rmse_x(pred1, true1) == pytest.approx(np.abs(d).mean())

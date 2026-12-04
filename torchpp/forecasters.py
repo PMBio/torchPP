@@ -245,14 +245,14 @@ class DeTPP(_Forecaster):
         select: ``"threshold"`` returns the heads above their threshold, ``"all"`` returns all ``k`` heads (OTD with
             ``otd_steps`` above the thresholded count needs this). With ``"threshold"``, at least the most probable
             head is returned.
-        probs: ``"odds"`` returns ``exp(presence logit)`` as ``HorizonPrediction.probs`` like HoTPP's
-            ``PRESENCE_PROB`` (T-mAP then ranks by label score plus the presence logit), ``"sigmoid"`` returns the
-            presence probability.
+        probs: ``"sigmoid"`` returns the presence probability ``sigmoid(presence logit)`` as
+            ``HorizonPrediction.probs``, equal to HoTPP's ``PRESENCE_PROB`` (T-mAP then ranks by label score plus
+            the log presence probability). ``"odds"`` returns ``exp(presence logit)``, the unbounded odds.
     """
 
     def __init__(self, num_types: int, k: int, *, horizon: Optional[float] = None, hidden: int = 32,
                  num_layers: int = 1, match_weights: Optional[Dict[str, float]] = None, momentum: float = 0.1,
-                 select: str = "threshold", probs: str = "odds"):
+                 select: str = "threshold", probs: str = "sigmoid"):
         super().__init__(num_types, k, 2 + num_types, hidden=hidden, num_layers=num_layers)
         if select not in ("threshold", "all"):
             raise ValueError("select must be 'threshold' or 'all'.")
@@ -508,6 +508,8 @@ class Diffusion(_Forecaster):
                                                                              categorical_noise)
         self.dim = 1 + hidden
         a = torch.full((1 + generation_steps,), float(alpha))
+        if not 0 < float(a[1]) < 1:
+            raise ValueError(f"alpha={alpha} is not in (0, 1) at the precision of the schedule buffer.")
         a[0] = 1.0
         self.register_buffer("alpha", a)
         self.register_buffer("alpha_prods", a.cumprod(0))

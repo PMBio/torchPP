@@ -5,8 +5,9 @@ Sequence Forecasting", ICML 2024) as used by X. Shou ("Unified Flow Matching for
 Forecasting", arXiv:2508.04843, 2025): forecast the next ``N`` events after a context and compare the
 predicted and true inter-event times and marks at aligned positions. They are NOT part of TorchPP's
 headline forecast metrics (:mod:`torchpp.evaluation.forecast`, which score a time window), and they have not been
-checked against the published tables. The formulas are those of the CDiff paper, appendix A.3 (Eqs. 25-27) and
-section 5.3; the optimal transport distance (OTD) is not implemented.
+checked against the published tables. The formulas are those of the CDiff paper, appendix A.3 (Eq. 27) and
+section 5.3, with RMSE_x averaged as in the CDiff reference code (see :func:`rmse_x`); the optimal transport
+distance (OTD) is not implemented.
 
 Shapes: ``M`` forecasts, ``N`` events per forecast, ``S`` samples per forecast, ``D`` event types.
 """
@@ -40,12 +41,15 @@ def inter_event_times(times: np.ndarray, t_context_end: np.ndarray) -> np.ndarra
 
 
 def rmse_x(pred: np.ndarray, true: np.ndarray) -> float:
-    """``sqrt(1/M sum_j ||x_j - xhat_j||_2^2)`` over inter-event times ``(M, N)`` (CDiff Eq. 25).
+    """``1/M sum_j sqrt(1/N sum_i (x_ji - xhat_ji)^2)`` over inter-event times ``(M, N)``.
 
-    The squared norm is a sum over the ``N`` events, so the value grows with ``sqrt(N)``.
+    The mean over forecasts of the per-forecast root mean square error over the ``N`` events, as computed by the
+    CDiff reference code (``time_rmse_tensor``) and tabulated in the CDiff and UFM-TPP papers. The value does not
+    grow with ``N``. CDiff Eq. 25 as printed, ``sqrt(1/M sum_j sum_i d^2)``, differs: it grows with ``sqrt(N)``
+    and is not on the scale of the published tables.
     """
     d = np.asarray(pred, dtype=np.float64) - np.asarray(true, dtype=np.float64)
-    return float(np.sqrt((d**2).sum(-1).mean()))
+    return float(np.sqrt((d**2).mean(-1)).mean())
 
 
 def smape(pred: np.ndarray, true: np.ndarray) -> float:
