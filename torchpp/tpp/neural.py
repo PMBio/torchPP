@@ -10,17 +10,20 @@ Class hierarchy
 NeuralTPP
     Any :class:`~torchpp.modules.nn.encoder.SequenceEncoder` plus any
     :class:`~torchpp.modules.nn.heads.IntensityHead`; implements every intensity hook once.
-    The named models are fixed encoder/head pairs: ``NeuralPoissonProcess``,
-    ``NeuralLogLinearProcess``, ``NeuralSplineProcess``, ``NeuralPiecewiseConstantProcess``,
-    ``NeuralMLPProcess``, ``THPProcess``, ``SAHPProcess`` (transformer encoder), ``NHPProcess``
-    (continuous-time LSTM encoder) and ``RMTPPProcess`` (GRU encoder).
+    A named model (``thp``, ``nhp``, ``rmtpp``, ``neural_spline``, ...) is such a pairing, which
+    :func:`~torchpp.training.model_factory.create_model` builds from its ``model_type``.
+
+ANHNProcess
+    A ``NeuralTPP`` whose intensity sums pairwise terms over the past events; it implements the
+    intensity hooks itself.
 
 AttNHPProcess
     Its attention depends on the query time, so the intensity cannot be written as a head of
     a per-event state; it implements the intensity hooks itself.
 
 IntensityFreeProcess
-    Models the inter-event-time density directly (a ``DensityBasedTPP``).
+    Models the inter-event-time density directly (a ``DensityBasedTPP``); ``QuantileTPP`` swaps
+    the log-normal mixture for a quantile function.
 
 Both families share a private encoder mixin (``_NeuralEncoderMixin``): the encoder, the
 per-call parameter cache and the causal lookup of the parameters valid at a query time.
@@ -62,33 +65,15 @@ from ..utils.cache_scope import cache_scope, cached
 from ..utils.event_data import BatchedMVEventData, MVEventData, TokenRoles, single_batch
 from .base_tpp import CIConfig, DensityBasedTPP, IntensityBasedTPP, SamplingConfig
 from .objectives import ObjectiveSpec
-from ..modules.nn.encoder import SequenceEncoder, ContTimeLSTMEncoder, ODEEncoder
+from ..modules.nn.encoder import SequenceEncoder
 from ..modules.nn.attnhp import AttNHPEncoder
-from ..modules.nn.s2p2 import S2P2Encoder, S2P2Head
 from ..modules.nn.anhn import ANHNEncoder, ANHNHead
 from ..modules.nn.rq_quantile import RQSplineQuantileDistribution, rq_spline_params
-from ..modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from ..modules.nn.lognormal_mixture import (
     LogNormalMixtureDistribution,
     clamp_preserve_gradients,
 )
-
-from ..modules.nn.transformer import TransformerConfig, TransformerEncoder
-from ..modules.nn.heads import (
-    CTLSTMHead,
-    FullyNNHead,
-    IntensityHead,
-    LogLinearHead,
-    MLPHead,
-    ODEHead,
-    PiecewiseConstantHead,
-    PoissonHead,
-    RMTPPHead,
-    SAHPHead,
-    ScaledSoftplus,
-    SplineHead,
-    THPHead,
-)
+from ..modules.nn.heads import IntensityHead, ScaledSoftplus
 
 
 # ---------------------------------------------------------------------------
@@ -108,17 +93,6 @@ _LOG_SCALE_MAX = 3.0
 # ---------------------------------------------------------------------------
 # Abstract base
 # ---------------------------------------------------------------------------
-
-
-def _resolve_transformer_config(config: Optional[TransformerConfig], D: Optional[int]) -> TransformerConfig:
-    """``config`` as given, or a default ``TransformerConfig`` for ``D`` event types."""
-    if config is None:
-        if D is None:
-            raise TypeError("Pass `config` (a TransformerConfig) or `D` (the number of event types).")
-        return TransformerConfig(num_event_types=D)
-    if D is not None and D != config.num_event_types:
-        raise ValueError(f"D={D} does not match config.num_event_types={config.num_event_types}.")
-    return config
 
 
 def _gather_cols(full: torch.Tensor, col: torch.Tensor) -> torch.Tensor:
@@ -461,9 +435,8 @@ class NeuralTPP(_EncoderIntensityTPP):
             and the encoder's number of event types.
 
     The caller builds the encoder and head, so their initial weights come from the RNG at that
-    point; build them inside :func:`torchpp.utils.seeding.seeded_init` for reproducible weights.
-    The named models (:class:`NeuralSplineProcess`, :class:`THPProcess`, …) build both under
-    their ``seed``.
+    point; build them inside :func:`torchpp.utils.seeding.seeded_init` for reproducible weights
+    (:func:`~torchpp.training.model_factory.create_model` does, under its ``seed``).
     """
 
     def __init__(
@@ -580,234 +553,6 @@ class NeuralTPP(_EncoderIntensityTPP):
         if not self.head.has_regularization:
             return super()._regularization(ts)
         return self.head.regularization(self._full_params_cached(self._scaled_ts(ts)))
-
-
-class _TransformerHeadTPP(NeuralTPP):
-    """Base of the named transformer models: the shared transformer encoder plus one head."""
-
-    def __init__(self, D, config, make_head, *, token_roles=None, **kwargs):
-        config = _resolve_transformer_config(config, D)
-        # Encoder before head: the order of the RNG draws defines the initial weights.
-        encoder = TransformerEncoder(config, has_origin=token_roles is not None and token_roles.has_origin)
-        super().__init__(encoder, make_head(config), token_roles=token_roles, **kwargs)
-        self.config = config
-
-
-class NeuralPoissonProcess(_TransformerHeadTPP):
-    """Neural TPP with a constant rate on each interval: ``lambda_d = softplus(W h_i)_d``.
-
-    The cumulative intensity is ``lambda_d (t - t_i)`` (closed form).
-    """
-
-    def __init__(
-        self,
-        D: Optional[int] = None,
-        *,
-        config: Optional[TransformerConfig] = None,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            D, config, lambda c: PoissonHead(c.n_embd, c.num_event_types),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-class NeuralLogLinearProcess(_TransformerHeadTPP):
-    """Neural TPP with a log-linear rate on each interval: ``lambda_d(tau) = exp(a_d + b_d tau)``.
-
-    ``(a, b)`` come from the encoder state; the cumulative intensity is closed form.
-    """
-
-    def __init__(
-        self,
-        D: Optional[int] = None,
-        *,
-        config: Optional[TransformerConfig] = None,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            D, config, lambda c: LogLinearHead(c.n_embd, c.num_event_types),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-class NeuralSplineProcess(_TransformerHeadTPP):
-    """Neural TPP whose intensity is a linear spline in the time since the last event.
-
-    A causal transformer encodes the history up to event :math:`i`; a linear head maps the
-    encoding to :math:`K` non-negative knot heights :math:`h_{d,1..K}` per event type. Between
-    event :math:`i` and the next, with :math:`\\tau = t - t_i`,
-
-    .. math:: \\lambda_d(t) = \\operatorname{interp}(\\tau;\\, x_{1..K},\\, h_{d,1..K}),
-
-    a piecewise-linear curve through the knots :math:`x_1 = 0 < \\dots < x_K`, constant after
-    :math:`x_K`. Its cumulative intensity is the exact trapezoidal integral, so the likelihood
-    needs no quadrature.
-
-    Args:
-        D: Number of event types (alternative to ``config``).
-        config: Transformer encoder configuration; ``config.num_event_types`` must equal ``D``.
-        num_bins: Number of knots :math:`K`.
-        knot_gaps: The ``K-1`` gaps between consecutive knots, starting at 0, in the internal
-            time unit. ``None`` places the knots uniformly on ``[0, t_max]``.
-        t_max: Extent of the knots when ``knot_gaps`` is ``None``.
-        spline_smoothness_reg: Weight of a penalty on second differences of the knot heights.
-        terminating: Each event type occurs at most once per sequence.
-        dataset_stats: Accepted for a uniform constructor; not used by this model.
-    """
-
-    def __init__(
-        self,
-        D: Optional[int] = None,
-        *,
-        config: Optional[TransformerConfig] = None,
-        num_bins: int = 5,
-        knot_gaps: Optional[torch.Tensor] = None,
-        t_max: float = 1.0,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-        dataset_stats=None,
-        spline_smoothness_reg: float = 0.0,
-    ):
-        super().__init__(
-            D, config,
-            lambda c: SplineHead(
-                c.n_embd, c.num_event_types, num_bins=num_bins, knot_gaps=knot_gaps, t_max=t_max,
-                smoothness_reg=spline_smoothness_reg,
-            ),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-class NeuralPiecewiseConstantProcess(_TransformerHeadTPP):
-    """Neural TPP whose intensity is a step function in the time since the last event.
-
-    Like :class:`NeuralSplineProcess`, with height :math:`h_{d,k}` on :math:`[x_k, x_{k+1})`
-    instead of linear interpolation. Same arguments, without the smoothness penalty.
-    """
-
-    def __init__(
-        self,
-        D: Optional[int] = None,
-        *,
-        config: Optional[TransformerConfig] = None,
-        num_bins: int = 5,
-        knot_gaps: Optional[torch.Tensor] = None,
-        t_max: float = 1.0,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-        dataset_stats=None,
-    ):
-        super().__init__(
-            D, config,
-            lambda c: PiecewiseConstantHead(c.n_embd, c.num_event_types, num_bins=num_bins, knot_gaps=knot_gaps, t_max=t_max),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-class THPProcess(_TransformerHeadTPP):
-    """Transformer Hawkes Process (Zuo et al., ICML 2020) on the shared TorchPP transformer.
-
-    ``lambda_d(t) = softplus_beta(w_d tau + (W h_i)_d + b_d)`` with per-type ``w``, ``b`` and a
-    learnable per-type softplus scale. No closed form: integrated per interval with the
-    trapezoidal rule.
-    """
-
-    def __init__(
-        self,
-        D: Optional[int] = None,
-        *,
-        config: Optional[TransformerConfig] = None,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            D, config, lambda c: THPHead(c.n_embd, c.num_event_types),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-class SAHPProcess(_TransformerHeadTPP):
-    """Self-Attentive Hawkes Process (Zhang et al., ICML 2020) on the shared TorchPP transformer.
-
-    ``lambda_d(t) = softplus_beta(mu_d + (eta_d - mu_d) exp(-gamma_d tau))`` with
-    ``mu, eta = GELU(W h_i)`` and ``gamma = softplus(W h_i)``. Integrated numerically.
-    """
-
-    def __init__(
-        self,
-        D: Optional[int] = None,
-        *,
-        config: Optional[TransformerConfig] = None,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            D, config, lambda c: SAHPHead(c.n_embd, c.num_event_types),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-class NeuralMLPProcess(_TransformerHeadTPP):
-    """Neural TPP with an MLP intensity: ``lambda(t) = softplus_beta(MLP([h_i ; sin_enc(tau)]))``.
-
-    The most flexible head; integrated numerically with randomised trapezoid nodes.
-    """
-
-    def __init__(
-        self,
-        D: Optional[int] = None,
-        *,
-        config: Optional[TransformerConfig] = None,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-        n_hidden: int = 128,
-        n_layers: int = 2,
-        time_emb_dim: int | None = None,
-    ):
-        super().__init__(
-            D, config,
-            lambda c: MLPHead(c.n_embd, c.num_event_types, n_hidden=n_hidden, n_layers=n_layers, time_emb_dim=time_emb_dim),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
 
 
 # ===========================================================================
@@ -1440,113 +1185,6 @@ class QuantileTPP(IntensityFreeProcess):
 
 
 # ===========================================================================
-# Neural Hawkes Process (Mei & Eisner, NeurIPS 2017)
-# ===========================================================================
-
-
-class NHPProcess(NeuralTPP):
-    """Neural Hawkes Process (Mei & Eisner, 2017): a continuous-time LSTM self-modulating intensity.
-
-    A :class:`ContTimeLSTMEncoder` gives the right-limit state ``(c, c_bar, delta, o)`` after each
-    event; :class:`~torchpp.modules.nn.heads.CTLSTMHead` decays it to the query time and applies
-    ``softplus_beta(W h(t))``. Integrated numerically per interval with the trapezoidal rule.
-    With an origin the encoder runs a ``<bos>`` event through the cell at time 0 (see
-    :class:`ContTimeLSTMEncoder`), so the intensity before the first event decays from that state.
-    """
-
-    def __init__(
-        self,
-        encoder: ContTimeLSTMEncoder,
-        *,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            encoder,
-            CTLSTMHead(encoder.hidden_dim, encoder.num_event_types),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-
-class RMTPPProcess(NeuralTPP):
-    """Recurrent Marked Temporal Point Process (Du et al., 2016).
-
-    A :class:`~torchpp.modules.nn.encoder.GRUEncoder` summarises the history from the event
-    types and log inter-event times (the paper uses a plain RNN). After event :math:`i`
-    the next event's time follows the ground intensity and its type a softmax:
-
-    .. math:: \\lambda_d(t) = p(d \\mid h_i)\\,\\exp(v^\\top h_i + b + w\\,(t - t_i)),
-              \\quad p(d \\mid h_i) = \\operatorname{softmax}(V h_i + c)_d,
-
-    with one learnable scalar :math:`w` (:class:`~torchpp.modules.nn.heads.RMTPPHead`). The
-    cumulative intensity is closed form.
-
-    Args:
-        encoder: A :class:`GRUEncoder` (or any encoder with the same output width).
-        w_init: Initial value of the time slope ``w``.
-    """
-
-    def __init__(
-        self,
-        encoder: SequenceEncoder,
-        *,
-        w_init: float = 0.1,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            encoder,
-            RMTPPHead(encoder.n_embd, encoder.num_event_types, w_init=w_init),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-class FullyNNProcess(NeuralTPP):
-    """FullyNN, marked variant (Omi, Ueda & Aihara, NeurIPS 2019).
-
-    A :class:`~torchpp.modules.nn.encoder.GRUEncoder` summarises the history. The cumulative
-    intensity after event :math:`i` is :math:`\\Lambda_d(\\tau) = \\Phi_d(h_i, \\tau) - \\Phi_d(h_i, 0)`
-    with :math:`\\Phi_d` a one-hidden-layer network that is increasing in :math:`\\tau`
-    (:class:`~torchpp.modules.nn.heads.FullyNNHead`); the intensity is its derivative. The
-    cumulative intensity is closed form.
-
-    Args:
-        encoder: A :class:`GRUEncoder` (or any encoder with the same output width).
-        n_hidden: Width of the monotone network per type.
-    """
-
-    def __init__(
-        self,
-        encoder: SequenceEncoder,
-        *,
-        n_hidden: int = 32,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            encoder,
-            FullyNNHead(encoder.n_embd, encoder.num_event_types, n_hidden=n_hidden),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-# ===========================================================================
 # Attentive Neural Hawkes Process (Yang et al., ICLR 2022)
 # ===========================================================================
 
@@ -1657,151 +1295,6 @@ class AttNHPProcess(_EncoderIntensityTPP):
         if L == 0:
             return torch.zeros(B, 0, self.D, device=ts.time_points.device)
         return self._lambda_at_queries(ts, ts.time_points)  # (B, L, D)
-
-
-# ===========================================================================
-# Neural-ODE TPP: latent state flowing between events, GRU jump at events
-# ===========================================================================
-
-
-class ODETPPProcess(NeuralTPP):
-    """Neural-ODE temporal point process: a latent state that flows between events and jumps at them.
-
-    An :class:`~torchpp.modules.nn.encoder.ODEEncoder` gives the right-limit state after each event;
-    :class:`~torchpp.modules.nn.heads.ODEHead` flows it (the encoder's RK4 flow) to the query time and
-    reads out ``softplus_beta(readout(h(t)))``. Integrated numerically per interval with the
-    trapezoidal rule. The intensity is continuous inside an interval and jumps at events.
-    """
-
-    def __init__(
-        self,
-        encoder: ODEEncoder,
-        *,
-        readout: str = "linear",
-        readout_hidden: int = 64,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        head = ODEHead(
-            encoder.hidden_dim, encoder.num_event_types, readout=readout, readout_hidden=readout_hidden
-        )
-        super().__init__(
-            encoder, head,
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-# ===========================================================================
-# State-space point process (Chang et al., NeurIPS 2025)
-# ===========================================================================
-
-
-class S2P2Process(NeuralTPP):
-    """State-space point process (S2P2; Chang et al., NeurIPS 2025): deep latent linear Hawkes layers.
-
-    An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder` gives the right-limit states of a stack of
-    linear state-space layers after each event; :class:`~torchpp.modules.nn.s2p2.S2P2Head` evolves
-    them in closed form to the query time, applies the stack to the left limits and reads out
-    ``softplus_beta(W u(t))``. Integrated numerically per interval with the trapezoidal rule on 20
-    fixed nodes in training and evaluation (the paper and its code use random Monte-Carlo nodes);
-    ``create_model("s2p2", ...)`` sets 100 nodes instead. The intensity is continuous inside an
-    interval and jumps at events.
-
-    Args:
-        encoder: An :class:`~torchpp.modules.nn.s2p2.S2P2Encoder`.
-        bias: Bias of the readout.
-    """
-
-    def __init__(
-        self,
-        encoder: S2P2Encoder,
-        *,
-        bias: bool = True,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        head = S2P2Head(encoder.n_embd, encoder.hidden_dim, encoder.num_event_types, bias=bias)
-        super().__init__(
-            encoder, head,
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-# ===========================================================================
-# Linear-cost causal encoders with the THP intensity head
-# ===========================================================================
-
-
-class MambaHawkesProcess(NeuralTPP):
-    """Mamba Hawkes Process (Dai et al., 2024): a selective state-space encoder and the THP intensity.
-
-    A :class:`~torchpp.modules.nn.sequence_encoders.MambaEncoder` runs selective state-space layers over the
-    event-type embeddings, with the inter-event time as the step size (``delta_mode="time"``). After event
-    ``i`` the intensity is ``lambda_d(t) = softplus_beta(alpha_d (t - t_i) + (W h_i)_d + b_d)``
-    (:class:`~torchpp.modules.nn.heads.THPHead`). Integrated numerically per interval with the trapezoidal
-    rule (the paper uses Monte Carlo). Cost is linear in the sequence length. By default the step size has a learned
-    floor so that simultaneous events enter the state (``delta_floor``). The paper's adaptive variant (A-MHP) scales the step with a
-    learned gate; ``delta_mode="time_selective"`` is a simpler gate of that kind, not the paper's exact one.
-
-    Args:
-        encoder: A :class:`~torchpp.modules.nn.sequence_encoders.MambaEncoder`.
-    """
-
-    def __init__(
-        self,
-        encoder: MambaEncoder,
-        *,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            encoder, THPHead(encoder.n_embd, encoder.num_event_types),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
-
-
-class LocalTHPProcess(NeuralTPP):
-    """Transformer Hawkes intensity on a sliding-window attention encoder.
-
-    Like :class:`THPProcess`, but each event attends only to the ``window`` events before it
-    (:class:`~torchpp.modules.nn.sequence_encoders.LocalAttentionEncoder`): time and memory are linear in the
-    sequence length.
-
-    Args:
-        encoder: A :class:`~torchpp.modules.nn.sequence_encoders.LocalAttentionEncoder`.
-    """
-
-    def __init__(
-        self,
-        encoder: LocalAttentionEncoder,
-        *,
-        terminating: bool = False,
-        seed: Optional[int] = None,
-        time_scale: float = 1.0,
-        token_roles: Optional[TokenRoles] = None,
-        ci_config: Optional[CIConfig] = None,
-        sampling_config: Optional[SamplingConfig] = None,
-    ):
-        super().__init__(
-            encoder, THPHead(encoder.n_embd, encoder.num_event_types),
-            terminating=terminating, seed=seed, time_scale=time_scale, token_roles=token_roles,
-            ci_config=ci_config, sampling_config=sampling_config,
-        )
 
 
 # ===========================================================================

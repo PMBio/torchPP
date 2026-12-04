@@ -4,7 +4,6 @@ import pytest
 import torch
 
 import torchpp as tpp
-from torchpp.tpp.hawkes import InhibitiveHawkesProcess
 
 D = 3
 CLOSED_FORM = [
@@ -69,7 +68,7 @@ def test_native_units(model_type):
     m1, mc = _model(model_type), _model(model_type, time_scale=c)
     mc.load_state_dict(m1.state_dict())
     mc.time_scale.fill_(c)
-    rate = not isinstance(m1, InhibitiveHawkesProcess)
+    rate = getattr(m1, "is_additive", True)
     f = c if rate else 1.0
     t = torch.tensor([0.0, 0.3, 1.7], dtype=torch.float64)
     with torch.no_grad():

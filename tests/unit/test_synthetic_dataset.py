@@ -13,7 +13,7 @@ from torchpp.data.synthetic import (
     true_ll_per_event,
 )
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
-from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
+from helpers import const_exp_hawkes
 from torchpp.data.registry import DATASET_REGISTRY, load_split
 from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import TokenRoles
@@ -23,7 +23,7 @@ DT = torch.float64
 
 def _model(mu, G, beta, *, has_origin):
     D = len(mu)
-    return ConstBaselineExpKernelHawkesProcess(
+    return const_exp_hawkes(
         D=D,
         baseline_params=ConstantBaselineParams(mu=torch.as_tensor(mu, dtype=DT)),
         kernel_params=ExpKernelParams(

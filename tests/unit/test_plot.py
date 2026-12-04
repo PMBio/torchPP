@@ -17,6 +17,7 @@ import torchpp as tpp  # noqa: E402
 from torchpp import plot  # noqa: E402
 from torchpp.data.synthetic import simulate_mv_hawkes  # noqa: E402
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams  # noqa: E402
+from helpers import const_exp_hawkes  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -31,7 +32,7 @@ def data():
 
 @pytest.fixture(scope="module")
 def hawkes(data):
-    m = tpp.ConstBaselineExpKernelHawkesProcess(
+    m = const_exp_hawkes(
         D=2,
         baseline_params=ConstantBaselineParams(mu=torch.tensor(data.mu, dtype=F64)),
         kernel_params=ExpKernelParams(alpha=torch.tensor(G, dtype=F64), beta=torch.ones(2, 2, dtype=F64)),

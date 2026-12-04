@@ -15,22 +15,12 @@ from torchpp import (
     analyze_length_distribution, print_length_analysis,
     # base classes and configs
     TemporalPointProcess, AutoregressiveTPP, IntensityBasedTPP, DensityBasedTPP, GenerativeTPP,
-    BaselineTPP, HawkesProcess, InhibitiveHawkesProcess, NeuralTPP,
+    BaselineTPP, HawkesProcess, NeuralTPP,
     CIConfig, SamplingConfig, Sample,
     # Poisson processes
     PoissonProcess, LogLinearPoissonProcess, SplinePoissonProcess, PiecewisePoissonProcess,
-    # Hawkes processes
-    ConstBaselineExpKernelHawkesProcess, LogLinearBaselineExpKernelHawkesProcess,
-    SplineBaselineExpKernelHawkesProcess, PiecewiseBaselineExpKernelHawkesProcess,
-    ConstBaselineSplineKernelHawkesProcess, ConstBaselinePiecewiseKernelHawkesProcess,
-    SplineBaselineSplineKernelHawkesProcess,
-    InhibitiveConstBaselineExpKernelHawkesProcess, InhibitiveSplineBaselineExpKernelHawkesProcess,
-    InhibitiveSplineBaselineSplineKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPKernelHawkesProcess, InhibitiveSplineBaselineMLPSplineKernelHawkesProcess,
-    # neural TPPs
-    NeuralPoissonProcess, NeuralLogLinearProcess, NeuralSplineProcess,
-    NeuralPiecewiseConstantProcess, NeuralMLPProcess,
-    THPProcess, SAHPProcess, IntensityFreeProcess, QuantileTPP, FullyNNProcess, RMTPPProcess, NHPProcess, AttNHPProcess,
+    # models with their own intensity or density
+    IntensityFreeProcess, QuantileTPP, AttNHPProcess, ANHNProcess,
     # model registry, training, checkpoints
     create_model, register_model, MODEL_REGISTRY, MODEL_ALIASES, VALID_MODEL_TYPES,
     fit, FitResult, save_model, load_model,
@@ -104,7 +94,7 @@ from torchpp.data import (
   `_closed_form_ci(ts, T_low, T) -> (B, D)` or `_interval_ci(ts, t_lo, t_hi) -> (B, L+1, D)`, `_default_ci_config()`,
   `_event_intensities(ts) -> (B, L)`, `_sequence_intensities(ts) -> (B, L, D)`,
   and `_interval_intensities(query_times, ts)`.
-- **`HawkesProcess` / `InhibitiveHawkesProcess`**: `baseline_values(t) -> (Q, D)`, `kernel_values(dt) -> (Q, D, D)`
+- **`HawkesProcess`**: `baseline_values(t) -> (Q, D)`, `kernel_values(dt) -> (Q, D, D)`
   and `branching_matrix(t_max=None) -> (D, D)`, in native time units, indexed `[target, source]`
   ([Models](./models.md#hawkes-processes)). **`BaselineTPP`** (Poisson models): `baseline_values(t)`.
   `transform_params()` returns the raw parameters in internal time units.
@@ -144,21 +134,11 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   any baseline module with any kernel module. With `link=None` the process is additive, and Λ is
   closed-form when both modules have a closed form. A link (`"softplus"`, `"relu"`, `"exp"` or a
   callable) makes the sum positive and allows negative kernels, and Λ is then numerical.
-  `InhibitiveHawkesProcess(baseline, kernel, D, *, link='softplus', ...)` is the same with a
-  link, and the named inhibitive classes take `link=` too. The named classes below are fixed pairs. The process uses these module methods:
+  The registered pairings are built by `create_model` from their `model_type`
+  ([Models](./models.md#hawkes-processes)). The process uses these module methods:
   `intensities_at_queries(q (B, Q), ts) -> (B, Q, D)`,
   `cumulative_intensity_at(T (B, Q), ts) -> (B, Q, D)` and, for kernels,
   `interval_cumulative_intensity(t_lo, t_hi, ts) -> (B, L+1, D)`.
-- `ConstBaselineExpKernelHawkesProcess(D, *, baseline_params=None, kernel_params=None, seed=None, ...)`,
-  likewise `LogLinearBaselineExpKernelHawkesProcess` and `InhibitiveConstBaselineExpKernelHawkesProcess`.
-- `SplineBaselineExpKernelHawkesProcess(D, *, baseline_num_knots, baseline_delta_t, ...)`, likewise
-  `PiecewiseBaselineExpKernelHawkesProcess`, `InhibitiveSplineBaselineExpKernelHawkesProcess`
-  and `InhibitiveSplineBaselineMLPKernelHawkesProcess`.
-- `ConstBaselineSplineKernelHawkesProcess(D, *, kernel_num_knots, kernel_delta_t, ...)`, likewise
-  `ConstBaselinePiecewiseKernelHawkesProcess`.
-- `SplineBaselineSplineKernelHawkesProcess(D, *, baseline_num_knots, kernel_num_knots, baseline_delta_t, kernel_delta_t, ...)`,
-  likewise `InhibitiveSplineBaselineSplineKernelHawkesProcess`.
-- `InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(D, *, baseline_num_knots, baseline_delta_t, kernel_num_knots, kernel_delta_t, ...)`.
 
 [`torchpp/tpp/neural.py`](../torchpp/tpp/neural.py)
 
@@ -167,15 +147,10 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   `n_embd` of the encoder. Λ is closed-form when the head has an `integral`, and otherwise the
   `default_ci_config()` of the head is used. To get reproducible weights, build the encoder and
   the head inside `torchpp.utils.seeding.seeded_init(seed)`.
-- The transformer-encoder models take `D` or `config=TransformerConfig(...)`, for example
-  `NeuralSplineProcess(D=3, num_bins=5)`. These models are
-  `NeuralPoissonProcess`, `NeuralLogLinearProcess`, `THPProcess`, `SAHPProcess`,
-  `NeuralMLPProcess(..., n_hidden=128, n_layers=..., time_emb_dim=..., ...)`,
-  `NeuralSplineProcess(D=None, *, config=None, num_bins=5, knot_gaps=None, t_max=1.0, ...)`,
-  `NeuralPiecewiseConstantProcess(D=None, *, config=None, num_bins=5, knot_gaps=None, t_max=1.0, ...)`.
-- `RMTPPProcess(encoder: SequenceEncoder, *, w_init=0.1, ...)` (a `GRUEncoder` in the registry),
-  `FullyNNProcess(encoder: SequenceEncoder, *, n_hidden=32, ...)` (a `GRUEncoder` in the registry; `FullyNNHead` gives the monotone cumulative intensity),
-  `NHPProcess(encoder: ContTimeLSTMEncoder, *, ...)`, `AttNHPProcess(encoder: AttNHPEncoder, *, ..., quadrature_chunk_size=10)`
+- The named neural models are `NeuralTPP(encoder, head)` pairings that `create_model` builds from their
+  `model_type`. `ANHNProcess(encoder: ANHNEncoder, *, n_heads=2, dropout=0.0, ...)` subclasses `NeuralTPP` and
+  implements the intensity hooks itself.
+- `AttNHPProcess(encoder: AttNHPEncoder, *, ..., quadrature_chunk_size=10)`
   (the default `chunk_size` of its `CIConfig`),
   `IntensityFreeProcess(encoder: SequenceEncoder, *, num_mix_components=8, ...)`,
   `QuantileTPP(encoder: SequenceEncoder, *, num_bins=8, tail_start=0.95, ...)` (spline quantile function; the primitive is `torchpp.modules.nn.rq_quantile`).

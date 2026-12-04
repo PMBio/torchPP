@@ -70,39 +70,41 @@ are indexed `[target d, source j]`.
 Every Hawkes model is `HawkesProcess(baseline, kernel, D, *, link=None)` with one
 [`BaselineIntensityModule`](../torchpp/modules/intensity.py) and one
 [`KernelIntensityModule`](../torchpp/modules/intensity.py). Λ is analytical when both modules
-support it. The named classes below fix a pair. Any other pair works directly with
-`HawkesProcess` ([Extending](./extending.md#1-decide-what-to-subclass)).
+support it. A `model_type` below is a registered pair; `create_model` builds it. Any other pair works
+directly with `HawkesProcess` ([Extending](./extending.md#1-decide-what-to-subclass)).
 
-| `model_type` | Class | Λ | Baseline + kernel |
+| `model_type` | Built as | Λ | Baseline + kernel |
 |---|---|---|---|
-| `const_exp_hawkes` | `ConstBaselineExpKernelHawkesProcess` | analytical | constant $\mu_d$ + exponential kernel |
-| `loglinear_exp_hawkes` | `LogLinearBaselineExpKernelHawkesProcess` | analytical | $\mu_d(t) = \exp(a_d + b_d t)$ + exponential kernel |
-| `spline_exp_hawkes` | `SplineBaselineExpKernelHawkesProcess` | analytical | spline baseline (`arch.baseline.num_knots` knots) + exponential kernel |
-| `piecewise_exp_hawkes` | `PiecewiseBaselineExpKernelHawkesProcess` | analytical | piecewise-constant baseline (`arch.baseline.num_knots` bins) + exponential kernel |
-| `const_spline_hawkes` | `ConstBaselineSplineKernelHawkesProcess` | analytical | constant baseline + spline kernel (`arch.kernel.num_knots` knots) |
-| `const_piecewise_hawkes` | `ConstBaselinePiecewiseKernelHawkesProcess` | analytical | constant baseline + piecewise-constant kernel (`arch.kernel.num_knots` bins) |
-| `spline_spline_hawkes` | `SplineBaselineSplineKernelHawkesProcess` | analytical | spline baseline + spline kernel |
+| `const_exp_hawkes` | `HawkesProcess(ConstantBaselineModule, ExpKernelModule)` | analytical | constant $\mu_d$ + exponential kernel |
+| `loglinear_exp_hawkes` | `HawkesProcess(LogLinearBaselineModule, ExpKernelModule)` | analytical | $\mu_d(t) = \exp(a_d + b_d t)$ + exponential kernel |
+| `spline_exp_hawkes` | `HawkesProcess(SplineBaselineModule, ExpKernelModule)` | analytical | spline baseline (`arch.baseline.num_knots` knots) + exponential kernel |
+| `piecewise_exp_hawkes` | `HawkesProcess(PiecewiseConstantBaselineModule, ExpKernelModule)` | analytical | piecewise-constant baseline (`arch.baseline.num_knots` bins) + exponential kernel |
+| `const_spline_hawkes` | `HawkesProcess(ConstantBaselineModule, SplineKernelModule)` | analytical | constant baseline + spline kernel (`arch.kernel.num_knots` knots) |
+| `const_piecewise_hawkes` | `HawkesProcess(ConstantBaselineModule, PiecewiseConstantKernelModule)` | analytical | constant baseline + piecewise-constant kernel (`arch.kernel.num_knots` bins) |
+| `spline_spline_hawkes` | `HawkesProcess(SplineBaselineModule, SplineKernelModule)` | analytical | spline baseline + spline kernel |
 
 Inhibitive variants allow negative kernel values and apply a positivity map, the *link*, to
 $\mu(t) + \sum \phi$. It is set with `link=` in Python and `arch.link` in configs (`softplus`,
 `relu` or `exp`, see [`hawkes.py::VALID_LINKS`](../torchpp/tpp/hawkes.py)). With the link, the integral is no longer decomposable, so Λ is numerical.
 
-| `model_type` | Class | Λ | Baseline + kernel |
+| `model_type` | Built as | Λ | Baseline + kernel |
 |---|---|---|---|
-| `inhibitive_const_exp_hawkes` | `InhibitiveConstBaselineExpKernelHawkesProcess` | numerical | constant + exponential |
-| `inhibitive_spline_exp_hawkes` | `InhibitiveSplineBaselineExpKernelHawkesProcess` | numerical | spline + exponential |
-| `inhibitive_spline_spline_hawkes` | `InhibitiveSplineBaselineSplineKernelHawkesProcess` | numerical | spline + spline |
+| `inhibitive_const_exp_hawkes` | `HawkesProcess(ConstantBaselineModule, ExpKernelModule, link)` | numerical | constant + exponential |
+| `inhibitive_spline_exp_hawkes` | `HawkesProcess(SplineBaselineModule, ExpKernelModule, link)` | numerical | spline + exponential |
+| `inhibitive_spline_spline_hawkes` | `HawkesProcess(SplineBaselineModule, SplineKernelModule, link)` | numerical | spline + spline |
 
 The two models with MLP kernels are experimental. Their kernel is a small MLP of the
 source-type embedding (and of a sinusoidal encoding of the elapsed time), and they have no
 history encoder. These models pass the shared contract tests but have not been benchmarked.
 
-| `model_type` | Class | Λ | Kernel |
+| `model_type` | Built as | Λ | Kernel |
 |---|---|---|---|
-| `inhibitive_spline_mlp_hawkes` | `InhibitiveSplineBaselineMLPKernelHawkesProcess` | numerical | MLP of `[type embedding; sin(Δt)]` |
-| `inhibitive_spline_mlpspline_hawkes` | `InhibitiveSplineBaselineMLPSplineKernelHawkesProcess` | numerical | spline in Δt whose knot heights an MLP predicts from the type embedding |
+| `inhibitive_spline_mlp_hawkes` | `HawkesProcess(SplineBaselineModule, MLPKernelModule, link)` | numerical | MLP of `[type embedding; sin(Δt)]` |
+| `inhibitive_spline_mlpspline_hawkes` | `HawkesProcess(SplineBaselineModule, MLPSplineKernelModule, link)` | numerical | spline in Δt whose knot heights an MLP predicts from the type embedding |
 
-Defined in [`torchpp/tpp/hawkes.py`](../torchpp/tpp/hawkes.py).
+`create_model` integrates these two per interval; a hand-composed `HawkesProcess` with an MLP kernel uses one global window unless `ci_config=` is passed.
+
+The class is in [`torchpp/tpp/hawkes.py`](../torchpp/tpp/hawkes.py); the pairings are built in [`torchpp/training/registry.py`](../torchpp/training/registry.py).
 
 ### Reading a fitted model
 
@@ -137,7 +139,7 @@ The decay rates $\beta$ stay at their current values unless `fit_beta=True`, whi
 
 ### Low-rank Hawkes for many event types
 
-With $D$ in the thousands (diagnosis or medication codes) the $D\times D$ branching matrix of `const_exp_hawkes` is too large to store, fit or interpret. `lowrank_exp_hawkes` (`LowRankExpKernelHawkesProcess`, experimental) restricts it to a non-negative low-rank form:
+With $D$ in the thousands (diagnosis or medication codes) the $D\times D$ branching matrix of `const_exp_hawkes` is too large to store, fit or interpret. `lowrank_exp_hawkes` (`HawkesProcess` of a `LowRankExpKernelModule`, experimental) restricts it to a non-negative low-rank form:
 
 $$\lambda_d(t) = \mu_d + \sum_{t_i<t} (UV^\top)_{d,m_i}\,\beta\,e^{-\beta(t-t_i)},\qquad U,V\in\mathbb{R}_{\ge0}^{D\times r},$$
 
@@ -145,11 +147,11 @@ with $r$ set by `arch.kernel.rank` (default 8).
 
 - **Non-negative factors.** `U` and `V` go through a softplus, so $\alpha=UV^\top\ge0$: the process stays additive (closed-form cumulative intensity, branching-ratio reading) and the factors read as loadings on $r$ latent groups. A signed `U V^T + b` would need a link and a numerical integral. The price is that a non-negative matrix can have non-negative rank above its rank; `rank=D` removes the restriction.
 - **One shared decay rate $\beta$.** The history enters every intensity through the $r$-dimensional state $z(t)=\sum_{t_j<t}V_{m_j}\beta e^{-\beta(t-t_j)}$, so $\lambda_d(t)=\mu_d+U_d\cdot z(t)$. A scan over the events gives the intensity at every event in $O(Nr)$ time and memory per sequence, with $O(Dr)$ parameters and no $D\times D$ tensor. A decay per source type (or pair) needs one state per distinct rate, $O(ND)$ or more, so it is not offered; the cost is a single time scale for all type pairs. Fit heterogeneous time scales with `const_exp_hawkes` on a smaller vocabulary.
-- **Readout.** `model.branching_factors()` returns `(U, V)`, each `(D, rank)`. `model.branching_matrix()` and `kernel_values` materialise $D\times D$ and `branching_matrix()` raises above `kernel.max_dense_types` (4096). A structure penalty acts on this dense matrix: it forms $UV^\top$ ($O(D^2 r)$ memory, plus an $O(D^3)$ SVD for `"nuclear"`), so `set_structure_penalty` raises for $D$ above that limit. The $O(Nr)$ cost and the absence of a $D\times D$ tensor hold for the likelihood and intensities only.
+- **Readout.** `model.kernel.branching_factors()` returns `(U, V)`, each `(D, rank)`. `model.branching_matrix()` and `kernel_values` materialise $D\times D$ and `branching_matrix()` raises above `kernel.max_dense_types` (4096). A structure penalty acts on this dense matrix: it forms $UV^\top$ ($O(D^2 r)$ memory, plus an $O(D^3)$ SVD for `"nuclear"`), so `set_structure_penalty` raises for $D$ above that limit. The $O(Nr)$ cost and the absence of a $D\times D$ tensor hold for the likelihood and intensities only.
 
 ```python
 model = create_model("lowrank_exp_hawkes", D=5000, arch={"kernel": {"rank": 16}}, seed=0)
-U, V = model.branching_factors()   # (5000, 16) each
+U, V = model.kernel.branching_factors()   # (5000, 16) each
 ```
 
 The intensities, cumulative intensity and interval integrals agree with `const_exp_hawkes` (same $\alpha$ and $\beta$) to 1e-10 in float64 when `rank = D`. `fit_hawkes_em` does not apply to it.
@@ -166,10 +168,10 @@ the sequence: numeric covariates are standardised, categorical ones are coded ag
 A sequence without covariates has `x = 0` (the reference subject), and `beta` starts at zero, so
 a freshly built model equals its base model. The kernel of the Hawkes variant is not affected.
 
-| `model_type` | Class | Λ | Intensity |
+| `model_type` | Built as | Λ | Intensity |
 |---|---|---|---|
 | `cov_poisson` | `CovariatePoissonProcess` | analytical | $\mu_d\,e^{x^\top\beta_d}$ |
-| `cov_const_exp_hawkes` | `CovConstBaselineExpKernelHawkesProcess` | analytical | $\mu_d\,e^{x^\top\beta_d}$ + exponential kernel |
+| `cov_const_exp_hawkes` | `HawkesProcess(CovariateBaseline(ConstantBaselineModule), ExpKernelModule)` | analytical | $\mu_d\,e^{x^\top\beta_d}$ + exponential kernel |
 
 The covariates are configured in `arch.covariates`:
 
@@ -206,9 +208,9 @@ parameters keep their seeded values, so a freshly built model equals the covaria
 exactly. The covariates then reach the intensity only through the recurrent state; unlike a Cox
 factor, their effect on later events is not constrained to persist.
 
-| `model_type` | Class | Λ | Head |
+| `model_type` | Built as | Λ | Head |
 |---|---|---|---|
-| `cov_rmtpp` | `RMTPPProcess` | analytical | RMTPP head on a covariate GRU |
+| `cov_rmtpp` | `NeuralTPP(GRUEncoder with covariates, RMTPPHead)` | analytical | RMTPP head on a covariate GRU |
 | `cov_intensity_free` | `IntensityFreeProcess` | density instead of Λ | log-normal mixture on a covariate GRU |
 
 Configure them with `arch.covariates` as above, plus `arch.encoder` (`n_embd`, `n_layers`,
@@ -220,19 +222,18 @@ A neural TPP is `NeuralTPP(encoder, head)`. The encoder turns the history after 
 event into a state, and an [`IntensityHead`](../torchpp/modules/nn/heads.py) turns the state into
 $\lambda_d$ on the following interval, as a function of $\tau$, the time since that event. Any
 encoder works with any head ([Extending](./extending.md#1-decide-what-to-subclass)). The models
-below use the transformer encoder ([`torchpp/modules/nn/`](../torchpp/modules/nn/)) with a fixed
-head. You can construct them with a `TransformerConfig`, or with `D=` to use the default encoder
-sizes.
+below pair the transformer encoder ([`torchpp/modules/nn/`](../torchpp/modules/nn/)) with one head;
+`arch.encoder` sets its size.
 
-| `model_type` | Class | Λ | Head |
+| `model_type` | Built as | Λ | Head |
 |---|---|---|---|
-| `neural_poisson` | `NeuralPoissonProcess` | analytical | constant $\lambda_d$ per inter-event interval |
-| `neural_log_linear` | `NeuralLogLinearProcess` | analytical | $\lambda_d(\tau) = \exp(a_d + b_d \tau)$ |
-| `neural_spline` | `NeuralSplineProcess` | analytical | linear spline in $\tau$ over positive knot heights, `arch.head.num_bins` knots |
-| `neural_piecewise_constant` | `NeuralPiecewiseConstantProcess` | analytical | piecewise-constant in $\tau$, `arch.head.num_bins` bins |
-| `neural_mlp` | `NeuralMLPProcess` | numerical | MLP of the encoder state and $\tau$ |
-| `thp` | `THPProcess` | numerical | Transformer Hawkes Process head (Zuo et al., 2020) |
-| `sahp` | `SAHPProcess` | numerical | Self-Attentive Hawkes Process head (Zhang et al., 2020) |
+| `neural_poisson` | `NeuralTPP(TransformerEncoder, PoissonHead)` | analytical | constant $\lambda_d$ per inter-event interval |
+| `neural_log_linear` | `NeuralTPP(TransformerEncoder, LogLinearHead)` | analytical | $\lambda_d(\tau) = \exp(a_d + b_d \tau)$ |
+| `neural_spline` | `NeuralTPP(TransformerEncoder, SplineHead)` | analytical | linear spline in $\tau$ over positive knot heights, `arch.head.num_bins` knots |
+| `neural_piecewise_constant` | `NeuralTPP(TransformerEncoder, PiecewiseConstantHead)` | analytical | piecewise-constant in $\tau$, `arch.head.num_bins` bins |
+| `neural_mlp` | `NeuralTPP(TransformerEncoder, MLPHead)` | numerical | MLP of the encoder state and $\tau$ |
+| `thp` | `NeuralTPP(TransformerEncoder, THPHead)` | numerical | Transformer Hawkes Process head (Zuo et al., 2020) |
+| `sahp` | `NeuralTPP(TransformerEncoder, SAHPHead)` | numerical | Self-Attentive Hawkes Process head (Zhang et al., 2020) |
 
 The THP and SAHP heads use a scaled-softplus intensity with a numerical Λ, and they run on the
 shared TorchPP transformer encoder. The THP head follows EasyTPP: the current-interval term is
@@ -269,18 +270,18 @@ therefore comparable within one regime but not across the two. See
 
 ## Other neural TPPs
 
-| `model_type` | Class | Λ | Model |
+| `model_type` | Built as | Λ | Model |
 |---|---|---|---|
 | `intensity_free` | `IntensityFreeProcess` | density | log-normal mixture over the inter-event time + categorical mark head (Shchur et al., 2020) |
 | `quantile_tpp` | `QuantileTPP` | density | Quantile TPP (Ben Taieb, 2022): the quantile function of the inter-event time is a monotone rational-quadratic spline (`arch.head.num_bins` bins up to probability `arch.head.tail_start`) with an exponential tail that matches value and slope at the last knot, so the CDF reaches 1. The CDF is the closed-form inverse of the spline, the density is $1/Q'(F(\tau))$ and sampling evaluates $Q$ at a uniform draw. The mark is a categorical independent of the time given the history, as in `intensity_free` (the paper treats unmarked processes). The parametrisation adds a learned last knot height $y_K$ (the paper leaves it unspecified) and scales the knot derivatives by the mean slope $y_K/x_K$ instead of using a softplus in absolute units, which makes it equivariant under a rescaling of time. `time_quantile` is evaluated in closed form. Trained by likelihood by default; the paper's CRPS objective is `objective="crps"` (the spline integrals use Gauss-Legendre quadrature, see Training objectives). The authors' released experiments (RQS-QF) fit the spline on $\log(1+\tau)/\hat\sigma$ and map back with $\tau = \exp(\hat\sigma q) - 1$, which gives a power-law tail in $\tau$, and train it with a 100-point trapezoid CRPS. This implementation follows the paper text (spline and exponential tail directly on the scaled $\tau$), so it reproduces the equations but not the released experiments. Same encoder options as `intensity_free` |
-| `rmtpp` | `RMTPPProcess` | closed form | Recurrent Marked TPP (Du et al., 2016): GRU encoder on event types and log inter-event times, ground intensity $\exp(v^\top h_i + b + w\,(t - t_i))$ times a type softmax $p(d \mid h_i)$; $w$ is one learnable scalar. The paper uses a plain RNN. `SharedSlopeHead` is a variant with per-type rates $\exp(v_d^\top h_i + b_d + w\,\tau)$ and one shared slope, for use with `NeuralTPP` |
-| `fullynn` | `FullyNNProcess` | closed form | FullyNN (Omi, Ueda & Aihara, 2019), marked variant: GRU encoder, per type a network $\Phi_d(h_i, \tau) = \sum_k \mathrm{softplus}(a_{dk}) \tanh(z_{dk}(h_i) + \mathrm{softplus}(b_{dk})\,\tau) + \mathrm{softplus}(c_d)\,\tau$ that is increasing in $\tau$. The cumulative intensity is $\Phi_d(h_i, \tau) - \Phi_d(h_i, 0)$ and the intensity its derivative; the linear term makes the next event certain. This implementation differs from the paper in five ways: the encoder is a GRU over the full history on log inter-event times plus a type embedding (the paper and its code use a tanh RNN over the last $d$ standardised log intervals, times only); the monotone network has one hidden layer, with the history only shifting its pre-activations; the network is per type, so marks are modelled (the paper models times only), $\Phi_d(h_i, 0)$ is subtracted so that $\Lambda_d(0) = 0$ holds by construction, and the linear term is added so that $\Lambda_d \to \infty$. `arch.head.n_hidden` sets $K$ |
-| `nhp` | `NHPProcess` | numerical | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
+| `rmtpp` | `NeuralTPP(GRUEncoder, RMTPPHead)` | closed form | Recurrent Marked TPP (Du et al., 2016): GRU encoder on event types and log inter-event times, ground intensity $\exp(v^\top h_i + b + w\,(t - t_i))$ times a type softmax $p(d \mid h_i)$; $w$ is one learnable scalar. The paper uses a plain RNN. `SharedSlopeHead` is a variant with per-type rates $\exp(v_d^\top h_i + b_d + w\,\tau)$ and one shared slope, for use with `NeuralTPP` |
+| `fullynn` | `NeuralTPP(GRUEncoder, FullyNNHead)` | closed form | FullyNN (Omi, Ueda & Aihara, 2019), marked variant: GRU encoder, per type a network $\Phi_d(h_i, \tau) = \sum_k \mathrm{softplus}(a_{dk}) \tanh(z_{dk}(h_i) + \mathrm{softplus}(b_{dk})\,\tau) + \mathrm{softplus}(c_d)\,\tau$ that is increasing in $\tau$. The cumulative intensity is $\Phi_d(h_i, \tau) - \Phi_d(h_i, 0)$ and the intensity its derivative; the linear term makes the next event certain. This implementation differs from the paper in five ways: the encoder is a GRU over the full history on log inter-event times plus a type embedding (the paper and its code use a tanh RNN over the last $d$ standardised log intervals, times only); the monotone network has one hidden layer, with the history only shifting its pre-activations; the network is per type, so marks are modelled (the paper models times only), $\Phi_d(h_i, 0)$ is subtracted so that $\Lambda_d(0) = 0$ holds by construction, and the linear term is added so that $\Lambda_d \to \infty$. `arch.head.n_hidden` sets $K$ |
+| `nhp` | `NeuralTPP(ContTimeLSTMEncoder, CTLSTMHead)` | numerical | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | `attnhp` | `AttNHPProcess` | numerical | Attentive Neural Hawkes Process, continuous-time attention (Yang et al., 2022) |
-| `odetpp` | `ODETPPProcess` | numerical | Neural-ODE TPP (experimental), see below |
-| `s2p2` | `S2P2Process` | numerical | State-space point process (experimental), see below |
-| `mamba_hawkes` | `MambaHawkesProcess` | numerical | Mamba Hawkes Process (Dai et al., 2024), see below |
-| `local_thp` | `LocalTHPProcess` | numerical | THP intensity on a sliding-window attention encoder, see below |
+| `odetpp` | `NeuralTPP(ODEEncoder, ODEHead)` | numerical | Neural-ODE TPP (experimental), see below |
+| `s2p2` | `NeuralTPP(S2P2Encoder, S2P2Head)` | numerical | State-space point process (experimental), see below |
+| `mamba_hawkes` | `NeuralTPP(MambaEncoder, THPHead)` | numerical | Mamba Hawkes Process (Dai et al., 2024), see below |
+| `local_thp` | `NeuralTPP(LocalAttentionEncoder, THPHead)` | numerical | THP intensity on a sliding-window attention encoder, see below |
 | `anhn` | `ANHNProcess` | numerical | Attentive Neural Hawkes Network (experimental), see below |
 
 `nhp` is the neural Hawkes process of Mei & Eisner (2017) on the continuous-time LSTM, adapted from EasyTPP; with `has_origin=False` it equals EasyTPP's NHP, and cell and decay equal the original code. Two differences from the paper and the original code. (1) The readout $\lambda_d = \mathrm{softplus}_\beta(W h(t) + b)_d$ has a bias $b$, inherited from EasyTPP; the paper's eq. 4a and the original `W_alpha` have none. (2) $\Lambda$ is a fixed 100-node trapezoid per interval, as in EasyTPP; the original code draws uniform Monte Carlo times over the whole window (10 per event). With `has_origin=True` a `BOS` event (type-embedding row $D$) enters the cell from the zero state at $t=0$, as in the original code, so $\lambda$ on $[0, t_1]$ is the readout of the decaying state and the first event starts from the decayed state. Without an origin the first event is conditioned on, as in EasyTPP.
@@ -323,7 +324,7 @@ values and `simple_mark`; its integral-forward and integral-backward variants, r
 `half_glu` activation are not implemented. The first interval evolves the learned initial state from time 0, and
 `has_origin` exposes that state as the no-event column. Unlike EasyTPP, which sets the first time step to 0 and never scores the first event, the initial state sits at time 0 and decays to the first event. It has not been benchmarked here.
 
-Differences from the paper and the authors' configuration (all inherited from EasyTPP's defaults). (1) *Input path.* The paper (eqs. 8 and 12, App. B.4, D.6) feeds the output $u$ of the layer below into the state through the interval, as $A B u\,dt$ with a backward zero-order hold, and all its main experiments use that variant (`int_backward_variant: True` in the authors' and in EasyTPP's shipped model config). TorchPP adds $B\,\mathrm{norm}(u)$ once as a jump at the event, as EasyTPP's default LLH layer does. For the first layer this is the same, since the event input is $E m_i$; for deeper layers it is a different model. (2) *Defaults.* TorchPP uses `act_func=full_glu`, `pre_norm=true`, `post_norm=false`, `input_dependent=false` and `dropout=0`. The paper (eq. 14, App. C.1) and the authors' configuration use GELU, post-norm only, input-dependent ("relative time") decay and dropout 0.1. Set these in `arch.encoder` to approach the paper's setting. (3) *Integral.* The paper and the authors' code estimate $\int\lambda$ with 10 uniformly random points per interval; TorchPP uses a fixed trapezoid in training and evaluation: 20 nodes for a directly built `S2P2Process`, 100 through `create_model('s2p2', ...)` and config runs (`NUMERICAL_CI_POINTS`); `arch.ci.rule=mc_trapezoidal` switches training to random nodes. The HiPPO modes oscillate fast ($|\mathrm{Im}\,\Lambda|$ is about 80, 325 and 1300 at $P=16, 32, 64$), so fixed nodes undersample them; the aliasing error is about 0.5% at 20 nodes and about 0.04% at 100. At initialisation the integral error is below 1%; it is mostly an underestimate of the integral, which is the direction a flexible model could exploit in training.
+Differences from the paper and the authors' configuration (all inherited from EasyTPP's defaults). (1) *Input path.* The paper (eqs. 8 and 12, App. B.4, D.6) feeds the output $u$ of the layer below into the state through the interval, as $A B u\,dt$ with a backward zero-order hold, and all its main experiments use that variant (`int_backward_variant: True` in the authors' and in EasyTPP's shipped model config). TorchPP adds $B\,\mathrm{norm}(u)$ once as a jump at the event, as EasyTPP's default LLH layer does. For the first layer this is the same, since the event input is $E m_i$; for deeper layers it is a different model. (2) *Defaults.* TorchPP uses `act_func=full_glu`, `pre_norm=true`, `post_norm=false`, `input_dependent=false` and `dropout=0`. The paper (eq. 14, App. C.1) and the authors' configuration use GELU, post-norm only, input-dependent ("relative time") decay and dropout 0.1. Set these in `arch.encoder` to approach the paper's setting. (3) *Integral.* The paper and the authors' code estimate $\int\lambda$ with 10 uniformly random points per interval; TorchPP uses a fixed trapezoid in training and evaluation: 20 nodes for a directly composed `NeuralTPP(S2P2Encoder, S2P2Head)`, 100 through `create_model('s2p2', ...)` and config runs (`NUMERICAL_CI_POINTS`); `arch.ci.rule=mc_trapezoidal` switches training to random nodes. The HiPPO modes oscillate fast ($|\mathrm{Im}\,\Lambda|$ is about 80, 325 and 1300 at $P=16, 32, 64$), so fixed nodes undersample them; the aliasing error is about 0.5% at 20 nodes and about 0.04% at 100. At initialisation the integral error is below 1%; it is mostly an underestimate of the integral, which is the direction a flexible model could exploit in training.
 
 `mamba_hawkes` is the Mamba Hawkes Process of Dai et al. (2024). The event-type embeddings $x_j$ run through
 selective state-space layers $h_j = \bar A_j h_{j-1} + \bar B_j x_j$ with $\bar A_j = \exp(\Delta_j A)$ and the
@@ -641,7 +642,7 @@ below.
   `arch.sampling.*` sets any `SamplingConfig` field. Numerically integrated models use 100
   quadrature points per interval unless `arch.ci.n_points` is set. `neural_mlp`, the MLP-kernel
   models and the inhibitive Hawkes models train with random quadrature nodes (`mc_trapezoidal`).
-  THP, SAHP, NHP, AttNHP and S2P2 use fixed nodes (`trapezoidal`; 100 nodes through `create_model`, 20 for a directly built `S2P2Process`), as in EasyTPP's
+  THP, SAHP, NHP, AttNHP and S2P2 use fixed nodes (`trapezoidal`; 100 nodes through `create_model`, 20 for a directly composed `NeuralTPP(S2P2Encoder, S2P2Head)`), as in EasyTPP's
   trapezoid option. The original codes use random nodes instead (uniform Monte Carlo times: 100 per interval for
   THP and AttNHP, 20 for SAHP, 10 per event over the whole window for NHP, 10 per interval for S2P2), and
   EasyTPP defaults to Monte Carlo as well. The estimand is the same. With fixed nodes, a flexible head can learn intensity spikes between the

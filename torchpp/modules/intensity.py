@@ -2048,7 +2048,7 @@ class MLPSplineKernelModule(KernelIntensityModule):
     **Advantages over MLPKernelModule (MLP per query):**
     Has analytical cumulative intensity via ``LinearSpline.integrate``, so it
     can be used with :class:`~torchpp.tpp.hawkes.HawkesProcess` (analytical CI)
-    or :class:`~torchpp.tpp.hawkes.InhibitiveHawkesProcess` (numerical CI)
+    or with a link (numerical CI)
     without evaluating the MLP at every integration grid point.  The MLP is
     called once per past event; the spline handles the temporal shape cheaply.
 
@@ -2379,7 +2379,7 @@ class MLPKernelModule(KernelIntensityModule):
     to the total intensity.
 
     No analytical cumulative intensity is provided — use with
-    :class:`~torchpp.tpp.hawkes.InhibitiveHawkesProcess` (numerical CI).
+    a :class:`~torchpp.tpp.hawkes.HawkesProcess` with a link (numerical CI).
 
     Args:
         D: Number of event types.
@@ -2644,7 +2644,7 @@ class LowRankExpKernelModule(KernelIntensityModule):
         limit = self.max_dense_types if max_dense_types is None else max_dense_types
         if self.D > limit:
             raise ValueError(
-                f"D={self.D} exceeds max_dense_types={limit}; use branching_factors() or raise the limit."
+                f"D={self.D} exceeds max_dense_types={limit}; use model.kernel.branching_factors() or raise the limit."
             )
         U, V, _ = self.transform_params()
         return U @ V.T

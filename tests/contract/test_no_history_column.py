@@ -24,10 +24,10 @@ from __future__ import annotations
 import pytest
 import torch
 
-from helpers import create_model, DEVICE
+from helpers import create_model, DEVICE, transformer_model
 from torchpp.modules.nn.transformer import TransformerConfig
 from torchpp.modules.nn.attnhp import AttNHPEncoder
-from torchpp.tpp.neural import NeuralPoissonProcess, AttNHPProcess
+from torchpp.tpp.neural import AttNHPProcess
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
 from torchpp.evaluation.next_event import _build_prediction_items
 
@@ -45,7 +45,7 @@ D_PRED = 3  # predictable event types (0..2); <bos> is encoder-internal, NOT a d
 def _transformer_origin_model():
     torch.manual_seed(7)
     cfg = TransformerConfig(num_event_types=D_PRED, n_layer=1, n_head=2, n_embd=16, dropout=0.0)
-    return NeuralPoissonProcess(config=cfg, seed=7, token_roles=TokenRoles(has_origin=True)).to(DEVICE)
+    return transformer_model("poisson", config=cfg, seed=7, token_roles=TokenRoles(has_origin=True)).to(DEVICE)
 
 
 def _attnhp_origin_model():

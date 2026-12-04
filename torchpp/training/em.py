@@ -1,9 +1,8 @@
 """Expectation-maximisation fit of constant-baseline Hawkes processes.
 
 :func:`fit_hawkes_em` maximises the exact likelihood of
-:class:`~torchpp.tpp.hawkes.ConstBaselineExpKernelHawkesProcess` (exponential kernel),
-:class:`~torchpp.tpp.hawkes.ConstBaselinePiecewiseKernelHawkesProcess` (step kernel) and
-:class:`~torchpp.tpp.hawkes.ConstBaselineSplineKernelHawkesProcess` (linear-spline kernel) by the
+:class:`~torchpp.tpp.hawkes.HawkesProcess` of a constant baseline and an exponential, a step or a
+linear-spline kernel (``const_exp_hawkes``, ``const_piecewise_hawkes``, ``const_spline_hawkes``) by the
 branching-structure EM (Veen & Schoenberg 2008; Lewis & Mohler 2011; Zhou, Zha & Song 2013): every
 event is either an immigrant or the child of one earlier event, and the E-step computes the
 posterior of that latent parent.
@@ -11,15 +10,17 @@ posterior of that latent parent.
 
 from __future__ import annotations
 
-from typing import Dict, List, Sequence, Union
+from typing import Dict, List, Sequence
 
 import torch
 
-from torchpp.tpp.hawkes import (
-    ConstBaselineExpKernelHawkesProcess,
-    ConstBaselinePiecewiseKernelHawkesProcess,
-    ConstBaselineSplineKernelHawkesProcess,
+from torchpp.modules.intensity import (
+    ConstantBaselineModule,
+    ExpKernelModule,
+    PiecewiseConstantKernelModule,
+    SplineKernelModule,
 )
+from torchpp.tpp.hawkes import HawkesProcess
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 from torchpp.utils.math import inverse_softplus
 
@@ -243,11 +244,7 @@ def _fit_basis_kernel(model, sequences, *, spline: bool, num_iters: int, tol: fl
 
 
 def fit_hawkes_em(
-    model: Union[
-        ConstBaselineExpKernelHawkesProcess,
-        ConstBaselinePiecewiseKernelHawkesProcess,
-        ConstBaselineSplineKernelHawkesProcess,
-    ],
+    model: HawkesProcess,
     sequences: Sequence[MVEventData],
     *,
     num_iters: int = 200,
@@ -288,9 +285,11 @@ def fit_hawkes_em(
     non-decreasing in either case.
 
     Args:
-        model: A :class:`~torchpp.tpp.hawkes.ConstBaselineExpKernelHawkesProcess`,
-            :class:`~torchpp.tpp.hawkes.ConstBaselinePiecewiseKernelHawkesProcess` or
-            :class:`~torchpp.tpp.hawkes.ConstBaselineSplineKernelHawkesProcess`; its parameters
+        model: A :class:`~torchpp.tpp.hawkes.HawkesProcess` with a
+            :class:`~torchpp.modules.intensity.ConstantBaselineModule` and an
+            :class:`~torchpp.modules.intensity.ExpKernelModule`,
+            :class:`~torchpp.modules.intensity.PiecewiseConstantKernelModule` or
+            :class:`~torchpp.modules.intensity.SplineKernelModule`; its parameters
             are overwritten (through their unconstrained storage). Use ``model.double()`` for
             float64 accuracy.
         sequences: Sequences of :class:`~torchpp.utils.event_data.MVEventData` in native time units
@@ -309,18 +308,24 @@ def fit_hawkes_em(
         tighter fit use ``tol=0`` with more iterations, or polish with L-BFGS on ``model.likelihood``.
 
     Raises:
-        TypeError: If ``model`` is not one of the three supported Hawkes classes.
+        TypeError: If ``model`` is not a Hawkes process of one of the three supported module pairings.
         NotImplementedError: If the model is terminating, has context types, has a link (non-additive
             intensity), or (step and spline kernels) has unconstrained heights.
         ValueError: If ``fit_beta`` is set for a step or spline kernel.
     """
-    basis = isinstance(model, (ConstBaselinePiecewiseKernelHawkesProcess, ConstBaselineSplineKernelHawkesProcess))
-    if not basis and not isinstance(model, ConstBaselineExpKernelHawkesProcess):
+    kernel_types = (ExpKernelModule, PiecewiseConstantKernelModule, SplineKernelModule)
+    if not (
+        isinstance(model, HawkesProcess)
+        and isinstance(model.baseline, ConstantBaselineModule)
+        and isinstance(model.kernel, kernel_types)
+    ):
         raise TypeError(
-            "fit_hawkes_em supports only ConstBaselineExpKernelHawkesProcess ('const_exp_hawkes'), "
-            "ConstBaselinePiecewiseKernelHawkesProcess ('const_piecewise_hawkes') and "
-            f"ConstBaselineSplineKernelHawkesProcess ('const_spline_hawkes'), got {type(model).__name__}."
+            "fit_hawkes_em supports only a HawkesProcess of a ConstantBaselineModule and an ExpKernelModule "
+            "('const_exp_hawkes'), a PiecewiseConstantKernelModule ('const_piecewise_hawkes') or a "
+            f"SplineKernelModule ('const_spline_hawkes'), got {type(model).__name__} with baseline "
+            f"{type(getattr(model, 'baseline', None)).__name__} and kernel {type(getattr(model, 'kernel', None)).__name__}."
         )
+    basis = not isinstance(model.kernel, ExpKernelModule)
     if model.terminating or not bool(model.predictable_mask.all()):
         raise NotImplementedError("fit_hawkes_em needs a non-terminating model without context types.")
     if not model.is_additive:
@@ -331,7 +336,7 @@ def fit_hawkes_em(
         return _fit_basis_kernel(
             model,
             sequences,
-            spline=isinstance(model, ConstBaselineSplineKernelHawkesProcess),
+            spline=isinstance(model.kernel, SplineKernelModule),
             num_iters=num_iters,
             tol=tol,
             verbose=verbose,

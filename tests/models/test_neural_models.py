@@ -13,9 +13,11 @@ from dataclasses import replace
 import pytest
 import torch
 
+from helpers import encoder_model
+
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
-from torchpp.tpp.neural import NHPProcess, AttNHPProcess
+from torchpp.tpp.neural import AttNHPProcess
 from torchpp.utils.event_data import BatchedMVEventData
 
 
@@ -28,7 +30,7 @@ def _batch():
 
 def _nhp(d=3, seed=0):
     torch.manual_seed(seed)
-    m = NHPProcess(ContTimeLSTMEncoder(d, hidden_dim=16), seed=seed)
+    m = encoder_model(ContTimeLSTMEncoder(d, hidden_dim=16), "nhp", seed=seed)
     m.ci_config = replace(m.ci_config, n_points=50)
     return m
 

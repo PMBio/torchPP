@@ -11,10 +11,10 @@ import pytest
 import torch
 
 from helpers import create_model as helper_model
+from helpers import hawkes
 from torchpp.modules.covariates import CovariateBaseline, CovariateEncoder, CovariateField
-from torchpp.tpp import CIConfig, ConstBaselineExpKernelHawkesProcess, PoissonProcess, SamplingConfig
+from torchpp.tpp import CIConfig, PoissonProcess, SamplingConfig
 from torchpp.tpp.baseline import CovariatePoissonProcess
-from torchpp.tpp.hawkes import CovConstBaselineExpKernelHawkesProcess
 from torchpp.training import create_model, default_fit_config, fit
 from torchpp.training.checkpoint import load_model, save_model
 from torchpp.evaluation.next_event import evaluate_tpp
@@ -83,6 +83,14 @@ def _small_batch(with_cov=True, scale=1.0):
     return BatchedMVEventData(
         mv_events=[mk([0.4, 1.1, 2.0], [0, 1, 0], 0.7, 2), mk([0.3, 0.9], [1, 1], -1.2, 0), mk([0.6, 1.5, 2.2], [0, 0, 1], 0.1, 1)]
     )
+
+
+def _const_exp_hawkes(D, seed=0, **kw):
+    return hawkes(D, "const", "exp", seed=seed, **kw)
+
+
+def _cov_const_exp_hawkes(D, covariates, seed=0, **kw):
+    return hawkes(D, "cov_const", "exp", covariates=covariates, seed=seed, **kw)
 
 
 def _cov_model(cls, D=2, beta_scale=0.0, seed=0, **kw):
@@ -186,7 +194,7 @@ def test_numeric_coefficients_recovered_within_three_se():
 
 @pytest.mark.parametrize(
     "cls,base_cls",
-    [(CovariatePoissonProcess, PoissonProcess), (CovConstBaselineExpKernelHawkesProcess, ConstBaselineExpKernelHawkesProcess)],
+    [(CovariatePoissonProcess, PoissonProcess), (_cov_const_exp_hawkes, _const_exp_hawkes)],
 )
 def test_absent_covariates_and_zero_beta_equal_base_model(cls, base_cls):
     batch, bare = _small_batch(), _small_batch(with_cov=False)
@@ -200,7 +208,7 @@ def test_absent_covariates_and_zero_beta_equal_base_model(cls, base_cls):
             assert float((model.likelihood(ts) - base.likelihood(ts)).abs().max()) == 0.0
             assert float((model.intensity(t, ts) - base.intensity(t, ts)).abs().max()) == 0.0
             assert float((model.cumulative_intensity(T, ts) - base.cumulative_intensity(T, ts)).abs().max()) == 0.0
-    if cls is CovConstBaselineExpKernelHawkesProcess:
+    if cls is _cov_const_exp_hawkes:
         h = MVEventData(torch.tensor([0.0, 0.5], dtype=DT), torch.tensor([0, 1]), covariates={"x": torch.tensor([2.0], dtype=DT), "g": torch.tensor([1.0], dtype=DT)}, T_obs=0.6)
         for mode in ("inversion", "thinning"):
             cfg = SamplingConfig(mode=mode)
@@ -209,7 +217,7 @@ def test_absent_covariates_and_zero_beta_equal_base_model(cls, base_cls):
             assert torch.equal(a.time_points, b.time_points) and torch.equal(a.event_types, b.event_types)
 
 
-@pytest.mark.parametrize("cls", [CovariatePoissonProcess, CovConstBaselineExpKernelHawkesProcess])
+@pytest.mark.parametrize("cls", [CovariatePoissonProcess, _cov_const_exp_hawkes])
 def test_permuting_covariates_changes_per_sequence_ll_and_true_pairing_wins(cls):
     seqs = _categorical_data(n_per_group=(40, 40), beta=1.0, seed=3)
     # a model that knows the truth: only the g=1 level matters
@@ -231,7 +239,7 @@ def test_permuting_covariates_changes_per_sequence_ll_and_true_pairing_wins(cls)
     assert float(ll.sum()) > float(ll_perm.sum())
 
 
-@pytest.mark.parametrize("cls", [CovariatePoissonProcess, CovConstBaselineExpKernelHawkesProcess])
+@pytest.mark.parametrize("cls", [CovariatePoissonProcess, _cov_const_exp_hawkes])
 def test_gradient_flows_to_beta_and_baseline(cls):
     model = _cov_model(cls, beta_scale=0.3).train()
     batch = _small_batch()
@@ -322,7 +330,7 @@ def test_exp_beta_shifts_the_expected_count(mode):
 
 
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("cls", [CovariatePoissonProcess, CovConstBaselineExpKernelHawkesProcess])
+@pytest.mark.parametrize("cls", [CovariatePoissonProcess, _cov_const_exp_hawkes])
 def test_single_pass_matches_per_prefix_with_covariates(cls):
     model = _cov_model(cls, beta_scale=0.6)
     data = _small_batch().to_sequences()
@@ -336,7 +344,7 @@ def test_single_pass_matches_per_prefix_with_covariates(cls):
     assert evaluate_tpp(model, bare, compute_marginals=False, method="per_prefix")["joint_ll"] != with_cov
 
 
-@pytest.mark.parametrize("cls", [CovariatePoissonProcess, CovConstBaselineExpKernelHawkesProcess])
+@pytest.mark.parametrize("cls", [CovariatePoissonProcess, _cov_const_exp_hawkes])
 def test_closed_form_ci_matches_numerical_with_nonzero_beta(cls):
     from dataclasses import replace
 

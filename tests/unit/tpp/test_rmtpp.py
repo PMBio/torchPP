@@ -6,13 +6,14 @@ import pytest
 import torch
 
 import torchpp as tpp
+from helpers import encoder_model
 from torchpp.modules.nn.encoder import GRUEncoder
 from torchpp.training import default_fit_config
 
 
 def _model(time_scale=1.0, D=3, seed=0, terminating=False):
     enc = GRUEncoder(num_event_types=D, n_embd=8, num_layers=1)
-    return tpp.RMTPPProcess(enc, time_scale=time_scale, terminating=terminating, seed=seed).double()
+    return encoder_model(enc, "rmtpp", time_scale=time_scale, terminating=terminating, seed=seed).double()
 
 
 def _seqs(D=3, n=6, seed=1, dtype=torch.float64):

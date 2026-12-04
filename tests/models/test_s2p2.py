@@ -11,9 +11,9 @@ import pytest
 import torch
 
 import torchpp as tpp
+from helpers import encoder_model
 from torchpp.modules.nn.s2p2 import S2P2Encoder, S2P2Head, _complex, _scan_decay
 from torchpp.tpp.base_tpp import CIConfig
-from torchpp.tpp.neural import S2P2Process
 from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData
 
@@ -28,7 +28,7 @@ def _model(*, hidden=8, state=8, n_layers=2, input_dependent=False, seed=0, has_
         num_event_types=D, hidden_dim=hidden, state_dim=state, n_layers=n_layers, input_dependent=input_dependent,
         has_origin=has_origin, **(enc_kw or {}),
     )
-    model = S2P2Process(enc, **kw).double()
+    model = encoder_model(enc, "s2p2", **kw).double()
     with torch.no_grad():
         for layer in enc.layers:
             layer.initial_state.normal_(0, 0.3)

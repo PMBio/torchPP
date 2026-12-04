@@ -14,13 +14,12 @@ import pytest
 import torch
 from torchpp.utils.event_data import TokenRoles
 
-from helpers import create_model
+from helpers import const_exp_hawkes, create_model, hawkes
 from torchpp.modules.intensity import ConstantBaselineModule, ConstantBaselineParams, ExpKernelParams
 from torchpp.modules.intensity import MLPSplineKernelModule
 from torchpp.tpp.base_tpp import CIConfig, SamplingConfig
 from torchpp.training.model_factory import create_model as build_model
 from torchpp.tpp.baseline import LogLinearPoissonParams, LogLinearPoissonProcess, PoissonProcess, PoissonProcessParams
-from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
 from torchpp.evaluation.next_event import _build_prediction_items, evaluate_at_time
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
@@ -37,7 +36,7 @@ def _batch(*seqs):
 
 def _hawkes(mu, alpha, beta, **kw):
     D = len(mu)
-    return ConstBaselineExpKernelHawkesProcess(
+    return const_exp_hawkes(
         D=D,
         baseline_params=ConstantBaselineParams(mu=torch.tensor(mu, dtype=DT)),
         kernel_params=ExpKernelParams(alpha=torch.tensor(alpha, dtype=DT), beta=torch.tensor(beta, dtype=DT)),
@@ -433,11 +432,12 @@ def test_survival_and_cdf_at_infinity(model_type):
 
 def _spike_model():
     from torchpp.modules.intensity import SplineKernelParams
-    from torchpp.tpp.hawkes import ConstBaselineSplineKernelHawkesProcess
 
     heights = torch.tensor([[[0.01, 0.01, 0.01, 5.0, 0.01, 0.01]]], dtype=DT)
-    return ConstBaselineSplineKernelHawkesProcess(
+    return hawkes(
         1,
+        "const",
+        "spline",
         kernel_num_knots=6,
         kernel_delta_t=torch.tensor([2.9, 0.05, 0.05, 0.05, 0.05], dtype=DT),
         baseline_params=ConstantBaselineParams(mu=torch.tensor([0.1], dtype=DT)),

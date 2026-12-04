@@ -14,8 +14,9 @@ import numpy as np
 import pytest
 import torch
 
+from helpers import encoder_model
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder
-from torchpp.tpp.neural import NHPProcess
+from torchpp.tpp.neural import NeuralTPP
 from torchpp.training.checkpoint import load_model, save_model
 from torchpp.training.model_factory import create_model
 from torchpp.utils.event_data import BatchedMVEventData, TokenRoles
@@ -35,7 +36,7 @@ def _softplus(x):
 class _Reference:
     """Mei & Eisner CT-LSTM from the weights of a TorchPP NHP model, in float64 NumPy."""
 
-    def __init__(self, model: NHPProcess):
+    def __init__(self, model: NeuralTPP):
         sd = {k: v.detach().double().numpy() for k, v in model.state_dict().items()}
         self.emb = sd["encoder.type_emb.weight"]
         self.W = sd["encoder.cell.linear_layer.weight"]
@@ -91,10 +92,10 @@ def _batch(seed: int, n_events: int = 8):
     return t, k, T
 
 
-def _model(has_origin: bool, seed: int = 0) -> NHPProcess:
+def _model(has_origin: bool, seed: int = 0) -> NeuralTPP:
     torch.manual_seed(seed)
     enc = ContTimeLSTMEncoder(D, H, has_origin=has_origin)
-    model = NHPProcess(enc, token_roles=TokenRoles(has_origin=has_origin)).double()
+    model = encoder_model(enc, "nhp", token_roles=TokenRoles(has_origin=has_origin)).double()
     with torch.no_grad():  # a non-trivial readout, so that lambda is not flat
         model.head.linear.weight.mul_(3.0)
         model.head.linear.bias.normal_(0.0, 0.5)
@@ -155,7 +156,7 @@ def test_encoder_origin_column_is_the_bos_right_limit_state():
 def test_hand_built_origin_model_round_trips(tmp_path):
     torch.manual_seed(0)
     enc = ContTimeLSTMEncoder(D, H, has_origin=True)
-    model = NHPProcess(enc, token_roles=TokenRoles(has_origin=True)).double()
+    model = encoder_model(enc, "nhp", token_roles=TokenRoles(has_origin=True)).double()
     model.ci_config = dataclasses.replace(model.ci_config, rule="trapezoidal")
     t, k, T = _batch(0)
     expected = model.likelihood(_ts(t, k, T)).item()

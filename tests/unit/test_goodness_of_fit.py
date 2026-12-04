@@ -7,7 +7,7 @@ import torch
 import torchpp as t
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
 from torchpp.tpp.baseline import PoissonProcess, PoissonProcessParams
-from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
+from helpers import const_exp_hawkes
 from torchpp.evaluation.goodness_of_fit import (
     _select_items,
     expected_calibration_error,
@@ -38,7 +38,7 @@ BETA = [[1.5, 2.0], [0.8, 1.2]]
 
 
 def hawkes(D=2, mu=MU, alpha=ALPHA, beta=BETA, time_scale=1.0, **kw):
-    m = ConstBaselineExpKernelHawkesProcess(
+    m = const_exp_hawkes(
         D,
         baseline_params=ConstantBaselineParams(mu=torch.tensor(mu, dtype=F64)),
         kernel_params=ExpKernelParams(alpha=torch.tensor(alpha, dtype=F64), beta=torch.tensor(beta, dtype=F64)),
@@ -149,7 +149,7 @@ def test_hawkes_compensator_four_events():
 def test_hawkes_one_type_hand_formula():
     # D = 1: Lambda_i = mu g + sum_{j<i} alpha (exp(-beta (t_{i-1}-t_j)) - exp(-beta g))
     mu, al, be = 0.9, 0.5, 1.7
-    model = ConstBaselineExpKernelHawkesProcess(
+    model = const_exp_hawkes(
         1,
         baseline_params=ConstantBaselineParams(mu=torch.tensor([mu], dtype=F64)),
         kernel_params=ExpKernelParams(alpha=torch.tensor([[al]], dtype=F64), beta=torch.tensor([[be]], dtype=F64)),

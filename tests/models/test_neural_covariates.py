@@ -8,11 +8,12 @@ import numpy as np
 import pytest
 import torch
 
-from helpers import create_model as helper_model
+from helpers import create_model as helper_model, encoder_model
 from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.modules.nn.encoder import GRUEncoder
 from torchpp.tpp import SamplingConfig
-from torchpp.tpp.neural import IntensityFreeProcess, RMTPPProcess
+from torchpp.modules.nn.heads import RMTPPHead
+from torchpp.tpp.neural import IntensityFreeProcess
 from torchpp.training import create_model
 from torchpp.training.checkpoint import load_model, save_model
 from torchpp.evaluation.next_event import evaluate_tpp
@@ -47,7 +48,7 @@ def _activate(model, seed=0, std=0.5):
 def _outputs(model, batch):
     t = torch.tensor([3.5, 3.2, 3.9])
     out = {"ll": model.likelihood(batch), "dt": model.density_time(t, batch, log=True), "pm": model.prob_mark(batch, log=True)}
-    if isinstance(model, RMTPPProcess):
+    if isinstance(getattr(model, "head", None), RMTPPHead):
         out["int"] = model.intensity(t, batch)
         out["ci"] = model.cumulative_intensity(torch.full((3,), 4.0), batch)
     return out
@@ -140,8 +141,8 @@ def test_single_pass_matches_per_prefix_with_covariates(cov_type, _):
 
 
 @pytest.mark.parametrize("has_origin", [False, True])
-@pytest.mark.parametrize("cls", [RMTPPProcess, IntensityFreeProcess])
-def test_origin_column_is_the_last_layer_initial_state(cls, has_origin):
+@pytest.mark.parametrize("make", [lambda e: encoder_model(e, "rmtpp", seed=0), lambda e: IntensityFreeProcess(e, seed=0)], ids=["rmtpp", "intensity_free"])
+def test_origin_column_is_the_last_layer_initial_state(make, has_origin):
     enc = CovariateEncoder([CovariateField("x")], standardize=False)
     gru = GRUEncoder(2, n_embd=8, num_layers=2, has_origin=has_origin, covariates=enc)
     with torch.no_grad():
@@ -160,7 +161,7 @@ def test_origin_column_is_the_last_layer_initial_state(cls, has_origin):
         assert torch.allclose(empty[0, 0], h0[0], atol=1e-6)
     else:
         assert out.shape[1] == 2
-    model = cls(gru, seed=0).eval()
+    model = make(gru).eval()
     assert torch.isfinite(model.likelihood(batch)).all()
 
 
@@ -221,7 +222,7 @@ def _test_ll(model, seqs):
 def _synthetic_models(cov_type, base_type):
     enc_fields = [CovariateField("g", "categorical", num_categories=2)]
     if cov_type == "cov_rmtpp":
-        mk = lambda e: RMTPPProcess(e, seed=0)
+        mk = lambda e: encoder_model(e, "rmtpp", seed=0)
     else:
         mk = lambda e: IntensityFreeProcess(e, num_mix_components=4, seed=0)
     cov = mk(GRUEncoder(1, n_embd=16, num_layers=1, covariates=CovariateEncoder(enc_fields)))

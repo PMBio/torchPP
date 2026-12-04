@@ -1,7 +1,8 @@
 """Temporal point process model classes.
 
-The abstract bases, the integration/sampling configs and every model of the
-registry (Poisson, Hawkes, inhibitive Hawkes and neural TPPs).
+The abstract bases, the integration/sampling configs and the model classes of the registry. The
+Hawkes and neural models that pair modules are ``HawkesProcess`` and ``NeuralTPP``; build a named
+model with :func:`~torchpp.training.model_factory.create_model`.
 """
 
 from torchpp.tpp.base_tpp import (
@@ -31,44 +32,13 @@ from torchpp.tpp.baseline import (
     PoissonProcess,
     SplinePoissonProcess,
 )
-from torchpp.tpp.hawkes import (
-    CovConstBaselineExpKernelHawkesProcess,
-    ConstBaselineExpKernelHawkesProcess,
-    LowRankExpKernelHawkesProcess,
-    ConstBaselinePiecewiseKernelHawkesProcess,
-    ConstBaselineSplineKernelHawkesProcess,
-    HawkesProcess,
-    InhibitiveConstBaselineExpKernelHawkesProcess,
-    InhibitiveHawkesProcess,
-    InhibitiveSplineBaselineExpKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPSplineKernelHawkesProcess,
-    InhibitiveSplineBaselineSplineKernelHawkesProcess,
-    LogLinearBaselineExpKernelHawkesProcess,
-    PiecewiseBaselineExpKernelHawkesProcess,
-    SplineBaselineExpKernelHawkesProcess,
-    SplineBaselineSplineKernelHawkesProcess,
-)
+from torchpp.tpp.hawkes import HawkesProcess
 from torchpp.tpp.neural import (
+    ANHNProcess,
     AttNHPProcess,
     IntensityFreeProcess,
-    LocalTHPProcess,
-    MambaHawkesProcess,
-    QuantileTPP,
-    NeuralLogLinearProcess,
-    NeuralMLPProcess,
-    NeuralPiecewiseConstantProcess,
-    NeuralPoissonProcess,
-    NeuralSplineProcess,
     NeuralTPP,
-    NHPProcess,
-    ODETPPProcess,
-    S2P2Process,
-    ANHNProcess,
-    FullyNNProcess,
-    RMTPPProcess,
-    SAHPProcess,
-    THPProcess,
+    QuantileTPP,
 )
 
 __all__ = [
@@ -85,46 +55,16 @@ __all__ = [
     "Sample",
     "BaselineTPP",
     "HawkesProcess",
-    "InhibitiveHawkesProcess",
     "NeuralTPP",
     # Poisson processes
     "PoissonProcess",
     "LogLinearPoissonProcess",
     "SplinePoissonProcess",
     "PiecewisePoissonProcess",
-    # Hawkes processes
-    "ConstBaselineExpKernelHawkesProcess",
-    "LowRankExpKernelHawkesProcess",
-    "LogLinearBaselineExpKernelHawkesProcess",
-    "SplineBaselineExpKernelHawkesProcess",
-    "PiecewiseBaselineExpKernelHawkesProcess",
-    "ConstBaselineSplineKernelHawkesProcess",
-    "ConstBaselinePiecewiseKernelHawkesProcess",
-    "SplineBaselineSplineKernelHawkesProcess",
-    # Inhibitive Hawkes processes
-    "InhibitiveConstBaselineExpKernelHawkesProcess",
-    "InhibitiveSplineBaselineExpKernelHawkesProcess",
-    "InhibitiveSplineBaselineSplineKernelHawkesProcess",
-    "InhibitiveSplineBaselineMLPKernelHawkesProcess",
-    "InhibitiveSplineBaselineMLPSplineKernelHawkesProcess",
-    # Neural TPPs
-    "NeuralPoissonProcess",
-    "NeuralLogLinearProcess",
-    "NeuralSplineProcess",
-    "NeuralPiecewiseConstantProcess",
-    "NeuralMLPProcess",
-    "THPProcess",
-    "SAHPProcess",
-    "MambaHawkesProcess",
-    "LocalTHPProcess",
+    # Neural TPPs with their own intensity or density
     "IntensityFreeProcess",
     "QuantileTPP",
-    "NHPProcess",
-    "FullyNNProcess",
-    "RMTPPProcess",
     "AttNHPProcess",
-    "ODETPPProcess",
-    "S2P2Process",
     "ANHNProcess",
     # Generative (non-autoregressive; no likelihood)
     "AddThin",
@@ -138,5 +78,4 @@ __all__ = [
     "fixed_count_forecast_samples",
     # Covariate-aware
     "CovariatePoissonProcess",
-    "CovConstBaselineExpKernelHawkesProcess",
 ]

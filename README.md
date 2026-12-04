@@ -133,7 +133,7 @@ The storage locations are set by two environment variables.
 
 ```python
 import torch
-from torchpp import BatchedMVEventData, MVEventData, ConstBaselineExpKernelHawkesProcess
+from torchpp import BatchedMVEventData, MVEventData, create_model
 
 # Two sequences with D=2 event types, observed on [0, T_obs].
 seqs = [
@@ -142,7 +142,7 @@ seqs = [
 ]
 batch = BatchedMVEventData(mv_events=seqs)
 
-model = ConstBaselineExpKernelHawkesProcess(D=2, seed=0)
+model = create_model("const_exp_hawkes", D=2, seed=0)
 opt = torch.optim.Adam(model.parameters(), lr=0.05)
 for _ in range(200):
     opt.zero_grad()
@@ -221,33 +221,38 @@ with `-c wandb/offline` or `-c wandb/online`.
 Each model has a `model_type`, and its configuration is in `configs/model/<model_type>.yaml`.
 The table below lists a selection of the models.
 
-| Family | `model_type` | Class | Intensity |
+| Family | `model_type` | Class and parts | Intensity |
 |---|---|---|---|
 | Poisson | `poisson` | `PoissonProcess` | constant rate per event type |
 | | `spline_poisson` | `SplinePoissonProcess` | linear-spline rate over time |
-| Hawkes (Hawkes, 1971) | `const_exp_hawkes` | `ConstBaselineExpKernelHawkesProcess` | constant baseline + exponential kernel |
-| | `spline_exp_hawkes` | `SplineBaselineExpKernelHawkesProcess` | spline baseline + exponential kernel |
-| | `const_spline_hawkes` | `ConstBaselineSplineKernelHawkesProcess` | constant baseline + spline kernel |
-| | `spline_spline_hawkes` | `SplineBaselineSplineKernelHawkesProcess` | spline baseline + spline kernel |
-| Inhibitive Hawkes | `inhibitive_const_exp_hawkes` | `InhibitiveConstBaselineExpKernelHawkesProcess` | softplus(constant + exponential): kernels may inhibit |
-| | `inhibitive_spline_spline_hawkes` | `InhibitiveSplineBaselineSplineKernelHawkesProcess` | softplus(spline + spline): kernels may inhibit |
-| Neural (transformer encoder) | `neural_poisson` | `NeuralPoissonProcess` | constant rate per inter-event interval |
-| | `neural_spline` | `NeuralSplineProcess` | linear spline in the time since the last event |
-| | `thp` | `THPProcess` | Transformer Hawkes Process (Zuo et al., 2020) |
-| | `sahp` | `SAHPProcess` | Self-Attentive Hawkes Process (Zhang et al., 2020) |
-| Neural (recurrent / attention) | `rmtpp` | `RMTPPProcess` | Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016) |
-| | `fullynn` | `FullyNNProcess` | FullyNN, monotone neural cumulative intensity (Omi et al., 2019) |
-| | `nhp` | `NHPProcess` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
+| Hawkes (Hawkes, 1971) | `const_exp_hawkes` | `HawkesProcess`: constant baseline, exponential kernel | constant baseline + exponential kernel |
+| | `spline_exp_hawkes` | `HawkesProcess`: spline baseline, exponential kernel | spline baseline + exponential kernel |
+| | `const_spline_hawkes` | `HawkesProcess`: constant baseline, spline kernel | constant baseline + spline kernel |
+| | `spline_spline_hawkes` | `HawkesProcess`: spline baseline, spline kernel | spline baseline + spline kernel |
+| Inhibitive Hawkes | `inhibitive_const_exp_hawkes` | `HawkesProcess` with a softplus link: constant baseline, exponential kernel | softplus(constant + exponential): kernels may inhibit |
+| | `inhibitive_spline_spline_hawkes` | `HawkesProcess` with a softplus link: spline baseline, spline kernel | softplus(spline + spline): kernels may inhibit |
+| Neural (transformer encoder) | `neural_poisson` | `NeuralTPP`: transformer encoder, `PoissonHead` | constant rate per inter-event interval |
+| | `neural_spline` | `NeuralTPP`: transformer encoder, `SplineHead` | linear spline in the time since the last event |
+| | `thp` | `NeuralTPP`: transformer encoder, `THPHead` | Transformer Hawkes Process (Zuo et al., 2020) |
+| | `sahp` | `NeuralTPP`: transformer encoder, `SAHPHead` | Self-Attentive Hawkes Process (Zhang et al., 2020) |
+| Neural (recurrent / attention) | `rmtpp` | `NeuralTPP`: GRU encoder, `RMTPPHead` | Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016) |
+| | `fullynn` | `NeuralTPP`: GRU encoder, `FullyNNHead` | FullyNN, monotone neural cumulative intensity (Omi et al., 2019) |
+| | `nhp` | `NeuralTPP`: continuous-time LSTM encoder, `CTLSTMHead` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | | `attnhp` | `AttNHPProcess` | Attentive Neural Hawkes Process (Yang et al., 2022) |
-| | `odetpp` | `ODETPPProcess` | Neural-ODE TPP: latent state flowing between events, GRU jump at events (experimental) |
-| | `s2p2` | `S2P2Process` | State-space point process: stacked latent linear Hawkes layers (Chang et al., 2025, experimental) |
-| | `mamba_hawkes` | `MambaHawkesProcess` | Mamba Hawkes Process: selective state-space encoder with the inter-event time as step size, THP intensity (Dai et al., 2024) |
-| | `local_thp` | `LocalTHPProcess` | THP intensity on a sliding-window attention encoder, linear in the sequence length |
+| | `odetpp` | `NeuralTPP`: ODE encoder, `ODEHead` | Neural-ODE TPP: latent state flowing between events, GRU jump at events (experimental) |
+| | `s2p2` | `NeuralTPP`: state-space encoder, `S2P2Head` | State-space point process: stacked latent linear Hawkes layers (Chang et al., 2025, experimental) |
+| | `mamba_hawkes` | `NeuralTPP`: Mamba encoder, `THPHead` | Mamba Hawkes Process: selective state-space encoder with the inter-event time as step size, THP intensity (Dai et al., 2024) |
+| | `local_thp` | `NeuralTPP`: local-attention encoder, `THPHead` | THP intensity on a sliding-window attention encoder, linear in the sequence length |
 | | `anhn` | `ANHNProcess` | Attentive Neural Hawkes Network: LSTM encoder, attention-weighted pairwise Hawkes terms (Xue et al., 2021, experimental) |
-| | `cov_rmtpp` | `RMTPPProcess` | RMTPP on a GRU whose initial state is set by static covariates (experimental) |
+| | `cov_rmtpp` | `NeuralTPP`: covariate GRU encoder, `RMTPPHead` | RMTPP on a GRU whose initial state is set by static covariates (experimental) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
 | | `quantile_tpp` | `QuantileTPP` | rational-quadratic spline quantile function of the inter-event time (Ben Taieb, 2022) |
 | | `cov_intensity_free` | `IntensityFreeProcess` | IntensityFree on a covariate-initialised GRU (experimental) |
+
+`create_model("<model_type>", D=...)` builds a model. A Hawkes or neural model is a composition:
+`HawkesProcess(baseline, kernel, D, link=...)` pairs a baseline module with a kernel module, and
+`NeuralTPP(encoder, head)` pairs a sequence encoder with an intensity head, so any other pairing
+is built the same way.
 
 All 45 types are defined in the model registry (`torchpp/training/registry.py`,
 `VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see

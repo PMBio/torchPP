@@ -114,8 +114,7 @@ def test_neural_subclass_defining_the_hook_is_positional_and_sees_every_interval
 
 
 def test_neural_subclass_over_a_left_state_head_takes_the_left_state_hook():
-    # Behaviour change pinned: a subclass of NeuralTPP behaves like NeuralTPP and NHPProcess.
-    from torchpp.tpp.neural import NHPProcess
+    # A subclass of NeuralTPP behaves like NeuralTPP.
     from torchpp.utils.seeding import seeded_init
 
     ts, _, _ = _forecast_inputs()

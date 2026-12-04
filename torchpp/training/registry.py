@@ -15,11 +15,36 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from torchpp.modules.nn.attnhp import AttNHPEncoder
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder, GRUEncoder, ODEEncoder
-from torchpp.modules.nn.s2p2 import S2P2Encoder
+from torchpp.modules.nn.s2p2 import S2P2Encoder, S2P2Head
 from torchpp.modules.nn.anhn import ANHNEncoder
 from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
 from torchpp.modules.nn.transformer import TransformerConfig, TransformerEncoder
-from torchpp.modules.covariates import CovariateEncoder, CovariateField
+from torchpp.modules.covariates import CovariateBaseline, CovariateEncoder, CovariateField
+from torchpp.modules.intensity import (
+    ConstantBaselineModule,
+    ExpKernelModule,
+    LogLinearBaselineModule,
+    LowRankExpKernelModule,
+    MLPKernelModule,
+    MLPSplineKernelModule,
+    PiecewiseConstantBaselineModule,
+    PiecewiseConstantKernelModule,
+    SplineBaselineModule,
+    SplineKernelModule,
+)
+from torchpp.modules.nn.heads import (
+    CTLSTMHead,
+    FullyNNHead,
+    LogLinearHead,
+    MLPHead,
+    ODEHead,
+    PiecewiseConstantHead,
+    PoissonHead,
+    RMTPPHead,
+    SAHPHead,
+    SplineHead,
+    THPHead,
+)
 from torchpp.tpp.add_thin import AddThin
 from torchpp.tpp.edit_tpp import EditTPP
 from torchpp.tpp.eventflow import EventFlow
@@ -33,42 +58,9 @@ from torchpp.tpp.baseline import (
     PoissonProcess,
     SplinePoissonProcess,
 )
-from torchpp.tpp.hawkes import (
-    CovConstBaselineExpKernelHawkesProcess,
-    ConstBaselineExpKernelHawkesProcess,
-    LowRankExpKernelHawkesProcess,
-    ConstBaselinePiecewiseKernelHawkesProcess,
-    ConstBaselineSplineKernelHawkesProcess,
-    InhibitiveConstBaselineExpKernelHawkesProcess,
-    InhibitiveSplineBaselineExpKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPSplineKernelHawkesProcess,
-    InhibitiveSplineBaselineSplineKernelHawkesProcess,
-    LogLinearBaselineExpKernelHawkesProcess,
-    PiecewiseBaselineExpKernelHawkesProcess,
-    SplineBaselineExpKernelHawkesProcess,
-    SplineBaselineSplineKernelHawkesProcess,
-)
-from torchpp.tpp.neural import (
-    AttNHPProcess,
-    IntensityFreeProcess,
-    QuantileTPP,
-    NeuralLogLinearProcess,
-    NeuralMLPProcess,
-    NeuralPiecewiseConstantProcess,
-    NeuralPoissonProcess,
-    NeuralSplineProcess,
-    LocalTHPProcess,
-    MambaHawkesProcess,
-    NHPProcess,
-    ODETPPProcess,
-    S2P2Process,
-    ANHNProcess,
-    FullyNNProcess,
-    RMTPPProcess,
-    SAHPProcess,
-    THPProcess,
-)
+from torchpp.tpp.base_tpp import CIConfig
+from torchpp.tpp.hawkes import HawkesProcess
+from torchpp.tpp.neural import ANHNProcess, AttNHPProcess, IntensityFreeProcess, NeuralTPP, QuantileTPP
 from torchpp.training import arch as A
 from torchpp.utils.math import interaction_spline_knot_gaps
 
@@ -88,6 +80,15 @@ class BuildContext:
     D: int
     stats: Optional["DatasetStats"]
     kw: dict = field(default_factory=dict)
+
+    @property
+    def seed(self) -> Optional[int]:
+        return self.kw.get("seed")
+
+    @property
+    def kernel_seed(self) -> Optional[int]:
+        """Seed of the kernel module: one after the baseline's, so the two draw different weights."""
+        return self.seed + 1 if self.seed is not None else None
 
     @property
     def has_origin(self) -> bool:
@@ -155,16 +156,6 @@ def _transformer_config(enc: A.TransformerEncoderConfig, D: int) -> TransformerC
     return TransformerConfig(
         num_event_types=D, n_layer=enc.n_layers, n_head=enc.n_heads, n_embd=enc.n_embd, dropout=enc.dropout
     )
-
-
-def _neural(cls, extra: Optional[Callable] = None):
-    """Builder for a transformer-encoder model; ``extra(arch, ctx)`` returns head-specific kwargs."""
-
-    def build(arch, c):
-        kwargs = extra(arch, c) if extra is not None else {}
-        return cls(c.D, config=_transformer_config(arch.encoder, c.D), **kwargs, **c.kw)
-
-    return build
 
 
 def _neural_name(head: str, with_bins: bool = False):
@@ -319,48 +310,13 @@ def _quantile_tpp(arch, c):
     return QuantileTPP(encoder, num_bins=arch.head.num_bins, tail_start=arch.head.tail_start, **c.kw)
 
 
-def _nhp(arch, c):
-    return NHPProcess(build_encoder(arch.encoder, c.D, c.has_origin), **c.kw)
-
-
-def _odetpp(arch, c):
-    encoder = build_encoder(arch.encoder, c.D, c.has_origin)
-    return ODETPPProcess(encoder, readout=arch.head.readout, readout_hidden=arch.head.readout_hidden, **c.kw)
-
-
-def _s2p2(arch, c):
-    return S2P2Process(build_encoder(arch.encoder, c.D, c.has_origin), bias=arch.head.bias, **c.kw)
-
-
-def _mamba_hawkes(arch, c):
-    return MambaHawkesProcess(build_encoder(arch.encoder, c.D, c.has_origin), **c.kw)
-
-
-def _local_thp(arch, c):
-    return LocalTHPProcess(build_encoder(arch.encoder, c.D, c.has_origin), **c.kw)
-
-
 def _anhn(arch, c):
     encoder = build_encoder(arch.encoder, c.D, c.has_origin)
     return ANHNProcess(encoder, n_heads=arch.head.n_heads, dropout=arch.head.dropout, **c.kw)
 
 
-def _fullynn(arch, c):
-    encoder = build_encoder(arch.encoder, c.D, c.has_origin)
-    return FullyNNProcess(encoder, n_hidden=arch.head.n_hidden, **c.kw)
-
-
-def _rmtpp(arch, c):
-    encoder = build_encoder(arch.encoder, c.D, c.has_origin)
-    return RMTPPProcess(encoder, w_init=arch.head.w_init, **c.kw)
-
-
 def _cov_gru(arch, c) -> GRUEncoder:
     return build_encoder(arch.encoder, c.D, c.has_origin, covariates=_covariate_encoder(arch, c))
-
-
-def _cov_rmtpp(arch, c):
-    return RMTPPProcess(_cov_gru(arch, c), w_init=arch.head.w_init, **c.kw)
 
 
 def _cov_intensity_free(arch, c):
@@ -377,28 +333,169 @@ def _baseline_kw(arch, c) -> dict:
     return dict(baseline_num_knots=arch.baseline.num_knots, baseline_delta_t=c.baseline_spacing(arch.baseline))
 
 
-def _kernel_kw(arch, c) -> dict:
-    return dict(kernel_num_knots=arch.kernel.num_knots, kernel_delta_t=c.knot_gaps(arch.kernel, arch.kernel.num_knots))
-
-
-def _spline_spline(cls, inhibitive: bool):
-    def build(arch, c):
-        extra = dict(link=arch.link) if inhibitive else {}
-        return cls(D=c.D, **_baseline_kw(arch, c), **_kernel_kw(arch, c), dataset_stats=c.stats, **extra, **c.kw)
-
-    return build
-
-
 def _baseline_model(cls):
     return lambda arch, c: cls(D=c.D, **_baseline_kw(arch, c), dataset_stats=c.stats, **c.kw)
 
 
-def _kernel_model(cls):
-    return lambda arch, c: cls(D=c.D, **_kernel_kw(arch, c), dataset_stats=c.stats, **c.kw)
+# --- Hawkes pairings: a baseline module factory and a kernel module factory, each ``(arch, c, link)``. ---
 
 
-def _bins(arch, c) -> dict:
-    return dict(num_bins=arch.head.num_bins, knot_gaps=c.knot_gaps(arch.head, arch.head.num_bins), dataset_stats=c.stats)
+def _constrained_baseline(link) -> bool:
+    """A baseline is positive unless a link other than relu follows it."""
+    return link is None or link.lower() == "relu"
+
+
+def _const_baseline(arch, c, link):
+    return ConstantBaselineModule(c.D, seed=c.seed, constrained=_constrained_baseline(link), dataset_stats=c.stats)
+
+
+def _loglinear_baseline(arch, c, link):
+    return LogLinearBaselineModule(D=c.D, seed=c.seed, dataset_stats=c.stats)
+
+
+def _spline_baseline(arch, c, link):
+    return SplineBaselineModule(
+        c.D, num_knots=arch.baseline.num_knots, delta_t=c.baseline_spacing(arch.baseline), seed=c.seed,
+        constrained=_constrained_baseline(link), dataset_stats=c.stats,
+    )
+
+
+def _piecewise_baseline(arch, c, link):
+    return PiecewiseConstantBaselineModule(
+        c.D, num_knots=arch.baseline.num_knots, delta_t=c.baseline_spacing(arch.baseline), seed=c.seed,
+        dataset_stats=c.stats,
+    )
+
+
+def _covariate_const_baseline(arch, c, link):
+    return CovariateBaseline(_const_baseline(arch, c, link), _covariate_encoder(arch, c))
+
+
+def _exp_kernel(arch, c, link):
+    return ExpKernelModule(c.D, seed=c.kernel_seed, constrained=link is None, dataset_stats=c.stats)
+
+
+def _lowrank_exp_kernel(arch, c, link):
+    return LowRankExpKernelModule(c.D, arch.kernel.rank, seed=c.kernel_seed, dataset_stats=c.stats)
+
+
+def _tabulated_kernel(module_cls):
+    def make(arch, c, link):
+        return module_cls(
+            c.D, num_knots=arch.kernel.num_knots, delta_t=c.knot_gaps(arch.kernel, arch.kernel.num_knots),
+            seed=c.kernel_seed, constrained=link is None, dataset_stats=c.stats,
+        )
+
+    return make
+
+
+def _mlp_kernel(arch, c, link):
+    k = arch.kernel
+    return MLPKernelModule(
+        c.D, emb_dim=k.emb_dim, time_embd_dim=k.time_emb_dim, n_hidden=k.n_hidden, n_mlp_layers=k.n_layers,
+        seed=c.kernel_seed,
+    )
+
+
+def _mlpspline_kernel(arch, c, link):
+    k = arch.kernel
+    return MLPSplineKernelModule(
+        c.D, num_knots=k.num_knots, delta_t=c.knot_gaps(k, k.num_knots), emb_dim=k.emb_dim, n_hidden=k.n_hidden,
+        n_mlp_layers=k.n_layers, seed=c.kernel_seed,
+    )
+
+
+def _interval_ci() -> CIConfig:
+    """Integration of the pre-link sum of a neural kernel: smooth within an interval and jumping only at events,
+    so it is integrated per event-knotted interval (the default of a model with a link is one global window)."""
+    return CIConfig("numerical", "interval", "mc_trapezoidal", n_points=100)
+
+
+def _hawkes(baseline: Callable, kernel: Callable, *, inhibitive: bool = False, ci: Optional[Callable] = None):
+    """Builder of a :class:`~torchpp.tpp.hawkes.HawkesProcess` of one baseline and one kernel module.
+
+    With ``inhibitive`` the process applies ``arch.link`` to the sum and its kernels are signed.
+    ``ci`` returns the model's default :class:`~torchpp.tpp.base_tpp.CIConfig`.
+    """
+
+    def build(arch, c):
+        link = arch.link if inhibitive else None
+        return HawkesProcess(
+            baseline(arch, c, link), kernel(arch, c, link), c.D, link=link,
+            ci_config=ci() if ci is not None else None, **c.kw,
+        )
+
+    return build
+
+
+# --- Neural pairings: an encoder from ``arch.encoder`` and one intensity head. ---
+
+
+def _encoder_head(make_head: Callable, *, covariates: bool = False):
+    """Builder of a :class:`~torchpp.tpp.neural.NeuralTPP`: the encoder first, then ``make_head(arch, c, encoder)``
+    (the order of the RNG draws defines the initial weights)."""
+
+    def build(arch, c):
+        cov = _covariate_encoder(arch, c) if covariates else None
+        encoder = build_encoder(arch.encoder, c.D, c.has_origin, covariates=cov)
+        return NeuralTPP(encoder, make_head(arch, c, encoder), **c.kw)
+
+    return build
+
+
+def _knot_gaps(arch, c):
+    return c.knot_gaps(arch.head, arch.head.num_bins)
+
+
+def _poisson_head(arch, c, e):
+    return PoissonHead(e.n_embd, c.D)
+
+
+def _log_linear_head(arch, c, e):
+    return LogLinearHead(e.n_embd, c.D)
+
+
+def _spline_head(arch, c, e):
+    h = arch.head
+    return SplineHead(e.n_embd, c.D, num_bins=h.num_bins, knot_gaps=_knot_gaps(arch, c), smoothness_reg=h.smoothness_reg)
+
+
+def _piecewise_constant_head(arch, c, e):
+    return PiecewiseConstantHead(e.n_embd, c.D, num_bins=arch.head.num_bins, knot_gaps=_knot_gaps(arch, c))
+
+
+def _mlp_head(arch, c, e):
+    h = arch.head
+    return MLPHead(e.n_embd, c.D, n_hidden=h.n_hidden, n_layers=h.n_layers, time_emb_dim=h.time_emb_dim)
+
+
+def _thp_head(arch, c, e):
+    """Also the head of the Mamba and local-attention encoders."""
+    return THPHead(e.n_embd, c.D)
+
+
+def _sahp_head(arch, c, e):
+    return SAHPHead(e.n_embd, c.D)
+
+
+def _ct_lstm_head(arch, c, e):
+    return CTLSTMHead(e.hidden_dim, c.D)
+
+
+def _rmtpp_head(arch, c, e):
+    return RMTPPHead(e.n_embd, c.D, w_init=arch.head.w_init)
+
+
+def _fullynn_head(arch, c, e):
+    return FullyNNHead(e.n_embd, c.D, n_hidden=arch.head.n_hidden)
+
+
+def _ode_head(arch, c, e):
+    return ODEHead(e.hidden_dim, c.D, readout=arch.head.readout, readout_hidden=arch.head.readout_hidden)
+
+
+def _s2p2_head(arch, c, e):
+    return S2P2Head(e.n_embd, e.hidden_dim, c.D, bias=arch.head.bias)
 
 
 def _covariate_encoder(arch, c) -> CovariateEncoder:
@@ -562,144 +659,116 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     ),
     # --- Hawkes processes (additive, positive kernels) ---
     "const_exp_hawkes": _spec(
-        ConstBaselineExpKernelHawkesProcess, "Hawkes process, constant baseline + exponential kernel",
+        HawkesProcess, "Hawkes process, constant baseline + exponential kernel",
         A.HawkesPenaltyArchConfig,
-        lambda arch, c: ConstBaselineExpKernelHawkesProcess(D=c.D, dataset_stats=c.stats, **c.kw),
+        _hawkes(_const_baseline, _exp_kernel),
         lambda arch: "const_exp_hawkes",
     ),
     "loglinear_exp_hawkes": _spec(
-        LogLinearBaselineExpKernelHawkesProcess, "Hawkes process, log-linear baseline + exponential kernel",
+        HawkesProcess, "Hawkes process, log-linear baseline + exponential kernel",
         A.IntensityArchConfig,
-        lambda arch, c: LogLinearBaselineExpKernelHawkesProcess(D=c.D, dataset_stats=c.stats, **c.kw),
+        _hawkes(_loglinear_baseline, _exp_kernel),
         lambda arch: "loglinear_exp_hawkes",
     ),
     "spline_exp_hawkes": _spec(
-        SplineBaselineExpKernelHawkesProcess, "Hawkes process, spline baseline + exponential kernel",
+        HawkesProcess, "Hawkes process, spline baseline + exponential kernel",
         A.SplineBaselineArchConfig,
-        _baseline_model(SplineBaselineExpKernelHawkesProcess),
+        _hawkes(_spline_baseline, _exp_kernel),
         lambda arch: f"spline_K{_K(arch)}_exp_hawkes",
     ),
     "piecewise_exp_hawkes": _spec(
-        PiecewiseBaselineExpKernelHawkesProcess, "Hawkes process, piecewise-constant baseline + exponential kernel",
+        HawkesProcess, "Hawkes process, piecewise-constant baseline + exponential kernel",
         A.SplineBaselineArchConfig,
-        _baseline_model(PiecewiseBaselineExpKernelHawkesProcess),
+        _hawkes(_piecewise_baseline, _exp_kernel),
         lambda arch: f"piecewise_K{_K(arch)}_exp_hawkes",
     ),
     "const_spline_hawkes": _spec(
-        ConstBaselineSplineKernelHawkesProcess, "Hawkes process, constant baseline + spline kernel",
+        HawkesProcess, "Hawkes process, constant baseline + spline kernel",
         A.SplineKernelArchConfig,
-        _kernel_model(ConstBaselineSplineKernelHawkesProcess),
+        _hawkes(_const_baseline, _tabulated_kernel(SplineKernelModule)),
         lambda arch: f"const_spline_kK{_kK(arch)}_hawkes",
     ),
     "const_piecewise_hawkes": _spec(
-        ConstBaselinePiecewiseKernelHawkesProcess, "Hawkes process, constant baseline + piecewise-constant kernel",
+        HawkesProcess, "Hawkes process, constant baseline + piecewise-constant kernel",
         A.SplineKernelArchConfig,
-        _kernel_model(ConstBaselinePiecewiseKernelHawkesProcess),
+        _hawkes(_const_baseline, _tabulated_kernel(PiecewiseConstantKernelModule)),
         lambda arch: f"const_piecewise_kK{_kK(arch)}_hawkes",
     ),
     "spline_spline_hawkes": _spec(
-        SplineBaselineSplineKernelHawkesProcess, "Hawkes process, spline baseline + spline kernel",
+        HawkesProcess, "Hawkes process, spline baseline + spline kernel",
         A.SplineBaselineSplineKernelArchConfig,
-        _spline_spline(SplineBaselineSplineKernelHawkesProcess, inhibitive=False),
+        _hawkes(_spline_baseline, _tabulated_kernel(SplineKernelModule)),
         lambda arch: f"spline_K{_K(arch)}_spline_kK{_kK(arch)}_hawkes",
     ),
     # --- Inhibitive Hawkes processes (signed kernels, positivity applied to the sum) ---
     "inhibitive_const_exp_hawkes": _spec(
-        InhibitiveConstBaselineExpKernelHawkesProcess, "Inhibitive Hawkes process, constant baseline + exponential kernel",
+        HawkesProcess, "Inhibitive Hawkes process, constant baseline + exponential kernel",
         A.InhibitiveArchConfig,
-        lambda arch, c: InhibitiveConstBaselineExpKernelHawkesProcess(
-            D=c.D, link=arch.link, dataset_stats=c.stats, **c.kw
-        ),
+        _hawkes(_const_baseline, _exp_kernel, inhibitive=True),
         lambda arch: f"inhibitive_{arch.link}_const_exp_hawkes",
     ),
     "inhibitive_spline_exp_hawkes": _spec(
-        InhibitiveSplineBaselineExpKernelHawkesProcess, "Inhibitive Hawkes process, spline baseline + exponential kernel",
+        HawkesProcess, "Inhibitive Hawkes process, spline baseline + exponential kernel",
         A.InhibitiveSplineBaselineArchConfig,
-        lambda arch, c: InhibitiveSplineBaselineExpKernelHawkesProcess(
-            D=c.D, **_baseline_kw(arch, c), link=arch.link, dataset_stats=c.stats, **c.kw
-        ),
+        _hawkes(_spline_baseline, _exp_kernel, inhibitive=True),
         lambda arch: f"inhibitive_{arch.link}_spline_K{_K(arch)}_exp_hawkes",
     ),
     "inhibitive_spline_spline_hawkes": _spec(
-        InhibitiveSplineBaselineSplineKernelHawkesProcess, "Inhibitive Hawkes process, spline baseline + spline kernel",
+        HawkesProcess, "Inhibitive Hawkes process, spline baseline + spline kernel",
         A.InhibitiveSplineSplineArchConfig,
-        _spline_spline(InhibitiveSplineBaselineSplineKernelHawkesProcess, inhibitive=True),
+        _hawkes(_spline_baseline, _tabulated_kernel(SplineKernelModule), inhibitive=True),
         lambda arch: f"inhibitive_{arch.link}_spline_K{_K(arch)}_spline_kK{_kK(arch)}_hawkes",
     ),
     "inhibitive_spline_mlp_hawkes": _spec(
-        InhibitiveSplineBaselineMLPKernelHawkesProcess,
-        "Inhibitive Hawkes process, spline baseline + MLP kernel (experimental)",
+        HawkesProcess, "Inhibitive Hawkes process, spline baseline + MLP kernel (experimental)",
         A.InhibitiveMLPKernelArchConfig,
-        lambda arch, c: InhibitiveSplineBaselineMLPKernelHawkesProcess(
-            D=c.D,
-            **_baseline_kw(arch, c),
-            link=arch.link,
-            dataset_stats=c.stats,
-            kernel_emb_dim=arch.kernel.emb_dim,
-            kernel_time_emb_dim=arch.kernel.time_emb_dim,
-            kernel_n_hidden=arch.kernel.n_hidden,
-            kernel_n_layers=arch.kernel.n_layers,
-            **c.kw,
-        ),
+        _hawkes(_spline_baseline, _mlp_kernel, inhibitive=True, ci=_interval_ci),
         lambda arch: f"inhibitive_{arch.link}_spline_K{_K(arch)}_mlp_hawkes",
         experimental=True,
     ),
     "inhibitive_spline_mlpspline_hawkes": _spec(
-        InhibitiveSplineBaselineMLPSplineKernelHawkesProcess,
-        "Inhibitive Hawkes process, spline baseline + MLP-predicted spline kernel (experimental)",
+        HawkesProcess, "Inhibitive Hawkes process, spline baseline + MLP-predicted spline kernel (experimental)",
         A.InhibitiveMLPSplineKernelArchConfig,
-        lambda arch, c: InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(
-            D=c.D,
-            **_baseline_kw(arch, c),
-            **_kernel_kw(arch, c),
-            link=arch.link,
-            dataset_stats=c.stats,
-            kernel_emb_dim=arch.kernel.emb_dim,
-            kernel_n_hidden=arch.kernel.n_hidden,
-            kernel_n_layers=arch.kernel.n_layers,
-            **c.kw,
-        ),
+        _hawkes(_spline_baseline, _mlpspline_kernel, inhibitive=True, ci=_interval_ci),
         lambda arch: f"inhibitive_{arch.link}_spline_K{_K(arch)}_mlpspline_kK{_kK(arch)}_hawkes",
         experimental=True,
     ),
     # --- Neural TPPs: shared transformer encoder + intensity head ---
     "neural_poisson": _spec(
-        NeuralPoissonProcess, "Neural TPP, constant intensity per interval", A.NeuralArchConfig,
-        _neural(NeuralPoissonProcess), _neural_name("poisson"),
+        NeuralTPP, "Neural TPP, constant intensity per interval", A.NeuralArchConfig,
+        _encoder_head(_poisson_head),
+        _neural_name("poisson"),
     ),
     "neural_log_linear": _spec(
-        NeuralLogLinearProcess, "Neural TPP, log-linear intensity per interval", A.NeuralArchConfig,
-        _neural(NeuralLogLinearProcess), _neural_name("log_linear"),
+        NeuralTPP, "Neural TPP, log-linear intensity per interval", A.NeuralArchConfig,
+        _encoder_head(_log_linear_head),
+        _neural_name("log_linear"),
     ),
     "neural_spline": _spec(
-        NeuralSplineProcess, "Neural TPP, linear-spline intensity per interval", A.NeuralSplineArchConfig,
-        _neural(NeuralSplineProcess, lambda arch, c: dict(**_bins(arch, c), spline_smoothness_reg=arch.head.smoothness_reg)),
+        NeuralTPP, "Neural TPP, linear-spline intensity per interval", A.NeuralSplineArchConfig,
+        _encoder_head(_spline_head),
         _neural_name("spline", with_bins=True),
     ),
     "neural_mlp": _spec(
-        NeuralMLPProcess, "Neural TPP, MLP intensity of the elapsed time", A.NeuralMLPArchConfig,
-        _neural(
-            NeuralMLPProcess,
-            lambda arch, c: dict(
-                n_hidden=arch.head.n_hidden, n_layers=arch.head.n_layers, time_emb_dim=arch.head.time_emb_dim
-            ),
-        ),
+        NeuralTPP, "Neural TPP, MLP intensity of the elapsed time", A.NeuralMLPArchConfig,
+        _encoder_head(_mlp_head),
         _neural_name("mlp"),
     ),
     "neural_piecewise_constant": _spec(
-        NeuralPiecewiseConstantProcess, "Neural TPP, piecewise-constant intensity per interval",
-        A.NeuralPiecewiseArchConfig,
-        _neural(NeuralPiecewiseConstantProcess, _bins),
+        NeuralTPP, "Neural TPP, piecewise-constant intensity per interval", A.NeuralPiecewiseArchConfig,
+        _encoder_head(_piecewise_constant_head),
         _neural_name("piecewise_constant"),
     ),
     # --- Published neural architectures ---
     "thp": _spec(
-        THPProcess, "Transformer Hawkes Process (Zuo et al., 2020)", A.NeuralArchConfig,
-        _neural(THPProcess), lambda arch: f"transformer_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d_thp",
+        NeuralTPP, "Transformer Hawkes Process (Zuo et al., 2020)", A.NeuralArchConfig,
+        _encoder_head(_thp_head),
+        lambda arch: f"transformer_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d_thp",
     ),
     "sahp": _spec(
-        SAHPProcess, "Self-Attentive Hawkes Process (Zhang et al., 2020)", A.NeuralArchConfig,
-        _neural(SAHPProcess), lambda arch: f"transformer_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d_sahp",
+        NeuralTPP, "Self-Attentive Hawkes Process (Zhang et al., 2020)", A.NeuralArchConfig,
+        _encoder_head(_sahp_head),
+        lambda arch: f"transformer_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d_sahp",
     ),
     "intensity_free": _spec(
         IntensityFreeProcess, "IntensityFree, log-normal mixture (Shchur et al., 2020)", A.IntensityFreeArchConfig,
@@ -710,37 +779,44 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         _quantile_tpp, lambda arch: f"quantile_tpp_{arch.head.num_bins}bins",
     ),
     "nhp": _spec(
-        NHPProcess, "Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017)", A.NHPArchConfig,
-        _nhp, lambda arch: "nhp",
+        NeuralTPP, "Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017)", A.NHPArchConfig,
+        _encoder_head(_ct_lstm_head),
+        lambda arch: "nhp",
     ),
     "rmtpp": _spec(
-        RMTPPProcess, "Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016)", A.RMTPPArchConfig,
-        _rmtpp, lambda arch: f"rmtpp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
+        NeuralTPP, "Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016)", A.RMTPPArchConfig,
+        _encoder_head(_rmtpp_head),
+        lambda arch: f"rmtpp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
     ),
     "fullynn": _spec(
-        FullyNNProcess, "FullyNN, monotone neural cumulative intensity (Omi et al., 2019)", A.FullyNNArchConfig,
-        _fullynn, lambda arch: f"fullynn_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
+        NeuralTPP, "FullyNN, monotone neural cumulative intensity (Omi et al., 2019)", A.FullyNNArchConfig,
+        _encoder_head(_fullynn_head),
+        lambda arch: f"fullynn_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
     ),
     "attnhp": _spec(
         AttNHPProcess, "Attentive Neural Hawkes Process (Yang et al., 2022)", A.AttNHPArchConfig,
         _attnhp, lambda arch: "attnhp",
     ),
     "odetpp": _spec(
-        ODETPPProcess, "Neural-ODE TPP, latent state flowing between events with GRU jumps (experimental)",
-        A.ODETPPArchConfig, _odetpp, lambda arch: f"odetpp_{arch.encoder.hidden_dim}d", experimental=True,
+        NeuralTPP, "Neural-ODE TPP, latent state flowing between events with GRU jumps (experimental)", A.ODETPPArchConfig,
+        _encoder_head(_ode_head),
+        lambda arch: f"odetpp_{arch.encoder.hidden_dim}d",
+        experimental=True,
     ),
     "s2p2": _spec(
-        S2P2Process, "State-space point process, deep latent linear Hawkes layers (Chang et al., 2025) (experimental)",
-        A.S2P2ArchConfig, _s2p2, lambda arch: f"s2p2_{arch.encoder.n_layers}l_{arch.encoder.state_dim}p",
+        NeuralTPP, "State-space point process, deep latent linear Hawkes layers (Chang et al., 2025) (experimental)", A.S2P2ArchConfig,
+        _encoder_head(_s2p2_head),
+        lambda arch: f"s2p2_{arch.encoder.n_layers}l_{arch.encoder.state_dim}p",
         experimental=True,
     ),
     "mamba_hawkes": _spec(
-        MambaHawkesProcess, "Mamba Hawkes Process, selective state-space encoder + THP intensity (Dai et al., 2024)",
-        A.MambaHawkesArchConfig, _mamba_hawkes, lambda arch: f"mamba_hawkes_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
+        NeuralTPP, "Mamba Hawkes Process, selective state-space encoder + THP intensity (Dai et al., 2024)", A.MambaHawkesArchConfig,
+        _encoder_head(_thp_head),
+        lambda arch: f"mamba_hawkes_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
     ),
     "local_thp": _spec(
-        LocalTHPProcess, "THP intensity on a sliding-window (local) attention encoder, linear cost in the sequence length",
-        A.LocalTHPArchConfig, _local_thp,
+        NeuralTPP, "THP intensity on a sliding-window (local) attention encoder, linear cost in the sequence length", A.LocalTHPArchConfig,
+        _encoder_head(_thp_head),
         lambda arch: f"local_thp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d_w{arch.encoder.window}",
     ),
     "anhn": _spec(
@@ -757,28 +833,25 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         lambda arch: "cov_poisson",
     ),
     "cov_const_exp_hawkes": _spec(
-        CovConstBaselineExpKernelHawkesProcess,
-        "Hawkes process, covariate-scaled constant baseline + exponential kernel",
+        HawkesProcess, "Hawkes process, covariate-scaled constant baseline + exponential kernel",
         A.CovariateArchConfig,
-        lambda arch, c: CovConstBaselineExpKernelHawkesProcess(
-            D=c.D, covariates=_covariate_encoder(arch, c), dataset_stats=c.stats, **c.kw
-        ),
+        _hawkes(_covariate_const_baseline, _exp_kernel),
         lambda arch: "cov_const_exp_hawkes",
     ),
     "cov_rmtpp": _spec(
-        RMTPPProcess, "RMTPP on a GRU whose initial state is set by static covariates (experimental)",
-        A.CovariateRMTPPArchConfig, _cov_rmtpp,
-        lambda arch: f"cov_rmtpp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d", experimental=True,
+        NeuralTPP, "RMTPP on a GRU whose initial state is set by static covariates (experimental)", A.CovariateRMTPPArchConfig,
+        _encoder_head(_rmtpp_head, covariates=True),
+        lambda arch: f"cov_rmtpp_{arch.encoder.n_layers}l_{arch.encoder.n_embd}d",
+        experimental=True,
     ),
     "cov_intensity_free": _spec(
         IntensityFreeProcess, "IntensityFree on a GRU whose initial state is set by static covariates (experimental)",
         A.CovariateIntensityFreeArchConfig, _cov_intensity_free, lambda arch: "cov_intensity_free", experimental=True,
     ),
     "lowrank_exp_hawkes": _spec(
-        LowRankExpKernelHawkesProcess,
-        "Hawkes process for many event types, constant baseline + non-negative low-rank exponential kernel (experimental)",
+        HawkesProcess, "Hawkes process for many event types, constant baseline + non-negative low-rank exponential kernel (experimental)",
         A.LowRankKernelArchConfig,
-        lambda arch, c: LowRankExpKernelHawkesProcess(D=c.D, rank=arch.kernel.rank, dataset_stats=c.stats, **c.kw),
+        _hawkes(_const_baseline, _lowrank_exp_kernel),
         lambda arch: f"lowrank_r{arch.kernel.rank}_exp_hawkes",
         experimental=True,
     ),

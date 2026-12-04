@@ -148,13 +148,15 @@ def test_exact_poisson_when_alpha_is_zero():
 
 
 def test_rejects_other_models():
-    for name in ("poisson", "inhibitive_const_exp_hawkes", "loglinear_exp_hawkes"):
+    for name in ("poisson", "loglinear_exp_hawkes", "spline_exp_hawkes", "cov_const_exp_hawkes", "lowrank_exp_hawkes"):
         try:
             other = create_model(name, D=2, terminating=False, seed=0)
         except Exception:
             continue
         with pytest.raises(TypeError, match="const_exp_hawkes"):
             fit_hawkes_em(other, [])
+    with pytest.raises(NotImplementedError, match="additive"):  # the pairing is supported, the link is not
+        fit_hawkes_em(create_model("inhibitive_const_exp_hawkes", D=2, terminating=False, seed=0), [])
     with pytest.raises(TypeError):
         fit_hawkes_em(object(), [])
 

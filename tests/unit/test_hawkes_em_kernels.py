@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from torchpp.data.synthetic import simulate_mv_hawkes
-from torchpp.tpp.hawkes import ConstBaselinePiecewiseKernelHawkesProcess, ConstBaselineSplineKernelHawkesProcess
+from helpers import hawkes
 from torchpp.training import create_model, fit_hawkes_em
 from torchpp.utils.math import inverse_softplus
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
@@ -69,13 +69,13 @@ def big():
 
 
 def _step_model(has_origin=False):
-    m = ConstBaselinePiecewiseKernelHawkesProcess(D, kernel_num_knots=K, kernel_delta_t=W, seed=0).double()
+    m = hawkes(D, "const", "piecewise", kernel_num_knots=K, kernel_delta_t=W, seed=0).double()
     m.has_origin = has_origin
     return m
 
 
 def _spline_model(has_origin=False):
-    m = ConstBaselineSplineKernelHawkesProcess(D, kernel_num_knots=K, kernel_delta_t=W, seed=0).double()
+    m = hawkes(D, "const", "spline", kernel_num_knots=K, kernel_delta_t=W, seed=0).double()
     m.has_origin = has_origin
     return m
 
@@ -177,8 +177,8 @@ def test_spline_kernel_recovers_decay():
     # Exponential-kernel data: the fitted spline kernel is close to G * beta * exp(-beta s).
     data = simulate_mv_hawkes(num_sequences=100, T=50.0, seed=2)
     Dm = len(data.mu)
-    model = ConstBaselineSplineKernelHawkesProcess(
-        Dm, kernel_num_knots=8, kernel_delta_t=0.5, seed=0
+    model = hawkes(
+        Dm, "const", "spline", kernel_num_knots=8, kernel_delta_t=0.5, seed=0
     ).double()
     model.has_origin = False
     fit_hawkes_em(model, data.sequences, num_iters=60, tol=1e-9)
@@ -192,7 +192,7 @@ def test_spline_kernel_recovers_decay():
 def test_rejects_unsupported_options(seqs):
     with pytest.raises(ValueError, match="exponential"):
         fit_hawkes_em(_step_model(), seqs[:2], fit_beta=True)
-    unconstrained = ConstBaselinePiecewiseKernelHawkesProcess(D, kernel_num_knots=K, kernel_delta_t=W, seed=0)
+    unconstrained = hawkes(D, "const", "piecewise", kernel_num_knots=K, kernel_delta_t=W, seed=0)
     unconstrained.kernel.constrained = False
     with pytest.raises(NotImplementedError):
         fit_hawkes_em(unconstrained, seqs[:2])

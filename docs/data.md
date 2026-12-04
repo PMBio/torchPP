@@ -432,7 +432,7 @@ from its files; the processes are the same.
 | `nonstationary_renewal` | gamma renewal in the clock of the Poisson rate above | shape 4, mean 1, L = 20000, amp = 0.99 | density of the gap in the transformed time, times lambda(t) |
 
 Here `alpha` is the branching ratio (the kernel is `alpha beta exp(-beta t)`), which matches
-`ConstBaselineExpKernelHawkesProcess`: `model.branching_matrix()` returns `alpha`.
+`const_exp_hawkes`: `model.branching_matrix()` returns `alpha`.
 
 **The `omi` protocol.** Each process is one sequence of `num_events` events (100,000 by default)
 starting at time 0. The split is contiguous: train `[0, 0.64 n)`, validation `[0.64 n, 0.8 n)`,
@@ -449,7 +449,7 @@ the negative log density of the gap). The reported score is the difference
 `-(LL(events[:n]) - LL(events[:start])) / (n - start)`, each log-likelihood taken up to its last
 event with no tail beyond it. It needs the model to evaluate the likelihood of the whole sequence,
 which is practical for Poisson models and for exponential-kernel Hawkes models (for example
-`ConstBaselineExpKernelHawkesProcess`) at the canonical 10^5 events: the exponential kernel scans
+`const_exp_hawkes`) at the canonical 10^5 events: the exponential kernel scans
 long sequences in linear time and memory. Kernels without a recursion build pairwise matrices and
 are limited to about 10^4 events. Neural models need windowing, which changes the conditioning set
 and is not a canonical protocol, so it is not provided.

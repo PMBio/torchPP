@@ -10,7 +10,7 @@ import torch
 from torchpp.data.synthetic import omi_sequences, simulate_omi
 from torchpp.evaluation.contiguous_split import score_contiguous_split
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelModule, ExpKernelParams
-from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess, InhibitiveConstBaselineExpKernelHawkesProcess
+from helpers import const_exp_hawkes
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 pytestmark = pytest.mark.unit
@@ -95,10 +95,10 @@ def test_scan_model_level_origin_and_inhibitive(has_origin, inhibitive):
     kernel = _kernel(D, constrained=not inhibitive)
     base = ConstantBaselineParams(mu=torch.tensor([0.3, 0.5, 0.2], dtype=DT))
     if inhibitive:
-        model = InhibitiveConstBaselineExpKernelHawkesProcess(D, baseline_params=base, kernel_params=None)
+        model = const_exp_hawkes(D, baseline_params=base, link="softplus")
         model.kernel = kernel
     else:
-        model = ConstBaselineExpKernelHawkesProcess(D, baseline_params=base, kernel_params=None)
+        model = const_exp_hawkes(D, baseline_params=base)
         model.kernel = kernel
     model = model.to(DT)
     model.has_origin = has_origin
@@ -167,12 +167,10 @@ def test_scan_long_sequence_matches_numpy_reference():
 
 
 def test_omi_hawkes1_100k_true_nll_end_to_end():
-    from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess as M
-
     seq = simulate_omi("hawkes1", num_events=100_000, seed=1)
     data = omi_sequences("hawkes1", num_events=100_000, seed=1)
     start = seq.split_bounds("test")[0]
-    model = M(
+    model = const_exp_hawkes(
         D=1,
         baseline_params=ConstantBaselineParams(mu=torch.tensor([0.2], dtype=DT)),
         kernel_params=ExpKernelParams(alpha=torch.tensor([[0.8]], dtype=DT), beta=torch.tensor([[1.0]], dtype=DT)),

@@ -23,7 +23,7 @@ def score_contiguous_split(model, full_seq: MVEventData, start_index: int, *, en
 
     The model sees the whole sequence, so this is feasible for models whose likelihood scales to
     long sequences: Poisson and exponential-kernel Hawkes models (e.g.
-    ``ConstBaselineExpKernelHawkesProcess``) score the canonical 10^5 events in linear time and
+    ``const_exp_hawkes``) score the canonical 10^5 events in linear time and
     memory. Kernels without a recursion build pairwise (N, N) matrices and are limited to about
     10^4 events. Neural models need windowing, which changes the conditioning set and is not a
     canonical protocol; it is not provided here.

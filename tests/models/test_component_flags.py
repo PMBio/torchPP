@@ -103,18 +103,13 @@ def test_composed_ode_model_binds_its_head():
     assert model.head.__dict__["_encoder"] is enc2
 
 
-def test_plain_neural_tpp_over_a_left_state_head_agrees_with_the_head():
+def test_neural_tpp_over_a_left_state_head_takes_its_interval_flag_from_the_head():
     from torchpp.modules.nn.encoder import ContTimeLSTMEncoder
-    from torchpp.tpp.neural import NHPProcess
 
     enc = ContTimeLSTMEncoder(num_event_types=2, hidden_dim=8)
     model = NeuralTPP(enc, CTLSTMHead(8, 2))
     assert isinstance(model, NeuralTPP)
     assert model._interval_hook_includes_left_event is True
     assert model._interval_hook_includes_left_event == model.head.params_are_left_state
-    named = NHPProcess(enc)
-    named.head.load_state_dict(model.head.state_dict())
-    ts = _batch()
-    assert torch.equal(model.likelihood(ts), named.likelihood(ts))
     plain = NeuralTPP(GRUEncoder(num_event_types=2, n_embd=8), PoissonHead(8, 2))
     assert type(plain) is NeuralTPP and plain._interval_hook_includes_left_event is False

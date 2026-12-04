@@ -36,23 +36,19 @@ TemporalPointProcess                (tpp/base_tpp.py — the contract)
     │   │   ├── PoissonProcess · LogLinearPoissonProcess
     │   │   └── SplinePoissonProcess · PiecewisePoissonProcess
     │   ├── HawkesProcess           (tpp/hawkes.py — link(baseline + kernel); link=None is additive)
-    │   │   ├── ConstBaselineExpKernelHawkesProcess · SplineBaselineSplineKernelHawkesProcess · …
-    │   │   └── InhibitiveHawkesProcess (a HawkesProcess with a link)
-    │   │       └── InhibitiveConstBaselineExpKernelHawkesProcess · …
     │   ├── NeuralTPP               (tpp/neural.py — encoder + IntensityHead)
-    │   │   ├── NeuralPoissonProcess · NeuralLogLinearProcess · NeuralSplineProcess
-    │   │   ├── NeuralPiecewiseConstantProcess · NeuralMLPProcess · THPProcess · SAHPProcess
-    │   │   ├── NHPProcess          (continuous-time LSTM encoder + CTLSTMHead)
-    │   │   └── RMTPPProcess        (GRU encoder + RMTPPHead)
+    │   │   └── ANHNProcess         (pairwise attention terms; own intensity hooks)
     │   └── AttNHPProcess           (tpp/neural.py — attention re-run at the query time)
     └── DensityBasedTPP             (tpp/_density_family.py — inter-event density family)
         └── IntensityFreeProcess    (tpp/neural.py — log-normal mixture)
+            └── QuantileTPP         (spline quantile function)
 ```
 
 The diagram below shows the same tree as a [Mermaid](https://mermaid.js.org/) class diagram,
 which renders in the GitHub and VS Code previews. The full list of named models is in
-[Models](./models.md). The named Hawkes and neural classes are fixed compositions. They only
-choose a baseline and a kernel, or an encoder and a head, and pass their settings on.
+[Models](./models.md). A named Hawkes or neural model is a composition, not a class: a baseline and a
+kernel in a `HawkesProcess`, or an encoder and a head in a `NeuralTPP`. `create_model` builds it from
+its `model_type`.
 
 ```mermaid
 classDiagram
@@ -93,14 +89,9 @@ classDiagram
     IntensityBasedTPP <|-- NeuralTPP
     IntensityBasedTPP <|-- AttNHPProcess
     DensityBasedTPP <|-- IntensityFreeProcess
-    HawkesProcess <|-- InhibitiveHawkesProcess
     BaselineTPP <|-- PoissonProcess
-    HawkesProcess <|-- ConstBaselineExpKernelHawkesProcess
-    InhibitiveHawkesProcess <|-- InhibitiveConstBaselineExpKernelHawkesProcess
-    NeuralTPP <|-- NeuralSplineProcess
-    NeuralTPP <|-- THPProcess
-    NeuralTPP <|-- NHPProcess
-    NeuralTPP <|-- RMTPPProcess
+    NeuralTPP <|-- ANHNProcess
+    IntensityFreeProcess <|-- QuantileTPP
 ```
 
 `TemporalPointProcess` is the abstract `nn.Module` root. It holds only the part of the contract
@@ -249,7 +240,7 @@ the resolved config.
   integration with knots at the events (`interval`) or a fixed budget of points over the whole
   window (`global`). `rule` ∈ `{"trapezoidal", "mc", "mc_trapezoidal"}` and `n_points` (default
   `100`) set the quadrature. We use it when the intensity has no closed-form integral, for
-  example for `InhibitiveHawkesProcess`, the MLP-kernel composites and the numerical neural heads
+  example for a `HawkesProcess` with a link, the MLP-kernel composites and the numerical neural heads
   (NHP, AttNHP, MLP, THP/SAHP). The first node of an interval that starts at an event uses the
   post-jump intensity, so the interval rule converges at second order.
 
@@ -286,13 +277,13 @@ evaluate many query times and many intervals at once (`intensities_at_queries`,
 `cumulative_intensity_at`, `interval_cumulative_intensity`). The per-interval Λ of the exponential
 kernel costs O(L·D²) with a running sum instead of one term per pair of events.
 
-A concrete Hawkes class is essentially a declaration of which baseline and which kernel to
-instantiate. The named classes (`ConstBaselineExpKernelHawkesProcess`,
-`InhibitiveSplineBaselineSplineKernelHawkesProcess`, …) only select the modules. You build any
+A named Hawkes model is a declaration of which baseline and which kernel to instantiate: the
+registry builds `const_exp_hawkes` as `HawkesProcess(ConstantBaselineModule, ExpKernelModule)` and
+`inhibitive_spline_spline_hawkes` as a spline baseline and a spline kernel with a link. You build any
 other pair directly with `HawkesProcess`. The combinatorial model zoo is generated from this
 small set of orthogonal modules, and the models are not written by hand one by one.
 
-`InhibitiveHawkesProcess` is a `HawkesProcess` with a link. The link wraps the *sum* in a
+A `HawkesProcess` with a `link` wraps the *sum* in a
 function that enforces positivity. The full list is in
 [`hawkes.py::VALID_LINKS`](../torchpp/tpp/hawkes.py). Because the link is non-linear, the CI no
 longer decomposes into the two modules and is computed numerically. This allows "inhibitive"

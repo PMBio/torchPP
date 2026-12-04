@@ -6,10 +6,10 @@ import pytest
 import torch
 
 import torchpp as tpp
+from helpers import encoder_model
 from torchpp.modules.nn.encoder import ODEEncoder
 from torchpp.modules.nn.heads import ODEHead
 from torchpp.tpp.base_tpp import CIConfig
-from torchpp.tpp.neural import ODETPPProcess
 from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData
 from torchpp.utils.math import rk4_evolve
@@ -25,7 +25,7 @@ def _model(*, f_scale=0.0, hidden=8, max_step=0.25, max_steps=8, readout="linear
         num_event_types=D, hidden_dim=hidden, func_hidden=16, max_step=max_step, max_steps=max_steps,
         has_origin=kw.pop("has_origin", False),
     )
-    model = ODETPPProcess(enc, readout=readout, readout_hidden=16, **kw).double()
+    model = encoder_model(enc, "odetpp", readout=readout, readout_hidden=16, **kw).double()
     if f_scale > 0:
         last = enc.dynamics.net[-1]
         with torch.no_grad():

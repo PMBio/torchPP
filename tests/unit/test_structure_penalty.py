@@ -94,7 +94,7 @@ def test_penalty_value_matches_numeric_integral(model_type):
 def test_penalty_on_lowrank_matches_factors():
     model = create_model("lowrank_exp_hawkes", D=3, seed=0).double()
     model.set_structure_penalty("l1", 2.0)
-    U, V = model.branching_factors()
+    U, V = model.kernel.branching_factors()
     assert float(model._regularization(None)) == pytest.approx(2.0 * float((U @ V.T).sum()))
 
 

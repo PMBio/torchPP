@@ -19,7 +19,7 @@ Adapted and modified for TorchPP:
 | `torchpp/modules/nn/encoder.py` (`ContTimeLSTMCell`, `GRUEncoder`) | `torch_nhp.py`, `torch_intensity_free.py` |
 | `torchpp/modules/nn/lognormal_mixture.py` | `torch_intensity_free.py` |
 | `torchpp/modules/nn/heads.py` (`ScaledSoftplus`, `THPHead`, `SAHPHead`, `CTLSTMHead`) | `torch_baselayer.py`, `torch_thp.py`, `torch_sahp.py`, `torch_nhp.py` |
-| `torchpp/modules/nn/s2p2.py`, `S2P2Process` in `torchpp/tpp/neural.py` | `torch_s2p2.py`, `ssm/models.py`, `ssm/initializers.py` (EasyTPP commit 19f6270) |
+| `torchpp/modules/nn/s2p2.py` (encoder and head of `s2p2`) | `torch_s2p2.py`, `ssm/models.py`, `ssm/initializers.py` (EasyTPP commit 19f6270) |
 | `torchpp/modules/nn/anhn.py`, `ANHNProcess` in `torchpp/tpp/neural.py` | `torch_anhn.py`, `torch_baselayer.py` (EasyTPP commit 19f6270) |
 
 EasyTPP's implementations of these models follow the original authors' code, with exceptions (the THP current-interval term, the NHP readout bias and the integral estimator; `docs/models.md` lists the differences): NHP (Mei & Eisner, 2017),

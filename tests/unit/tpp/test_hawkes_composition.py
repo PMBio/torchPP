@@ -47,16 +47,18 @@ def _model(model_type, scale, terminating=False):
     return m
 
 
-def test_direct_composition_matches_named_class():
+def test_direct_composition_matches_the_registered_model():
     named = t.create_model("const_exp_hawkes", D, seed=0)
+    assert type(named) is HawkesProcess
     direct = HawkesProcess(named.baseline, named.kernel, D)
     batch = t.BatchedMVEventData.from_sequences(_seqs(torch.float64))
     with torch.no_grad():
         assert torch.equal(direct.likelihood(batch), named.likelihood(batch))
 
 
-def test_link_composition_matches_inhibitive_class():
+def test_link_composition_matches_the_registered_inhibitive_model():
     named = t.create_model("inhibitive_const_exp_hawkes", D, seed=0)
+    assert type(named) is HawkesProcess
     direct = HawkesProcess(named.baseline, named.kernel, D, link="softplus")
     assert not direct.is_additive and direct.ci_config == named.ci_config
     batch = t.BatchedMVEventData.from_sequences(_seqs(torch.float64))

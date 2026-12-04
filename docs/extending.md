@@ -16,8 +16,8 @@ Pick the smallest base class that already does what you need.
   `HawkesProcess(baseline, kernel, D, *, link=None)` from any `BaselineIntensityModule` and
   `KernelIntensityModule`. With `link="softplus"` (or `"relu"`, `"exp"`, or a callable), kernels
   may be negative, so they can inhibit, and the cumulative intensity is computed numerically.
-  Write a new module only for a new baseline or kernel shape. A named class such as
-  `ConstBaselineExpKernelHawkesProcess` is a convenience that fixes the pair.
+  Write a new module only for a new baseline or kernel shape. A named model such as
+  `const_exp_hawkes` is the registry's pairing of a constant baseline and an exponential kernel.
 - For a neural TPP with a new intensity shape, write an
   [`IntensityHead`](../torchpp/modules/nn/heads.py) and combine it with any encoder as
   `NeuralTPP(encoder, head)`. The head implements `forward(h)`, which returns its parameters, and

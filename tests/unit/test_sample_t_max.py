@@ -8,7 +8,7 @@ import torchpp as t
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
 from torchpp.tpp import PoissonProcess, SamplingConfig
 from torchpp.tpp.baseline import PoissonProcessParams
-from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
+from helpers import const_exp_hawkes
 
 pytestmark = pytest.mark.unit
 
@@ -27,7 +27,7 @@ def _hawkes(mu=0.5, alpha=0.5, beta=2.0):
             alpha=torch.tensor([[alpha]], dtype=torch.float64), beta=torch.tensor([[beta]], dtype=torch.float64)
         ),
     )
-    return ConstBaselineExpKernelHawkesProcess(1, **p).eval()
+    return const_exp_hawkes(1, **p).eval()
 
 
 def _hist(n=3, scale=1.0):

@@ -5,7 +5,7 @@ import torch
 
 from torchpp.modules.intensity import ConstantBaselineModule, SplineBaselineModule
 from torchpp.tpp.baseline import BaselineTPP, PoissonProcess, SplinePoissonProcess
-from torchpp.tpp.hawkes import _kernel_seed
+from torchpp.training.registry import BuildContext
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 from torchpp.utils.init_record import decode_init, encode_init
 
@@ -56,5 +56,5 @@ def test_named_poisson_still_builds_with_seed():
 
 
 def test_kernel_seed_is_next_to_the_baseline_seed():
-    assert _kernel_seed(4) == 5
-    assert _kernel_seed(None) is None
+    assert BuildContext(D, None, {"seed": 4}).kernel_seed == 5
+    assert BuildContext(D, None, {}).kernel_seed is None

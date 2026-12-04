@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from torchpp import BatchedMVEventData, MVEventData, NeuralSplineProcess, TokenRoles, create_model
+from torchpp import BatchedMVEventData, MVEventData, TokenRoles, create_model
 from torchpp.modules.intensity import ExpKernelModule, KernelIntensityModule
 from torchpp.training.config import BatchingConfig
 from torchpp.training.config_utils import ConfigError, load_config
@@ -149,9 +149,9 @@ def test_create_model_defaults(capsys):
 
 def test_neural_seed_controls_init_and_leaves_global_rng():
     torch.manual_seed(0)
-    a = NeuralSplineProcess(D=3, seed=1)
+    a = create_model("neural_spline", D=3, seed=1)
     torch.manual_seed(5)
-    b = NeuralSplineProcess(D=3, seed=1)
+    b = create_model("neural_spline", D=3, seed=1)
     assert all(torch.equal(p, q) for p, q in zip(a.parameters(), b.parameters()))
     torch.manual_seed(0)
     ref = torch.rand(1)
@@ -164,10 +164,10 @@ def test_neural_seed_controls_init_and_leaves_global_rng():
 
 
 def test_link_case_insensitive():
-    from torchpp.tpp.hawkes import InhibitiveConstBaselineExpKernelHawkesProcess
+    from helpers import hawkes
 
-    upper = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, link="ReLU")
-    ref = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, link="relu")
+    upper = hawkes(2, "const", "exp", seed=0, link="ReLU")
+    ref = hawkes(2, "const", "exp", seed=0, link="relu")
     assert all(torch.equal(p, q) for p, q in zip(upper.state_dict().values(), ref.state_dict().values()))
 
 

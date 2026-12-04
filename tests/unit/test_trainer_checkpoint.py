@@ -160,13 +160,11 @@ def test_fit_trains_on_the_models_device_by_default():
 
 
 def _dropout_thp(seed: int = 0):
-    from helpers import _tiny_transformer
+    from helpers import _tiny_transformer, transformer_model
 
     cfg = _tiny_transformer(2)
     cfg.dropout = 0.3
-    from torchpp.tpp.neural import THPProcess
-
-    return THPProcess(config=cfg, terminating=False, seed=seed)
+    return transformer_model("thp", config=cfg, terminating=False, seed=seed)
 
 
 def test_fit_seed_is_reproducible_and_restores_global_rng():

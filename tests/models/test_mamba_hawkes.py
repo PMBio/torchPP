@@ -5,9 +5,9 @@ and a short fit."""
 import pytest
 import torch
 
+from helpers import encoder_model
 import torchpp as tpp
 from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
-from torchpp.tpp.neural import LocalTHPProcess, MambaHawkesProcess
 from torchpp.evaluation.next_event import evaluate_tpp
 from torchpp.utils.event_data import BatchedMVEventData
 
@@ -23,12 +23,12 @@ def _batch(times, types):
 
 def _mamba(seed=0, **kw):
     torch.manual_seed(seed)
-    return MambaHawkesProcess(MambaEncoder(D, n_embd=8, n_layers=2, d_state=4, **kw)).double().eval()
+    return encoder_model(MambaEncoder(D, n_embd=8, n_layers=2, d_state=4, **kw)).double().eval()
 
 
 def _local(seed=0):
     torch.manual_seed(seed)
-    return LocalTHPProcess(LocalAttentionEncoder(D, n_embd=8, n_layers=2, n_heads=2, window=2)).double().eval()
+    return encoder_model(LocalAttentionEncoder(D, n_embd=8, n_layers=2, n_heads=2, window=2)).double().eval()
 
 
 @pytest.mark.parametrize("make", [_mamba, _local])

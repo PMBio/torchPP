@@ -10,7 +10,8 @@ import torch
 import torchpp as t
 from torchpp.data.synthetic import hawkes_recovery_metrics, simulate_mv_hawkes
 from torchpp.modules.intensity import LowRankExpKernelModule, LowRankExpKernelParams
-from torchpp.tpp.hawkes import LowRankExpKernelHawkesProcess
+from helpers import hawkes
+from torchpp.tpp.hawkes import HawkesProcess
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 pytestmark = pytest.mark.unit
@@ -39,8 +40,8 @@ def _pair(beta=1.7, seed=0):
         full.kernel.log_alpha.copy_(t.utils.math.inverse_softplus(alpha))
         full.kernel.log_beta.copy_(t.utils.math.inverse_softplus(torch.full((D, D), beta, dtype=F64)))
         full.baseline.mu.copy_(t.utils.math.inverse_softplus(mu))
-    low = LowRankExpKernelHawkesProcess(
-        D, rank=D, kernel_params=LowRankExpKernelParams(U=alpha, V=torch.eye(D, dtype=F64), beta=torch.tensor(beta, dtype=F64)),
+    low = hawkes(
+        D, "const", "lowrank", rank=D, kernel_params=LowRankExpKernelParams(U=alpha, V=torch.eye(D, dtype=F64), beta=torch.tensor(beta, dtype=F64)),
         seed=seed,
     ).double().eval()
     with torch.no_grad():
@@ -90,7 +91,7 @@ def test_gradients_match_full_matrix_model():
 
 
 def test_stable_over_long_gaps_and_ties_and_padding():
-    low = LowRankExpKernelHawkesProcess(3, rank=2, seed=0).double().eval()
+    low = hawkes(3, "const", "lowrank", rank=2, seed=0).double().eval()
     low.kernel.scan_chunk = 2
     with torch.no_grad():
         low.kernel.log_beta.fill_(t.utils.math.inverse_softplus(torch.tensor(50.0, dtype=F64)))
@@ -133,15 +134,15 @@ def test_dense_branching_matrix_is_guarded():
     torch.testing.assert_close(m.branching_matrix(), U @ V.T)
     with pytest.raises(ValueError, match="max_dense_types"):
         m.branching_matrix(max_dense_types=10)
-    big = LowRankExpKernelHawkesProcess(5000, rank=2, seed=0)
-    assert big.branching_factors()[0].shape == (5000, 2)
+    big = hawkes(5000, "const", "lowrank", rank=2, seed=0)
+    assert big.kernel.branching_factors()[0].shape == (5000, 2)
     with pytest.raises(ValueError, match="branching_factors"):
         big.branching_matrix()
 
 
 def test_registry_and_param_count():
     m = t.create_model("lowrank_exp_hawkes", 100, arch={"kernel": {"rank": 3}}, seed=0)
-    assert isinstance(m, LowRankExpKernelHawkesProcess) and m.kernel.rank == 3
+    assert type(m) is HawkesProcess and isinstance(m.kernel, LowRankExpKernelModule) and m.kernel.rank == 3
     assert sum(p.numel() for p in m.kernel.parameters()) == 2 * 100 * 3 + 1
 
 
@@ -159,7 +160,7 @@ def test_recovers_rank_two_branching_matrix():
     beta = 2.0
     data = simulate_mv_hawkes(num_sequences=120, T=40.0, G=G, mu=np.full(Dm, 0.15), beta=beta, seed=0)
     batch = BatchedMVEventData.from_sequences(data.sequences)
-    model = LowRankExpKernelHawkesProcess(Dm, rank=r, seed=0).double()
+    model = hawkes(Dm, "const", "lowrank", rank=r, seed=0).double()
     with torch.no_grad():
         model.kernel.log_beta.fill_(t.utils.math.inverse_softplus(torch.tensor(beta, dtype=F64)))
     model.kernel.log_beta.requires_grad_(False)
@@ -182,7 +183,7 @@ def test_recovers_rank_two_branching_matrix():
 
 def test_large_vocabulary_scales_without_dense_matrix():
     Dl, N = 2000, 500
-    model = LowRankExpKernelHawkesProcess(Dl, rank=8, seed=0).double()
+    model = hawkes(Dl, "const", "lowrank", rank=8, seed=0).double()
     g = torch.Generator().manual_seed(0)
     tm = torch.cumsum(torch.rand(N, generator=g, dtype=F64), 0)
     batch = BatchedMVEventData.from_sequences([MVEventData(tm, torch.randint(0, Dl, (N,), generator=g))])

@@ -11,7 +11,7 @@ from torchpp.data.synthetic import MV_HAWKES_BETA, MV_HAWKES_G, MV_HAWKES_MU, si
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
 from torchpp.tpp import PoissonProcess, SamplingConfig
 from torchpp.tpp.baseline import PoissonProcessParams
-from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
+from helpers import const_exp_hawkes
 from torchpp.evaluation.forecast import (
     ForecastRecord,
     _metrics_from_records,
@@ -33,7 +33,7 @@ def _hawkes(mu, alpha, beta):
     mu, alpha = np.atleast_1d(mu), np.atleast_2d(alpha)
     beta = np.broadcast_to(np.asarray(beta, dtype=float), alpha.shape)
     D = len(mu)
-    return ConstBaselineExpKernelHawkesProcess(
+    return const_exp_hawkes(
         D,
         baseline_params=ConstantBaselineParams(mu=torch.tensor(mu, dtype=torch.float64)),
         kernel_params=ExpKernelParams(

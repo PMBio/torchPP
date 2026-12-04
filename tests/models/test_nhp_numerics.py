@@ -7,17 +7,17 @@ no-ops on well-behaved inputs:
   maps +inf to the largest float, which causes ``inf - inf`` in the decay
   ``c_bar + (c - c_bar)·exp(-δ·Δt)``).
 - ``ScaledSoftplus``: ``log_beta`` is lower-bounded so ``1/beta`` cannot overflow.
-- ``NHPProcess``: the intensity is clamped to a finite max before log / CI.
+- the NHP model: the intensity is clamped to a finite max before log / CI.
 """
 
 from __future__ import annotations
 
 import torch
 
+from helpers import encoder_model
 import torchpp.modules.nn.encoder as encoder_mod
 import torchpp.modules.nn.heads as heads_mod
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder
-from torchpp.tpp.neural import NHPProcess
 from torchpp.utils.event_data import BatchedMVEventData
 
 
@@ -33,7 +33,7 @@ def _extreme_batch(D=5, L=316):
 def _build_nhp(D=5, hidden=16, seed=0, weight_scale=1.0, log_beta=None):
     torch.manual_seed(seed)
     enc = ContTimeLSTMEncoder(num_event_types=D, hidden_dim=hidden).double()
-    model = NHPProcess(enc, terminating=False).double()
+    model = encoder_model(enc, "nhp", terminating=False).double()
     if weight_scale != 1.0 or log_beta is not None:
         with torch.no_grad():
             if weight_scale != 1.0:

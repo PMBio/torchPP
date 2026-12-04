@@ -16,14 +16,14 @@ from torchpp.data.synthetic import (
 )
 from torchpp.evaluation.contiguous_split import score_contiguous_split
 from torchpp.modules.intensity import ConstantBaselineParams, ExpKernelParams
-from torchpp.tpp.hawkes import ConstBaselineExpKernelHawkesProcess
+from helpers import const_exp_hawkes
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 DT = torch.float64
 
 
 def _hawkes_model(mu, alpha, beta):
-    return ConstBaselineExpKernelHawkesProcess(
+    return const_exp_hawkes(
         D=1,
         baseline_params=ConstantBaselineParams(mu=torch.tensor([mu], dtype=DT)),
         kernel_params=ExpKernelParams(
@@ -252,12 +252,12 @@ def test_score_contiguous_split_long():
 
 
 def test_score_contiguous_split_is_deterministic_and_restores_mode():
+    from helpers import transformer_model
     from torchpp.modules.nn.transformer import TransformerConfig
-    from torchpp.tpp.neural import NeuralSplineProcess
 
     seq = simulate_omi("hawkes1", num_events=60, seed=2)
     cfg = TransformerConfig(num_event_types=1, n_layer=1, n_head=2, n_embd=16, dropout=0.5)
-    model = NeuralSplineProcess(config=cfg, num_bins=5, t_max=4.0, seed=0)
+    model = transformer_model("spline", config=cfg, num_bins=5, t_max=4.0, seed=0)
     model.train()
     data = seq.to_event_data()
     data = MVEventData(data.time_points.float(), data.event_types, T_obs=float(data.time_points[-1]))

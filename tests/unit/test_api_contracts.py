@@ -8,6 +8,7 @@ import inspect
 import pytest
 import torch
 
+from helpers import hawkes
 import torchpp
 from torchpp.tpp.base_tpp import CIConfig, SamplingConfig
 from torchpp.training import create_model, load_model, register_model, save_model
@@ -48,7 +49,7 @@ def test_log_and_constructor_arguments_are_keyword_only(model_type):
         # Unmarked (no D), no SamplingConfig modes, no CIConfig; the window extent comes first, by keyword.
         assert positional == [], f"{cls.__name__}: {positional}"
         return
-    assert positional in (["D"], ["encoder"]), f"{cls.__name__}: {positional}"
+    assert positional in (["D"], ["encoder"], ["encoder", "head"], ["baseline", "kernel", "D"]), f"{cls.__name__}: {positional}"
     names = {p.name for p in params}
     assert "sampling_config" in names
     assert ("ci_config" in names) == issubclass(cls, torchpp.IntensityBasedTPP)
@@ -69,8 +70,10 @@ def test_sample_returns_named_tuple():
 
 
 def test_direct_model_round_trips_with_non_parameter_settings(tmp_path):
-    model = torchpp.InhibitiveSplineBaselineSplineKernelHawkesProcess(
+    model = hawkes(
         3,
+        "spline",
+        "spline",
         baseline_num_knots=4,
         kernel_num_knots=3,
         baseline_delta_t=0.5,
