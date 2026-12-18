@@ -17,7 +17,7 @@ All times and the horizon are in native units. Cost is ``num_samples`` rollouts 
 each one model pass per sampled event.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Sequence
 import warnings
 
@@ -44,7 +44,10 @@ class ForecastRecord:
     sampled continuation ``s``; times are absolute, native units, types are ints in ``0 .. D-1``.
     ``capped[s]`` is True when sample ``s`` holds ``max_events`` events in the window (it may have stopped there or
     just reached the cap with its next event outside the window). ``cut_index`` numbers the cuts of one
-    sequence (0 for the first).
+    sequence (0 for the first). ``fallback[s]`` is True when a fixed-count model (``ufm_tpp``, ``diffusion_tpp``)
+    could not place the first event of sample ``s`` after the cut within its redraw budget and returned an
+    unconditioned draw instead: that sample ignores the silence between the last history event and the cut and
+    is a draw from the wrong conditional distribution (empty for other models).
     """
 
     index: int
@@ -57,6 +60,7 @@ class ForecastRecord:
     sample_types: List[np.ndarray]
     capped: List[bool]
     cut_index: int = 0
+    fallback: List[bool] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +197,9 @@ def forecast_samples(
             ``min_context``-th event. ``"event"``: ``t_cut`` is the time of a uniformly chosen event in
             that range (conditions on an event having just occurred; a different protocol).
         max_events: Cap on events per sampled window; a sample that holds that many events is flagged ``capped``.
+            For a model that generates a fixed number of events (``n_forecast``: ``ufm_tpp``, ``diffusion_tpp``,
+            ``Hypro``) the cap is ``min(max_events, n_forecast)``, so a window that holds all ``n_forecast`` events
+            is flagged without passing ``max_events``.
         sampling_config: Per-call sampler configuration; ``None`` uses the model's, switched to
             thinning for terminating intensity-based models.
         max_sequences: Use only the first ``max_sequences`` sequences.
@@ -219,49 +226,71 @@ def forecast_samples(
     cfg = _sampling_config(model, sampling_config)
     kw = {} if cfg is None else {"sampling_config": cfg}
     device = model.time_scale.device
+    n_forecast = getattr(model, "n_forecast", None)
+    if isinstance(n_forecast, int):
+        max_events = min(int(max_events), n_forecast)
+    sink: Optional[list] = [] if hasattr(model, "_fallback_sink") else None
+    if sink is not None:
+        model._fallback_sink = sink
     seqs = list(sequences if max_sequences is None else sequences[:max_sequences])
 
     records: List[ForecastRecord] = []
-    for i, seq in enumerate(seqs):
-        if len(seq.time_points) == 0:
-            continue
-        times = seq.time_points.detach().cpu().numpy()
-        types = seq.event_types.detach().cpu().numpy()
-        rng = np.random.default_rng([int(seed), i])
-        cuts = _draw_cuts(times, _t_end(seq), horizon, min_context, cut, rng, int(cuts_per_sequence))
-        for c, t_cut in enumerate(cuts):
-            n_hist = int((times <= t_cut).sum())
-            history = MVEventData(
-                seq.time_points[:n_hist].to(device),
-                seq.event_types[:n_hist].to(device),
-                covariates=None if seq.covariates is None else {k: v.to(device) for k, v in seq.covariates.items()},
-                T_obs=t_cut,
-            )
-            t_end_window = t_cut + horizon
-            in_window = (times > t_cut) & (times <= t_end_window)
-            s_times, s_types, capped = [], [], []
-            for s in range(num_samples):
-                out = model.sample(
-                    history, num_steps=max_events, rng=_sample_seed(seed, i, s, c), t_max=t_end_window, **kw
+    try:
+        for i, seq in enumerate(seqs):
+            if len(seq.time_points) == 0:
+                continue
+            times = seq.time_points.detach().cpu().numpy()
+            types = seq.event_types.detach().cpu().numpy()
+            rng = np.random.default_rng([int(seed), i])
+            cuts = _draw_cuts(times, _t_end(seq), horizon, min_context, cut, rng, int(cuts_per_sequence))
+            for c, t_cut in enumerate(cuts):
+                n_hist = int((times <= t_cut).sum())
+                history = MVEventData(
+                    seq.time_points[:n_hist].to(device),
+                    seq.event_types[:n_hist].to(device),
+                    covariates=None if seq.covariates is None else {k: v.to(device) for k, v in seq.covariates.items()},
+                    T_obs=t_cut,
                 )
-                new_t = out.sequence.time_points[n_hist:].detach().cpu().numpy()
-                s_times.append(new_t)
-                s_types.append(out.sequence.event_types[n_hist:].detach().cpu().numpy())
-                capped.append(len(new_t) >= max_events)
-            records.append(
-                ForecastRecord(
-                    index=i,
-                    t_cut=t_cut,
-                    horizon=float(horizon),
-                    history=history,
-                    truth_times=times[in_window],
-                    truth_types=types[in_window],
-                    sample_times=s_times,
-                    sample_types=s_types,
-                    capped=capped,
-                    cut_index=c,
+                t_end_window = t_cut + horizon
+                in_window = (times > t_cut) & (times <= t_end_window)
+                s_times, s_types, capped, fallback = [], [], [], []
+                for s in range(num_samples):
+                    n_before = 0 if sink is None else len(sink)
+                    out = model.sample(
+                        history, num_steps=max_events, rng=_sample_seed(seed, i, s, c), t_max=t_end_window, **kw
+                    )
+                    new_t = out.sequence.time_points[n_hist:].detach().cpu().numpy()
+                    s_times.append(new_t)
+                    s_types.append(out.sequence.event_types[n_hist:].detach().cpu().numpy())
+                    capped.append(len(new_t) >= max_events)
+                    if sink is not None:
+                        fallback.append(len(sink) > n_before)
+                records.append(
+                    ForecastRecord(
+                        index=i,
+                        t_cut=t_cut,
+                        horizon=float(horizon),
+                        history=history,
+                        truth_times=times[in_window],
+                        truth_types=types[in_window],
+                        sample_times=s_times,
+                        sample_types=s_types,
+                        capped=capped,
+                        cut_index=c,
+                        fallback=fallback,
+                    )
                 )
-            )
+    finally:
+        if sink is not None:
+            model._fallback_sink = None
+    if sink:
+        warnings.warn(
+            f"{type(model).__name__}: {len(sink)} of {len(records) * num_samples} samples could not be conditioned on "
+            "the silence between the last history event and the cut (no redraw placed the first event after the cut) "
+            "and are draws from the wrong conditional distribution; they are flagged in ForecastRecord.fallback and "
+            "counted as n_fallback_samples by forecast_metrics.",
+            RuntimeWarning, stacklevel=2,
+        )
     return records
 
 
@@ -502,7 +531,7 @@ def _metrics_from_records(
         otd_w = np.array([_otd_window(rec, risk[r], otd_insert_cost, otd_delete_cost) for r, rec in enumerate(records)])
         seq_otd = _cluster_mean(otd_w, seq_index)
         out["otd_mean"] = float(otd_w.mean())
-        out["otd_se"] = _cluster_se(otd_w, seq_index)
+        out["otd_mean_se"] = _cluster_se(otd_w, seq_index)
         out["otd_insert_cost"] = float(otd_insert_cost)
         out["otd_delete_cost"] = float(otd_delete_cost)
         out["per_sequence"]["otd"] = seq_otd
@@ -556,7 +585,9 @@ def forecast_metrics(
       ``count_crps``.
     * ``otd``: optimal transport distance between the observed window and each sampled window
       (types at risk only, times relative to ``t_cut``), averaged over the samples
-      (:func:`torchpp.evaluation.horizon.otd`).
+      (:func:`torchpp.evaluation.horizon.otd`). Averaged over samples it is not a proper scoring rule: a
+      forecast with too little spread (under-dispersed) can score better than the true process (a Poisson model
+      can beat the generating process), so read it next to the CRPS and AUROC and not as a model-selection score.
 
     Every metric is the mean over all windows (``cuts_per_sequence`` per sequence; windows of a sequence
     may overlap). ``*_se`` is the cluster-robust standard error of the pooled mean (``*_mean`` pools
@@ -584,7 +615,7 @@ def forecast_metrics(
         the protocol fields (``horizon``, ``num_samples``, ``seed``, ``cut``, ``min_context``,
         ``cuts_per_sequence``, ``curve_grid``,
         ``estimator="fair"``, ``auroc_score``, ``sampling_mode``), ``n_empty_samples`` (sampled windows
-        without events, a valid outcome), ``n_capped_samples`` and ``per_sequence`` arrays
+        without events, a valid outcome), ``n_capped_samples``, ``n_fallback_samples`` (fixed-count models: samples that could not be conditioned on the silence before the cut, see :class:`ForecastRecord`) and ``per_sequence`` arrays
         (``index``, ``count_crps_mean``, ``count_crps_total``, ``first_crps_mean``,
         ``count_curve_crps_mean``, ``count_curve_crps_total``, ``otd``; one value per sequence, the mean
         over its windows) for a paired bootstrap over sequences.
@@ -632,6 +663,7 @@ def forecast_metrics(
         "sampling_mode": cfg.mode,
         "n_empty_samples": int(sum(len(t) == 0 for rec in records for t in rec.sample_times)),
         "n_capped_samples": int(sum(sum(rec.capped) for rec in records)),
+        "n_fallback_samples": int(sum(sum(rec.fallback) for rec in records)),
     }
     if records:
         out.update(

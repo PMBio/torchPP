@@ -49,7 +49,12 @@ class FixedCountTPP(GenerativeTPP):
     """
 
     _MAX_REDRAWS = 16
-    """Rounds of 64 candidate draws when conditioning a forecast on a silent interval since the last event."""
+    """Redraw rounds when conditioning a forecast on a silent interval since the last event; the candidate batch of a
+    round starts at 64 and doubles up to ``_MAX_REDRAW_BATCH``."""
+    _MAX_REDRAW_BATCH = 1024
+    """Candidates per redraw round at most. A model whose draws never qualify (for example zero gaps) spends
+    64 + 128 + 256 + 512 + 12 * 1024 candidates per sample before the fallback."""
+    _fallback_sink: Optional[list] = None  # set by forecast_samples to count fallback draws instead of warning
 
     _first_gap_from_origin = True
     """Whether the first gap of a sequence is ``t_1 - 0`` (True) or 0 (False)."""
@@ -160,18 +165,25 @@ class FixedCountTPP(GenerativeTPP):
         if float(times[0, 0, 0]) <= start:
             # Condition on "no event in (t_c, start]": redrawing whole samples until the first event lies after
             # ``start`` is exact rejection sampling of the joint draw, and all ``n_forecast`` events then lie after
-            # ``start``. The redraw is bounded: if no draw qualifies, a warning is issued and the first draw is
+            # ``start``. The redraw is bounded (the candidate batch doubles each round): if no draw qualifies, a warning is issued and the first draw is
             # returned; the base class drops its events before ``start``.
+            batch = 64
             for _ in range(self._MAX_REDRAWS):
-                cand_t, cand_y = self._forecast([ctx], self.n_forecast, 64, gen)
+                cand_t, cand_y = self._forecast([ctx], self.n_forecast, batch, gen)
+                batch = min(2 * batch, self._MAX_REDRAW_BATCH)
                 ok = (cand_t[0, :, 0] > start).nonzero()
                 if len(ok):
                     return cand_t[0, ok[0, 0]], cand_y[0, ok[0, 0]], float("inf")
-            warnings.warn(
-                f"{name}: no redraw put the first event after start={start}; the sample has fewer than "
-                f"n_forecast={self.n_forecast} events after the start (possibly none).",
-                RuntimeWarning, stacklevel=2,
-            )
+            # The returned draw ignores the silence after the last history event: a sample of the wrong conditional.
+            if self._fallback_sink is not None:
+                self._fallback_sink.append(1)  # counted by forecast_samples, which warns once per call
+            else:
+                warnings.warn(
+                    f"{name}: no redraw put the first event after start={start}; the sample ignores the silence "
+                    f"after the last history event and has fewer than n_forecast={self.n_forecast} events after "
+                    "the start (possibly none).",
+                    RuntimeWarning, stacklevel=4,
+                )
         return times[0, 0], types[0, 0], float("inf")
 
 
@@ -184,8 +196,9 @@ def fixed_count_forecast_samples(model: FixedCountTPP, sequences: Sequence[MVEve
     sample ``s`` lie inside the horizon: the model cannot produce more, and a count-based metric on such windows is
     biased low. The first gap is measured from the last event at or before the cut and is conditioned to end after
     ``t_cut``, so all ``N`` events lie after the cut. When the cut lies so far after the last event that bounded
-    redrawing fails to place the first event after it, a ``RuntimeWarning`` is issued and the sample holds fewer than
-    ``N`` events (often none). Scores are not comparable with the paper protocols of the fixed-count models.
+    redrawing fails to place the first event after it, the sample is an unconditioned draw (flagged in
+    ``ForecastRecord.fallback``, counted as ``n_fallback_samples``, one warning per call) that holds fewer than ``N``
+    events (often none). Scores are not comparable with the paper protocols of the fixed-count models.
 
     Args and returns as :func:`~torchpp.evaluation.forecast.forecast_samples`; ``max_events`` is fixed.
     """

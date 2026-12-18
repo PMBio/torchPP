@@ -273,11 +273,11 @@ type-$k$ events in the window:
 - *OTD on samples.* $\frac1S\sum_s \mathrm{OTD}(\text{observed window}, \text{sampled window } s)$,
   with the OTD of the next section on the events of the types at risk (scored, and for a terminating model not yet in the history), times relative to $t_c$. The
   costs are `otd_insert_cost` and `otd_delete_cost` (native time units, default $h$ each, so a
-  type mismatch costs $2h$). A lower value is better; its scale grows with the number of events in the
+  type mismatch costs $2h$). A lower value is better, but averaged over samples it is not a proper score: a forecast with too little spread (under-dispersed) can beat the true process (a Poisson model can score lower than the generating Hawkes process), so use it as a descriptive distance next to the CRPS and AUROC. Its scale grows with the number of events in the
   window, so compare it between models on the same windows and costs.
 
 **Averaging and uncertainty.** Every metric is the mean over all windows (sequences times cuts); the
-`*_mean` keys pool the (window, type) pairs. Next to each mean the result has a standard error, `*_se`:
+`*_mean` keys pool the (window, type) pairs. Next to each reported mean or total the result has a standard error under one naming rule: the key of the value plus `_se` (`count_crps_mean` has `count_crps_mean_se`, `count_crps_total` has `count_crps_total_se`, `count_crps_per_type` has `count_crps_per_type_se`, `otd_mean` has `otd_mean_se`, `auroc_macro` has `auroc_macro_se`):
 the cluster-robust standard error of that pooled mean with the windows of one sequence as a cluster,
 $\sqrt{\frac{m}{m-1}\sum_i (S_i - \bar x\, n_i)^2}\,/\sum_i n_i$, where $S_i$ and $n_i$ are the sum and
 the number of the terms of sequence $i$, $m$ the number of sequences and $\bar x$ the pooled mean. With the
@@ -303,7 +303,7 @@ Only predictable types are scored. For a terminating model a (sequence, type) pa
 already in the history cannot occur again and is dropped from all metrics; including it would add
 trivially correct negatives. Terminating intensity-based models are sampled by thinning, because
 inversion is approximate there. A sampled window with no events is a valid outcome and counted in
-`n_empty_samples`; `n_capped_samples` counts samples that hold `max_events` events in the window. A model with context
+`n_empty_samples`; `n_capped_samples` counts samples that hold `max_events` events in the window (for `ufm_tpp`, `diffusion_tpp` and `Hypro` the cap is `min(max_events, n_forecast)`, so a window that holds all `n_forecast` events is flagged without passing `max_events`). `n_fallback_samples` counts samples of a fixed-count model for which no redraw placed the first event after the cut: such a sample ignores the silence between the last history event and the cut, is a draw from the wrong conditional distribution (typically with too many events in the window) and is flagged in `ForecastRecord.fallback`; one warning per call reports the count. A model with context
 types gets a warning: the forecast assumes no future context events. The result also carries
 `per_sequence` arrays (one value per sequence) for a paired bootstrap over sequences, and the protocol fields (`horizon`,
 `num_samples`, `seed`, `cut`, `min_context`, `cuts_per_sequence`, `curve_grid`, `estimator`, `sampling_mode`, eligible and total
@@ -319,7 +319,7 @@ import torchpp as tpp
 out = tpp.forecast_metrics(model, test_sequences, horizon=5.0, num_samples=50, seed=0, cuts_per_sequence=3)
 print(out["count_crps_total"], out["first_crps_over_h_mean"])
 print(out["auroc_macro"], out["auroc_macro_se"], out["auroc_n_types"], out["n_eligible"])
-print(out["count_curve_crps_total"], out["count_curve_crps_total_se"], out["otd_mean"], out["otd_se"])
+print(out["count_curve_crps_total"], out["count_curve_crps_total_se"], out["otd_mean"], out["otd_mean_se"])
 records = tpp.forecast_samples(model, test_sequences, horizon=5.0, num_samples=10)  # the windows
 ```
 

@@ -226,14 +226,6 @@ def test_short_candidates_and_validation():
         m.likelihood(_batch1(_periodic(5, 3)))
 
 
-def test_a_cut_after_the_last_event_conditions_the_candidates_on_a_silent_interval():
-    cands = [([1.8, 2.0], [0, 1]), ([4.5, 5.0], [1, 1])]
-    m = Hypro(base=QueueBase(cands), n_forecast=2, num_candidates=2, context=2, selection="best")
-    _stub_energies(m, [0.0, 1.0])
-    out = m.sample(_seq([1.0, 1.5], [0, 1]), start=3.0, rng=0)
-    assert out.sequence.time_points.tolist() == [1.0, 1.5, 4.5, 5.0]
-
-
 def test_training_improves_selection():
     torch.manual_seed(0)
     m = Hypro(base=NoisyPeriodicBase(), n_forecast=4, num_candidates=10, hidden_size=16, emb_dim=8, selection="best", seed=0)
@@ -297,3 +289,56 @@ def test_iet_scale_defaults_to_the_time_scale_of_the_base():
     base.time_scale.fill_(2.5)
     assert Hypro(base=base, n_forecast=2).iet_scale == 2.5
     assert Hypro(base=base, n_forecast=2, iet_scale=4.0).iet_scale == 4.0
+
+
+class _TObsBase(QueueBase):
+    """Base that honours the observation end: its draws start after ``history.T_obs``; records the ones it saw."""
+
+    def __init__(self, D=3):
+        super().__init__([], D=D)
+        self.seen = []
+
+    def _draw_events(self, history, start, rng):
+        self.seen.append(float(history.T_obs))
+        t = float(history.T_obs)
+        return torch.tensor([t + 0.5, t + 1.0], dtype=torch.float64), torch.tensor([0, 1]), float("inf")
+
+
+def test_the_base_receives_the_cut_as_observation_end_and_no_redraw_is_needed():
+    import warnings
+
+    base = _TObsBase()
+    m = Hypro(base=base, n_forecast=2, num_candidates=3, context=2, selection="best")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = m.sample(_seq([1.0, 1.5], [0, 1]), start=6.0, rng=0)
+    assert base.seen == [6.0, 6.0, 6.0]
+    assert out.sequence.time_points.tolist() == [1.0, 1.5, 6.5, 7.0]
+
+
+def test_selection_is_validated_on_assignment():
+    m = Hypro(base=QueueBase([([2.0], [1])]), n_forecast=1, num_candidates=1, context=1)
+    m.selection = "best"
+    assert m.selection == "best"
+    with pytest.raises(ValueError, match="selection"):
+        m.selection = "bset"
+    assert m.selection == "best"
+
+
+def test_redraw_fallback_for_a_base_that_ignores_the_cut():
+    from torchpp.tpp.base_tpp import Sample
+
+    base = QueueBase([([1.8, 2.0], [0, 1])])
+    calls = []
+
+    def sample(ts=None, num_steps=None, rng=None, **kwargs):  # ignores T_obs: the first draws start before the cut
+        calls.append(1)
+        new = torch.tensor([1.8, 2.0] if len(calls) <= 3 else [4.5, 5.0], dtype=torch.float64)
+        t = torch.cat([ts.time_points, new])
+        y = torch.cat([ts.event_types, torch.tensor([0, 1])])
+        return Sample(MVEventData(t, y), t, [torch.ones(3)] * 2)
+
+    base.sample = sample
+    m = Hypro(base=base, n_forecast=2, num_candidates=1, context=2, selection="best")
+    out = m.sample(_seq([1.0, 1.5], [0, 1]), start=3.0, rng=0)
+    assert len(calls) == 4 and out.sequence.time_points.tolist() == [1.0, 1.5, 4.5, 5.0]

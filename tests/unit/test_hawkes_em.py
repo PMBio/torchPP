@@ -172,3 +172,31 @@ def test_history_matches_library_likelihood_at_any_time_scale(small, scale, fit_
     assert np.all(np.diff(h) >= -1e-9 * np.abs(h[:-1]))
     batch = BatchedMVEventData.from_sequences(small.sequences[:10])
     assert h[-1] == pytest.approx(float(model.likelihood(batch).sum().detach()), rel=1e-9)
+
+
+def test_fitted_beta_stays_above_the_window_bound_and_the_likelihood_does_not_fall():
+    D, T = 6, 40.0
+    G = 0.3 * np.eye(D)
+    for target, source, w in [(1, 0, 0.4), (2, 1, 0.35), (3, 2, 0.4), (4, 3, 0.3), (0, 4, 0.35), (5, 0, 0.3)]:
+        G[target, source] = w
+    sim = simulate_mv_hawkes(num_sequences=80, T=T, G=G, mu=np.full(D, 0.1), seed=0)
+    seqs = [MVEventData(s.time_points, s.event_types, T_obs=T) for s in sim.sequences]
+    model = _model(D=D)
+    info = fit_hawkes_em(model, seqs, fit_beta=True, num_iters=120, tol=0.0)
+    h = info["history"]
+    assert all(b >= a - 1e-9 for a, b in zip(h, h[1:]))
+    beta = torch.nn.functional.softplus(model.kernel.log_beta.detach())
+    assert float(beta.min()) >= 0.1 / T * (1 - 1e-6)
+    assert float(model.branching_matrix().max()) < 1e3
+
+
+def test_beta_update_clamps_the_starting_beta_at_the_bound():
+    from torchpp.training.em import _beta_update
+
+    D = 2
+    beta = torch.full((D, D), 1e-6, dtype=torch.float64)
+    P = torch.full((D, D), 3.0, dtype=torch.float64)
+    S = torch.full((D, D), 1.0, dtype=torch.float64)
+    w = [torch.linspace(1.0, 10.0, 20, dtype=torch.float64) for _ in range(D)]
+    out = _beta_update(beta, P, S, w, beta_min=0.05)
+    assert float(out.min()) >= 0.05

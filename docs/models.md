@@ -409,8 +409,9 @@ What they can do:
 - Train through `loss` with `fit` / `train.py` (`-c model/add_thin -c data/unmarked_taxi`). The
   trainer reports the per-event validation loss, not a log-likelihood. `train.py` writes `best_val_loss` to
   the metrics file for every model and `best_val_ll` only for models with `likelihood_kind == "exact"`.
-  The validation loss is a Monte Carlo estimate (random diffusion or flow times),
-  so best-model selection by it is noisy; early stopping is off by default.
+  The validation loss is a Monte Carlo estimate (random diffusion or flow times); `fit` evaluates it with
+  fixed random numbers, so the validation values are comparable between steps (the estimate itself still
+  carries its own noise); early stopping is off by default.
 - Sample with `model.sample(history, rng=..., t_max=..., num_steps=...)`, which returns a
   `Sample`. `num_steps` caps the number of returned events (it does not set the integration
   steps; those are `arch.steps` / `arch.num_steps`). Unconditional models ignore `history` and
@@ -437,6 +438,7 @@ starting point, not the recipes of the papers.
 Differences from the papers and reference code that matter when comparing numbers:
 
 - **Add-Thin.** The history of a forecast is cut at `start`; the training split keeps events strictly before `start`, while `sample()` also conditions on an event exactly at `start` (the library convention: the default `start` is the last history event, and `cut="event"` lands on one). With random starts the two agree with probability 1.
+- **Add-Thin forecasting cost.** Every forecast sample runs the whole reverse diffusion (`arch.steps` network passes, 50 by default), once per sample and per window, so `forecast_samples` and `forecast_metrics` cost about `num_samples x windows x steps` passes (roughly 0.1 s per sample on a CPU for the default size). For evaluation, build or load the model with fewer `steps`, or use fewer windows and samples while exploring.
 - **EventFlow.** The count encoder has `n_layers // 2` layers (3 by default), as in the authors' code; the paper's Table 7 states 6. The count pooling divides by the padded batch width, as in the reference, so $p(n \mid H)$ depends on the batch the sequence is in. The reference evaluates in batches of 16; `sample()` and `forecast_samples` here pad each sequence to its own length, so they do not reproduce the reference's count distribution (a total variation distance up to 0.16 in an untrained model).
 - **Point Set Diffusion.** See the paragraph below.
 
@@ -484,7 +486,8 @@ sampler step count and the units open; the choices made are listed in the module
   absolute times and types `(B, S, n)`.
 - `torchpp.tpp.fixed_count_forecast_samples` adapts the model to `forecast_samples` (a time
   window). That is a protocol mismatch: the model cannot generate more than `n_forecast` events, a
-  window in which all of them fall inside the horizon is flagged `capped`, and the scores are not
+  window in which all of them fall inside the horizon is flagged `capped` (`forecast_samples` and
+  `forecast_metrics` cap fixed-count models at `n_forecast` on their own), and the scores are not
   comparable with the paper's. Count-based metrics on capped windows are biased low.
 - The paper's metrics (RMSE_x, sMAPE, RMSE_y in the CDiff reading) are in
   `torchpp.evaluation.protocols.fixed_count`, for reproduction only and not part of the headline
@@ -528,7 +531,7 @@ fit(model, train_sequences, val_sequences, config)  # trains the energy model
 sample = model.sample(history, rng=0)               # 10 events after the history
 ```
 
-`iet_scale` defaults to the `time_scale` of the base. The validation loss is stochastic (candidates are redrawn at each evaluation), so early stopping needs a large validation set or a generous patience. Sampling and training call `base.sample` once per candidate, so a training step costs
+`iet_scale` defaults to the `time_scale` of the base. `fit` evaluates the validation loss with fixed random numbers (the same candidates and positions at every validation), so the values are comparable between steps; the estimate itself still carries the noise of one draw. Sampling and training call `base.sample` once per candidate, so a training step costs
 `batch_size * max_positions * num_candidates` base samples. Differences from HoTPP are in the module docstring
 ([`torchpp/tpp/hypro.py`](../torchpp/tpp/hypro.py)).
 
@@ -544,7 +547,7 @@ cfg = default_fit_config(num_steps=300, objective="nce", objective_kwargs={"num_
 ```
 
 `fit` applies the objective for the run and restores the model's previous one. Validation and test
-metrics, early stopping, best-model selection and the reported `train_ll` stay log-likelihoods (with a
+metrics, early stopping, best-model selection and the reported `train_loss` and `train_ll` stay the negative log-likelihood and the log-likelihood (with a
 non-default objective each training step also evaluates the log-likelihood once without gradient).
 `objective="mle"` in a config leaves a model that was put on another objective with `set_objective`
 on that objective. Checkpoints record the objective and a resume under another one warns. `nce` and `score_matching` are for intensity-based models; others raise an error. `quantile_tpp` offers `crps` instead (below).

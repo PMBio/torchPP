@@ -60,7 +60,7 @@ def test_unidentified_parameter_raises_and_clip_warns():
     model = create_model("const_exp_hawkes", D=2, terminating=False, seed=0).double()
     with pytest.raises(ValueError, match="not positive definite"):
         laplace_posterior(model, seqs)
-    with pytest.warns(UserWarning, match="clipped"):
+    with pytest.warns(UserWarning, match=r"[1-9]\d* of \d+ eigenvalues clipped"):
         post = laplace_posterior(model, seqs, on_indefinite="clip")
     assert float(torch.linalg.eigvalsh(post.hessian).min()) > 0
 

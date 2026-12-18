@@ -314,7 +314,10 @@ class IntensityBasedTPP(_CumulativeIntensityMixin, _IntensityGridMixin, _Intensi
         Compute the intensity function λ_d(t) for each event type d.
 
         The intensity function represents the instantaneous rate of events of each
-        type conditional on the history of events up to time t.
+        type conditional on the history of events up to time t. It is the left limit
+        (the predictable intensity): an event at exactly ``t`` is not yet part of the history, so
+        ``intensity`` evaluated at an event time excludes that event's own contribution; query just
+        after the event to include it.
 
         For terminating processes, the intensity is zero for event types that have
         already occurred (strictly before time t).
@@ -342,14 +345,8 @@ class IntensityBasedTPP(_CumulativeIntensityMixin, _IntensityGridMixin, _Intensi
         return self._intensity_scaled(self._to_internal(t, ts), self._scaled_ts(ts)) / self.time_scale
 
     # =========================================================================
-    # Cumulative Intensity Functions. If analytical solution is not provided, numerical integration will be used
+    # Cumulative intensity (closed form where a model provides it, numerical integration otherwise)
     # =========================================================================
-
-
-    # =========================================================================
-    # Cumulative-intensity construction
-    # =========================================================================
-
 
     @_checked_entry
     def cumulative_intensity(
@@ -379,19 +376,6 @@ class IntensityBasedTPP(_CumulativeIntensityMixin, _IntensityGridMixin, _Intensi
         return self._cumulative_intensity_scaled(
             self._to_internal(T, ts), self._scaled_ts(ts), T_low=T_low_s, ci_config=ci_config
         )
-
-    # ========================================================================
-    # Intensity Grid (Pre-computed intensity with fast CI lookup)
-    # ========================================================================
-
-
-    # ========================================================================
-    # CDF/CI Inversion (Override for analytical solution)
-    # ========================================================================
-    # These run in scaled units: they take a scaled ``ts`` (fed by the ``time_*``
-    # shells or the samplers), use the scaled cores, and return a scaled time.  The
-    # public ``time_quantile`` shell multiplies the result by ``s``.
-
 
     # =========================================================================
     # Likelihood
@@ -599,20 +583,3 @@ class IntensityBasedTPP(_CumulativeIntensityMixin, _IntensityGridMixin, _Intensi
         ``x.masked_fill(~predictable_mask, 0).sum(dim=1)``.
         """
         return self._zero_context_cols(x).sum(dim=-1)
-
-
-    # =========================================================================
-    # Sampling
-    # =========================================================================
-
-
-    # =========================================================================
-    # Ogata thinning sampler
-    # =========================================================================
-    #
-    # Draws each next event by proposing candidate times from a dominating
-    # homogeneous process of rate λ̄ ≥ Σ_d λ_d over a forward window and accepting
-    # a candidate with probability λ_sum/λ̄; a rejected candidate advances the
-    # search (standard Ogata).  Like ``sample`` this operates on a single sequence
-    # (batch-of-1).  The sup-scan window / point count are ``SamplingConfig`` fields
-    # (``thinning_sup_points`` / ``thinning_window_events`` / ``thinning_global_window_events``).

@@ -14,7 +14,9 @@ from .base_tpp import _DIV_FLOOR, _GRID_TARGET_CDF_MARGIN, _USE_CI_DEFAULT
 class _IntensityGridMixin:
     """Intensity grids and what is read off them: grid marginals, the next-event mean and the inverse CDF.
 
-    Private methods only; the grid is built from the model's intensity and, with a closed-form CI, its cumulative intensity."""
+    Private methods only; the grid is built from the model's intensity and, with a closed-form CI, its cumulative intensity.
+    The inversion methods run in scaled units: they take a scaled ``ts`` and return a scaled time (the public
+    ``time_quantile`` shell multiplies by the time scale). A model can override the inversion with an analytical one."""
 
     def _grid_funcs(self, integrate_marginal_via_grid: bool, type_mask: Optional[torch.Tensor]):
         """Scaled intensity (and exact CI, if used) for a grid, restricted to ``type_mask``."""

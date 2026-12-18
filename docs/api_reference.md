@@ -179,8 +179,12 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
   makes the run reproducible: it seeds the global RNG and the training shuffle and restores the
   global RNG state afterwards. It does not change the initial weights; seed before building the
   model for that.
-- **`FitResult(model, best_val_ll, train_ll, val_ll, steps)`**: `best_val_ll` is the best per-event
-  validation `-loss` (the log-likelihood when `likelihood_kind == "exact"`) and `None` without validation.
+- **`FitResult(model, best_val_loss, train_loss, val_loss, steps, best_val_ll, train_ll, val_ll)`**:
+  `best_val_loss` is the best per-event validation loss (`None` without validation), `train_loss` and
+  `val_loss` the per-event loss per step and per validation. `best_val_ll`, `train_ll` and `val_ll` are the
+  same quantities as log-likelihoods (negated) and exist only when `likelihood_kind == "exact"`; they are
+  `None` for models without a likelihood. With a non-likelihood model the validation loss is evaluated with fixed
+  random numbers, so the best-weights choice compares like with like.
 - **`default_fit_config(num_steps=1000, learning_rate=0.01, eval_freq=100, batch_size=32, **training) -> FitConfig`**:
   a complete config for Python use.
 - **`save_model(path, model, *, seed=None, dataset_type=None, dataset=None, batching=None) -> Path`**,

@@ -187,14 +187,14 @@ def _split(x: Tensor, lens: Tensor) -> List[Tensor]:
     return list(torch.split(x, lens.tolist()))
 
 
-def _join(seqs: Sequence[Tensor], device=None) -> Tuple[Tensor, Tensor]:
+def _join(seqs: Sequence[Tensor], device=None, dtype=None) -> Tuple[Tensor, Tensor]:
     lens = torch.tensor([len(s) for s in seqs], dtype=torch.long, device=device)
     x = torch.cat(list(seqs)) if len(seqs) else torch.empty(0, device=device)
-    return x.to(device=device, dtype=torch.float32), lens
+    return x.to(device=device, dtype=dtype or torch.get_default_dtype()), lens
 
 
-def _wrap(seqs: Sequence[Tensor], T: float) -> List[Tensor]:
-    return [torch.cat([s.new_zeros(1), s, s.new_full((1,), T)]).float() for s in seqs]
+def _wrap(seqs: Sequence[Tensor], T: float, dtype=None) -> List[Tensor]:
+    return [torch.cat([s.new_zeros(1), s, s.new_full((1,), T)]).to(dtype or torch.get_default_dtype()) for s in seqs]
 
 
 def _interp_bins(zt: Tensor, z1: Tensor, n_bins: int) -> Tuple[Tensor, Tensor]:
@@ -474,7 +474,7 @@ class EditTPP(GenerativeTPP):
     # ------------------------------------------------------------------------------------ loss
     def _times(self, ts: BatchedMVEventData) -> List[Tensor]:
         tp, n = ts.time_points.detach().cpu(), ts.real_counts.cpu().tolist()
-        seqs = [torch.sort(tp[b, : n[b]].float()).values for b in range(len(n))]
+        seqs = [torch.sort(tp[b, : n[b]].to(self.time_scale.dtype)).values for b in range(len(n))]
         if any(len(s) and (s[0] < 0 or s[-1] > self.T) for s in seqs):
             raise ValueError(f"EditTPP expects event times in [0, T={self.T:g}].")
         return seqs
@@ -620,7 +620,7 @@ class EditTPP(GenerativeTPP):
     @torch.no_grad()
     def _generate_batch(self, n: int, num_steps: int, gen: torch.Generator):
         net, dev = self._eval_net(), self.time_scale.device
-        x, lens = _join(_wrap(self.sample_noise(n, gen), self.T), dev)
+        x, lens = _join(_wrap(self.sample_noise(n, gen), self.T), dev, self.time_scale.dtype)
         h, ops = 1.0 / num_steps, np.zeros(3, dtype=np.int64)
         for s in torch.linspace(0.0, 1.0, num_steps + 1, device=dev)[:-1]:
             x, lens, c = self._euler_step(net, x, lens, s, h, gen)
@@ -662,8 +662,8 @@ class EditTPP(GenerativeTPP):
             return [q[(q < a[i]) | (q >= b[i])] for i, q in enumerate(seqs)]
 
         noise = self.sample_noise(B, gen)
-        x, lens = _join(_wrap(noise, self.T), dev)
-        cond = outside([q.to(dev).float() for q in observed])
+        x, lens = _join(_wrap(noise, self.T), dev, self.time_scale.dtype)
+        cond = outside([q.to(dev).to(self.time_scale.dtype) for q in observed])
         zc0, zc1 = align_batch([q.cpu() for q in outside([q.to(dev) for q in noise])],
                                [q.cpu() for q in cond], self.delta)
         zc0, zc1 = zc0.to(dev), zc1.to(dev)
@@ -680,7 +680,7 @@ class EditTPP(GenerativeTPP):
                 inner = q[1:-1]
                 free = inner[(inner >= a[i]) & (inner < b[i])]
                 merged.append(torch.cat([q[:1], torch.sort(torch.cat([free, qc])).values, q[-1:]]))
-            x, lens = _join(merged, dev)
+            x, lens = _join(merged, dev, self.time_scale.dtype)
         out = [q[1:-1] for q in _split(x, lens)]
         out = [q[(q >= a[i]) & (q < b[i])].cpu() for i, q in enumerate(out)]
         return (out, ops) if return_ops else out

@@ -15,7 +15,7 @@ config onto :func:`~torchpp.evaluation.next_event.evaluate_tpp`; ``evaluate.py``
 
     config = load_config(FitConfig, ["-c", "default_fit", "-c", "model/thp", "-c", "data/taxi"])
     outcome = run_fit(config, root=".")
-    outcome.result.best_val_ll, outcome.test_metrics
+    outcome.result.best_val_loss, outcome.test_metrics
 """
 
 from __future__ import annotations
@@ -268,7 +268,7 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
     num_epochs = (config.training.num_steps * config.batching.batch_size) / max(len(data.train), 1)
     print(f"\nApprox. epochs: {num_epochs:.2f}")
     print("Starting training…")
-    lbl, _, sign = _quantity(model)
+    lbl = _quantity(model)[0]
     has_likelihood = unwrap_compiled(model).likelihood_kind == "exact"
     if not has_likelihood:
         print(
@@ -308,14 +308,16 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
     print(f"\nModel saved to {save_path} (config: {save_path.with_suffix('.yaml')})")
 
     print("\nTraining complete!")
-    if result.train_ll:
-        print(f"  Final train {lbl}: {sign * result.train_ll[-1]:.4f}")
-    if result.val_ll:
-        print(f"  Final val {lbl}  : {sign * result.val_ll[-1]:.4f}")
-        if result.best_val_ll is None:
+    shown_train, shown_val = (result.train_ll, result.val_ll) if has_likelihood else (result.train_loss, result.val_loss)
+    shown_best = result.best_val_ll if has_likelihood else result.best_val_loss
+    if shown_train:
+        print(f"  Final train {lbl}: {shown_train[-1]:.4f}")
+    if shown_val:
+        print(f"  Final val {lbl}  : {shown_val[-1]:.4f}")
+        if shown_best is None:
             print(f"  Best  val {lbl}  : none (no finite validation value)")
         else:
-            print(f"  Best  val {lbl}  : {sign * result.best_val_ll:.4f}")
+            print(f"  Best  val {lbl}  : {shown_best:.4f}")
 
     test_metrics: Optional[dict] = None
     test_report: dict = {}
@@ -327,12 +329,11 @@ def run_fit(config: FitConfig, root: Union[str, Path], *, data_root: Optional[Pa
     elif config.eval.run_test_eval:
         test_metrics, test_report = _evaluate_test_split(result.model, config, data, data_root)
 
-    best_val_ll = result.best_val_ll
     metrics_path = save_path.with_suffix(".metrics.json")
     metrics_path.write_text(json.dumps(
         {
-            "best_val_loss": None if best_val_ll is None else -best_val_ll,
-            **({"best_val_ll": best_val_ll} if has_likelihood else {}),
+            "best_val_loss": result.best_val_loss,
+            **({"best_val_ll": result.best_val_ll} if has_likelihood else {}),
             "steps": result.steps,
             "test": test_metrics,
             **test_report,
@@ -357,33 +358,34 @@ def log_wandb_summary(outcome: RunOutcome) -> None:
     """Log the final metrics of a run to its W&B run and finish it (no-op without a run)."""
     if outcome.wandb_run is None or wandb is None:
         return
-    result, best_val_ll = outcome.result, outcome.result.best_val_ll
-    final_train_ll = float(result.train_ll[-1]) if result.train_ll else None
-    final_val_ll = float(result.val_ll[-1]) if result.val_ll else None
+    result = outcome.result
+    best_val_loss = result.best_val_loss
+    final_train_loss = float(result.train_loss[-1]) if result.train_loss else None
+    final_val_loss = float(result.val_loss[-1]) if result.val_loss else None
 
-    wandb.summary["best_val_loss"] = None if best_val_ll is None else -best_val_ll
-    wandb.summary["final_val_loss"] = None if final_val_ll is None else -final_val_ll
-    wandb.summary["final_train_loss"] = None if final_train_ll is None else -final_train_ll
+    wandb.summary["best_val_loss"] = best_val_loss
+    wandb.summary["final_val_loss"] = final_val_loss
+    wandb.summary["final_train_loss"] = final_train_loss
     if outcome.has_likelihood:
-        wandb.summary["best_val_ll"] = best_val_ll
-        wandb.summary["final_val_ll"] = final_val_ll
-        wandb.summary["final_train_ll"] = final_train_ll
+        wandb.summary["best_val_ll"] = result.best_val_ll
+        wandb.summary["final_val_ll"] = result.val_ll[-1] if result.val_ll else None
+        wandb.summary["final_train_ll"] = result.train_ll[-1] if result.train_ll else None
 
     if outcome.test_metrics is not None:
         for key, value in outcome.test_metrics.items():
             wandb.summary[f"test_{key}"] = value
 
     payload = {
-        "final/train_loss": None if final_train_ll is None else -final_train_ll,
-        "final/val_loss": None if final_val_ll is None else -final_val_ll,
-        "final/best_val_loss": None if best_val_ll is None else -best_val_ll,
+        "final/train_loss": final_train_loss,
+        "final/val_loss": final_val_loss,
+        "final/best_val_loss": best_val_loss,
         "artifact/save_path": str(outcome.save_path),
     }
     if outcome.has_likelihood:
         payload.update({
-            "final/train_log_likelihood": final_train_ll,
-            "final/val_log_likelihood": final_val_ll,
-            "final/best_val_log_likelihood": best_val_ll,
+            "final/train_log_likelihood": result.train_ll[-1] if result.train_ll else None,
+            "final/val_log_likelihood": result.val_ll[-1] if result.val_ll else None,
+            "final/best_val_log_likelihood": result.best_val_ll,
         })
     if outcome.test_metrics is not None:
         for key, value in outcome.test_metrics.items():

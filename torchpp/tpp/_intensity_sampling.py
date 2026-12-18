@@ -19,7 +19,13 @@ class _IntensitySamplingMixin:
     """Samplers of an intensity-based model: inverse-CDF inversion and Ogata thinning.
 
     Private methods only; ``AutoregressiveTPP.sample`` runs :meth:`_sample_scaled`. A model overrides
-    ``_sample_inversion`` / ``_sample_thinning`` (or ``_inverse_marginal_cumulative_intensity``) for a closed-form sampler."""
+    ``_sample_inversion`` / ``_sample_thinning`` (or ``_inverse_marginal_cumulative_intensity``) for a closed-form sampler.
+
+    Ogata thinning draws each next event by proposing candidate times from a dominating homogeneous process of rate
+    ``lam_bar >= sum_d lambda_d`` over a forward window and accepting a candidate with probability
+    ``lambda_sum / lam_bar``; a rejected candidate advances the search. Like ``sample`` it works on a single
+    sequence (batch of one). The sup-scan window and point count are the ``SamplingConfig`` fields
+    ``thinning_sup_points``, ``thinning_window_events`` and ``thinning_global_window_events``."""
 
     def _resolve_inversion_method(self, cfg: SamplingConfig) -> str:
         """Resolve ``SamplingConfig.inversion_method`` to a concrete path.

@@ -44,7 +44,7 @@ def test_run_fit_without_likelihood_writes_loss_only(tmp_path, capsys):
     out = capsys.readouterr().out
     metrics = json.loads(outcome.metrics_path.read_text())
     assert not outcome.has_likelihood and outcome.test_metrics is None
-    assert "best_val_ll" not in metrics and metrics["best_val_loss"] == -outcome.result.best_val_ll
+    assert "best_val_ll" not in metrics and metrics["best_val_loss"] == outcome.result.best_val_loss
     assert metrics["test"] is None and "Skipping the test evaluation" in out and "LL" not in out
 
 
@@ -74,7 +74,7 @@ def test_run_fit_trains_saves_evaluates_and_writes_metrics(tmp_path, capsys):
     assert outcome.save_path.with_suffix(".yaml").is_file()
     metrics = json.loads(outcome.metrics_path.read_text())
     assert metrics["steps"] == 6 and metrics["best_val_ll"] == outcome.result.best_val_ll
-    assert metrics["best_val_loss"] == -outcome.result.best_val_ll
+    assert metrics["best_val_loss"] == outcome.result.best_val_loss
     assert metrics["test"]["ll_per_event"] == outcome.test_metrics["ll_per_event"]
     assert metrics["n_test_sequences"] == outcome.test_report["n_test_sequences"]
     assert "Running Test Evaluation" in out and "Training complete!" in out
@@ -103,9 +103,9 @@ def test_run_fit_leaves_the_callers_config_untouched(tmp_path, monkeypatch):
 def test_run_fit_without_a_finite_validation_value_still_writes_metrics(tmp_path, monkeypatch, capsys):
     import torchpp.training.trainer as trainer
 
-    monkeypatch.setattr(trainer, "_aggregate_val_ll", lambda model, events, device: (float("nan"), 1))
+    monkeypatch.setattr(trainer, "_aggregate_val_ll", lambda model, events, device, noise_seed=None: (float("nan"), 1))
     outcome = experiment.run_fit(_config(tmp_path), tmp_path)
-    assert outcome.result.best_val_ll is None
+    assert outcome.result.best_val_ll is None and outcome.result.best_val_loss is None
     assert json.loads(outcome.metrics_path.read_text())["best_val_ll"] is None
     assert "no finite validation value" in capsys.readouterr().out
 

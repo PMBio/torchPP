@@ -165,7 +165,7 @@ class AddThin(GenerativeTPP):
         return out[torch.arange(len(history), device=out.device), last]
 
     def _embed(self, n: Tensor, x_n: Points, history: Optional[Tensor]) -> Tuple[Tensor, Tensor, Tensor]:
-        dif_emb = self.diffusion_time_encoder(n.float())
+        dif_emb = self.diffusion_time_encoder(n.to(self.time_scale.dtype))
         if history is not None:
             dif_emb = self.history_mlp(torch.cat([history, dif_emb], dim=-1))
         time_emb = self._embed_times(x_n)

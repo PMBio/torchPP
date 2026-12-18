@@ -171,8 +171,8 @@ class _EncoderDecoder(nn.Module):
         self.encoder, self.decoder = encoder, decoder
 
 
-def _positions(mask: Tensor) -> Tensor:
-    m = mask.float()
+def _positions(mask: Tensor, dtype=None) -> Tensor:
+    m = mask.to(dtype or torch.get_default_dtype())
     return m.cumsum(-1) * m
 
 
@@ -186,7 +186,7 @@ class _PointNet(nn.Module):
         self.final = nn.Linear(d, 1)
 
     def embed(self, x: Tensor, mask: Tensor, s: Tensor) -> Tensor:
-        h = self.input_mlp1(x) + self.time_mlp(s)[:, None, :] + self.pos_mlp(_positions(mask))
+        h = self.input_mlp1(x) + self.time_mlp(s)[:, None, :] + self.pos_mlp(_positions(mask, x.dtype))
         return self.transformer(h, mask) * mask[..., None]
 
     def forward(self, x: Tensor, mask: Tensor, s: Tensor) -> Tensor:
@@ -206,8 +206,8 @@ class _ForecastNet(nn.Module):
     def forward(self, x: Tensor, mask: Tensor, x_cond: Tensor, cond_mask: Tensor, s: Tensor,
                 h: Tensor) -> Tensor:
         x_cond, cond_mask = _append_window_token(x_cond, cond_mask, h)
-        tgt = self.input_mlp1(x) + self.time_mlp(s)[:, None, :] + self.pos_mlp(_positions(mask))
-        src = self.input_mlp1(x_cond) + self.pos_mlp(_positions(cond_mask))
+        tgt = self.input_mlp1(x) + self.time_mlp(s)[:, None, :] + self.pos_mlp(_positions(mask, x.dtype))
+        src = self.input_mlp1(x_cond) + self.pos_mlp(_positions(cond_mask, x_cond.dtype))
         memory = self.transformer.encoder(src, cond_mask)
         out = self.transformer.decoder(tgt, memory, cond_mask, mask)
         return self.final(out).squeeze(-1)
@@ -393,7 +393,7 @@ class EventFlow(GenerativeTPP):
         trainer's reduction) equals the reference batch objective: summed squared error over the
         target events divided by their total count, plus the batch-mean count loss.
         """
-        times, mask = ts.time_points.float(), ts.event_mask
+        times, mask = ts.time_points.to(self.time_scale.dtype), ts.event_mask
         B, dev = times.shape[0], times.device
         n_total = ts.real_counts.sum().clamp_min(1).to(times.dtype)
         if not self.forecasting:
@@ -449,9 +449,9 @@ class EventFlow(GenerativeTPP):
         uses the full padded batch width, ``max length + 2``)."""
         if not self.forecasting:
             raise RuntimeError("count_log_probs needs a forecasting model (horizon set).")
-        x_cond, cond, _, _ = self._split(times.float(), mask, T0.float())
+        x_cond, cond, _, _ = self._split(times.to(self.time_scale.dtype), mask, T0.to(self.time_scale.dtype))
         width = self._inference_pool_width(cond) if pool_width is None else pool_width
-        return torch.log_softmax(self._count_logits(x_cond, cond, T0.float(), width), -1)
+        return torch.log_softmax(self._count_logits(x_cond, cond, T0.to(self.time_scale.dtype), width), -1)
 
     def decode_counts(self, logp: Tensor, rng: Optional[torch.Generator] = None) -> Tensor:
         """Counts from ``log p(n | H)`` per ``count_decode``."""
@@ -483,7 +483,7 @@ class EventFlow(GenerativeTPP):
         """
         if not self.forecasting:
             raise RuntimeError("forecast needs a forecasting model (horizon set).")
-        times, T0 = times.float(), T0.float()
+        times, T0 = times.to(self.time_scale.dtype), T0.to(self.time_scale.dtype)
         x_cond, cond, _, _ = self._split(times, mask, T0)
         if n is None:
             n = self.decode_counts(self._count_logits(x_cond, cond, T0, self._inference_pool_width(cond)), rng)

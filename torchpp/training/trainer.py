@@ -11,7 +11,7 @@ command-line wrapper around it.
     model = create_model("const_exp_hawkes", D=dataset.num_event_types)
     config = default_fit_config(num_steps=2000, learning_rate=0.05)
     result = fit(model, train_sequences, val_sequences, config)
-    result.model, result.best_val_ll
+    result.model, result.best_val_loss
 """
 
 from __future__ import annotations
@@ -56,18 +56,28 @@ class FitResult:
     model: TemporalPointProcess
     """The trained model, with the best validation weights restored (if validation ran)."""
 
-    best_val_ll: Optional[float]
-    """Best per-event validation ``-loss`` (``None`` without validation). It is the log-likelihood for a model
-    with ``likelihood_kind == "exact"``; for any other model it is a negated loss and logs and W&B show the loss."""
+    best_val_loss: Optional[float]
+    """Best per-event validation loss (``None`` without validation); the loss is ``model.loss`` per scored event."""
 
-    train_ll: list[float] = field(default_factory=list)
-    """Per-step per-event training log-likelihood."""
+    train_loss: list[float] = field(default_factory=list)
+    """Per-step per-event training loss (the negative log-likelihood when the objective is the likelihood)."""
 
-    val_ll: list[float] = field(default_factory=list)
-    """Per-event validation log-likelihood at every validation step."""
+    val_loss: list[float] = field(default_factory=list)
+    """Per-event validation loss at every validation step."""
 
     steps: int = 0
     """Number of optimiser steps run."""
+
+    best_val_ll: Optional[float] = None
+    """Best per-event validation log-likelihood, ``-best_val_loss``. Only for ``likelihood_kind == "exact"``;
+    ``None`` for models without a likelihood."""
+
+    train_ll: Optional[list[float]] = None
+    """Per-step per-event training log-likelihood (``-train_loss``); ``None`` for models without a likelihood."""
+
+    val_ll: Optional[list[float]] = None
+    """Per-event validation log-likelihood at every validation step (``-val_loss``); ``None`` for models without
+    a likelihood."""
 
 
 _unwrap = unwrap_compiled
@@ -114,7 +124,7 @@ def _save_checkpoint(path: Path, **state: Any) -> None:
 
 def _load_checkpoint(path: Path, model, optim, scheduler, device, optimizer: str = "adamw") -> Optional[dict]:
     """Restore model/optimiser (and scheduler, if given) in place from ``path``; return the bookkeeping
-    state (global_step, epoch, best_val_ll, …), or ``None`` if no checkpoint exists.
+    state (global_step, epoch, best_val_loss, train_loss, val_loss, val_noise_seed, …), or ``None`` if no checkpoint exists.
 
     ``optimizer`` is the optimiser tag the loop runs with; a checkpoint written by another one is refused.
     """
@@ -157,14 +167,14 @@ def _likelihood_scope(model):
     return scope() if scope is not None else contextlib.nullcontext()
 
 
-def _aggregate_val_ll(model, test_events, device) -> tuple[float, int]:
+def _aggregate_val_ll(model, test_events, device, noise_seed: Optional[int] = None) -> tuple[float, int]:
     """Per-event mean validation reward ``-loss()`` (higher is better), NaN-safe.
 
     Runs in eval mode (dropout off) and restores the previous mode. Early stopping and
-    best-model selection use this quantity, always the log-likelihood even when the training
-    objective is another one (for a model without a likelihood it is ``-loss``). It equals the per-event
-    log-likelihood for intensity and density models (whose ``loss`` is ``-likelihood``)
-    and excludes the regulariser.
+    best-model selection use this quantity. For a model with an exact likelihood it is the per-event
+    log-likelihood, even when the training objective is another one; any other model gives ``-loss``.
+    It excludes the regulariser. A model whose loss is stochastic (``likelihood_kind != "exact"``) is
+    evaluated with ``noise_seed`` fixed, so validation steps compare like with like.
 
     Non-finite per-sequence values are excluded from both the summed reward and the event
     count, so a single bad batch cannot poison the validation number. Returns
@@ -178,7 +188,10 @@ def _aggregate_val_ll(model, test_events, device) -> tuple[float, int]:
     was_training = model.training if is_module else False
     if is_module:
         model.eval()
-    with torch.no_grad(), _likelihood_scope(model):
+    stochastic = noise_seed is not None and _unwrap(model).likelihood_kind != "exact"
+    with torch.no_grad(), _likelihood_scope(model), torch.random.fork_rng(enabled=stochastic):
+        if stochastic:
+            torch.manual_seed(noise_seed)
         for val_batch in test_events:
             val_batch = val_batch.to(device)
             ll = -model.loss(val_batch)  # (B,)
@@ -288,6 +301,9 @@ class _LoopState:
         self.device = config.device
         self.validating = is_validating()
         self.lbl, self.stem, self.sign = _quantity(model)
+        # One fixed draw per fit for models without a likelihood; exact models draw nothing, so their RNG stream is untouched.
+        self.val_noise_seed = None if _unwrap(model).likelihood_kind == "exact" else int(torch.randint(1 << 31, (1,)))
+        _unwrap(model)._warned_nothing_scored = False  # the no-scorable-sequence warning is once per fit
         self.likelihoods: list[float] = []
         self.test_likelihoods: list[float] = []
         self.global_step = 0
@@ -310,11 +326,12 @@ class _LoopState:
             return
         self.global_step = ckpt["global_step"]
         self.epoch = ckpt["epoch"]
-        self.best_val_ll = ckpt["best_val_ll"]
+        self.best_val_ll = -ckpt["best_val_loss"]
         self.best_model_state = ckpt["best_model_state"]
         self.early_stop_counter = ckpt["early_stop_counter"]
-        self.likelihoods = ckpt["likelihoods"]
-        self.test_likelihoods = ckpt["test_likelihoods"]
+        self.val_noise_seed = ckpt["val_noise_seed"]
+        self.likelihoods = [-v for v in ckpt["train_loss"]]
+        self.test_likelihoods = [-v for v in ckpt["val_loss"]]
         log(f"\n  Resumed from {opts.checkpoint_path} at step {self.global_step} "
             f"(best val {self.lbl} = {self.sign * self.best_val_ll:.6f}).")
 
@@ -329,7 +346,7 @@ class _LoopState:
         if self.opts.check_val_stream:  # the first validation pass checks the streamed data
             set_validation(self.validating)
             self.opts.check_val_stream = False
-        current_val_ll, n_nonfinite_val = _aggregate_val_ll(self.model, self.test_events, self.device)
+        current_val_ll, n_nonfinite_val = _aggregate_val_ll(self.model, self.test_events, self.device, self.val_noise_seed)
         if n_nonfinite_val > 0:
             warnings.warn(
                 f"{n_nonfinite_val} non-finite val contribution(s) at step "
@@ -383,11 +400,12 @@ class _LoopState:
             scheduler=scheduler.state_dict() if scheduler is not None else None,
             global_step=self.global_step,
             epoch=self.epoch,
-            best_val_ll=self.best_val_ll,
+            best_val_loss=-self.best_val_ll,
             best_model_state=self.best_model_state,
             early_stop_counter=self.early_stop_counter,
-            likelihoods=self.likelihoods,
-            test_likelihoods=self.test_likelihoods,
+            val_noise_seed=self.val_noise_seed,
+            train_loss=[-v for v in self.likelihoods],
+            val_loss=[-v for v in self.test_likelihoods],
             objective=getattr(base, "objective", "mle"),
             rng_cpu=torch.get_rng_state(),
             rng_cuda=torch.cuda.get_rng_state_all() if torch.device(self.device).type == "cuda" else None,
@@ -403,12 +421,18 @@ class _LoopState:
         if self.best_model_state is not None:
             _unwrap(self.model).load_state_dict(self.best_model_state)
             o.log(f"\nRestored best model (val {self.lbl} = {self.sign * self.best_val_ll:.6f}).")
+        best = self.best_val_ll if math.isfinite(self.best_val_ll) else None
+        train_loss, val_loss = [-v for v in self.likelihoods], [-v for v in self.test_likelihoods]
+        exact = _unwrap(self.model).likelihood_kind == "exact"
         return FitResult(
             model=self.model,
-            best_val_ll=self.best_val_ll if math.isfinite(self.best_val_ll) else None,
-            train_ll=self.likelihoods,
-            val_ll=self.test_likelihoods,
+            best_val_loss=None if best is None else -best,
+            train_loss=train_loss,
+            val_loss=val_loss,
             steps=self.global_step,
+            best_val_ll=best if exact else None,
+            train_ll=list(self.likelihoods) if exact else None,
+            val_ll=list(self.test_likelihoods) if exact else None,
         )
 
 

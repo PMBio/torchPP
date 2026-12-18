@@ -175,7 +175,8 @@ class TrainingConfig:
     # Set early_stopping_patience <= 0 to disable.
     early_stopping_patience: int = 0
     # Minimum relative improvement required to count as a new best.
-    # E.g. 0.001 means val_ll must improve by at least 0.1% of |best_val_ll|.
+    # E.g. 0.001 means the validation score (the log-likelihood, or -loss without one)
+    # must improve by at least 0.1% of the absolute best value.
     early_stopping_min_delta: float = 0.001
 
 

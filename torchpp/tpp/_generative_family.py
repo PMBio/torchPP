@@ -1,6 +1,7 @@
 """The generative family: ``GenerativeTPP`` (re-exported by ``torchpp.tpp.base_tpp``)."""
 
 import inspect
+import warnings
 from abc import abstractmethod
 from typing import Optional, Tuple, Union
 
@@ -69,6 +70,16 @@ class GenerativeTPP(TemporalPointProcess):
 
     def _unavailable(self, method: str):
         raise NotImplementedError(self._FAMILY_MESSAGE.format(name=type(self).__name__, method=method))
+
+    def _warn_nothing_scored(self, needed: str) -> None:
+        """Warn once per model that a batch had no sequence long enough to be scored (its loss is 0, no signal)."""
+        if not getattr(self, "_warned_nothing_scored", False):
+            self._warned_nothing_scored = True
+            warnings.warn(
+                f"{type(self).__name__}: no sequence in the batch has {needed}, so the loss of this batch is 0 and "
+                "gives no training signal. Use longer sequences or a smaller window; this warning is shown once.",
+                RuntimeWarning, stacklevel=3,
+            )
 
     @abstractmethod
     def _generative_loss(self, ts: BatchedMVEventData) -> torch.Tensor:

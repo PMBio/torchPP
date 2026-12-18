@@ -327,7 +327,8 @@ def laplace_posterior(
         )
         if on_indefinite == "raise":
             raise ValueError(msg)
-        warnings.warn(msg + " Eigenvalues clipped to the floor.", stacklevel=2)
+        n_clipped = int((evals < floor).sum())
+        warnings.warn(msg + f" {n_clipped} of {P} eigenvalues clipped to the floor.", stacklevel=2)
         evals = evals.clamp_min(floor)
         H = (evecs * evals) @ evecs.T
     cov = (evecs / evals) @ evecs.T

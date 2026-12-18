@@ -10,13 +10,13 @@ inverse Hessian of the summed negative log-likelihood of the dataset, computed w
 import numpy as np
 import torch
 from torchpp.data.synthetic import simulate_mv_hawkes
+from torchpp.utils.event_data import TokenRoles
 from torchpp.training import create_model, fit_hawkes_em
 from torchpp.utils.laplace import laplace_posterior
 
 G_true = np.array([[0.3, 0.2, 0.1], [0.1, 0.4, 0.2], [0.2, 0.1, 0.3]])  # no entries near zero
 data = simulate_mv_hawkes(num_sequences=60, T=60.0, G=G_true, mu=np.full(3, 0.2), seed=0)
-model = create_model("const_exp_hawkes", D=3, terminating=False, seed=0).double()
-model.has_origin = False
+model = create_model("const_exp_hawkes", D=3, terminating=False, token_roles=TokenRoles(has_origin=False), seed=0).double()
 with torch.no_grad():  # fix the decay rate at the truth, fit mu and alpha by EM
     model.kernel.log_beta.copy_(torch.log(torch.expm1(torch.full((3, 3), data.beta, dtype=torch.float64))))
 model.kernel.log_beta.requires_grad_(False)

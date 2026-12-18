@@ -267,6 +267,7 @@ class DiffusionTPP(FixedCountTPP):
         pos = torch.arange(L, device=dev)[None]
         valid = (pos + K < n[:, None]) & (pos >= self.min_context - 1)  # (B, L): all K later events exist
         if not bool(valid.any()):
+            self._warn_nothing_scored(f"at least min_context + n_forecast = {self.min_context + K} events")
             return h.sum(dim=(1, 2)) * 0
         idx = (torch.arange(L, device=dev)[:, None] + torch.arange(K + 1, device=dev)[None, :]).clamp(max=L - 1)
         terms = self._window_losses(h[valid], gaps[:, idx][valid], types[:, idx][valid])

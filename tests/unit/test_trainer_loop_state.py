@@ -11,8 +11,8 @@ from torchpp.training.em import _record_iteration
 from torchpp.utils.event_data import MVEventData
 
 RESUME_KEYS = [
-    "optimizer", "model", "optim", "scheduler", "global_step", "epoch", "best_val_ll", "best_model_state",
-    "early_stop_counter", "likelihoods", "test_likelihoods", "objective", "rng_cpu", "rng_cuda",
+    "optimizer", "model", "optim", "scheduler", "global_step", "epoch", "best_val_loss", "best_model_state",
+    "early_stop_counter", "val_noise_seed", "train_loss", "val_loss", "objective", "rng_cpu", "rng_cuda",
 ]
 
 
@@ -99,7 +99,7 @@ def test_nan_gradient_step_is_a_runtime_warning(capsys):
 
 @pytest.mark.parametrize("optimizer", ["adamw", "lbfgs"])
 def test_non_finite_validation_contribution_is_a_runtime_warning(monkeypatch, optimizer):
-    monkeypatch.setattr(trainer, "_aggregate_val_ll", lambda model, loader, device: (-1.0, 2))
+    monkeypatch.setattr(trainer, "_aggregate_val_ll", lambda model, loader, device, noise_seed=None: (-1.0, 2))
     with pytest.warns(RuntimeWarning, match="2 non-finite val contribution"):
         fit(create_model("poisson", D=2, terminating=False, seed=0), _seqs(10), _seqs(6, 1), _config(optimizer),
             device="cpu")
@@ -184,3 +184,20 @@ def test_resume_file_of_another_layout_raises_a_clear_error(tmp_path):
     with pytest.raises(ValueError, match="not a resume file"):
         fit(create_model("poisson", D=2, terminating=False, seed=0), _seqs(20), _seqs(8, 1), _config("adamw"),
             device="cpu", checkpoint_path=ckpt, resume=True, checkpoint_freq=1)
+
+
+def test_loop_state_leaves_the_global_rng_alone_for_an_exact_model():
+    model = create_model("poisson", D=2, terminating=False, seed=0)
+    before = torch.get_rng_state()
+    trainer._LoopState(model, _config("adamw"), trainer._LoopOptions(), None, "adamw")
+    assert torch.equal(before, torch.get_rng_state())
+
+
+def test_seeded_thp_fit_matches_the_numbers_of_the_release_base():
+    # pinned from the commit before validation noise was fixed: an exact model's numbers must not move
+    torch.manual_seed(0)
+    model = create_model("thp", D=2, seed=0)
+    config = default_fit_config(num_steps=6, eval_freq=2, batch_size=8, learning_rate=0.05)
+    result = fit(model, _seqs(24), _seqs(8, seed=3), config, seed=0)
+    assert result.train_ll[2] == pytest.approx(-1.7778698770464008, rel=1e-12)
+    assert result.best_val_ll == pytest.approx(-1.0652886221688147, rel=1e-12)

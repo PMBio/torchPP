@@ -257,6 +257,8 @@ class UFMTPP(FixedCountTPP):
         n = ts.real_counts.to(dev)
         B, L = times.shape
         valid = n >= self.min_context + N
+        if not bool(valid.any()):
+            self._warn_nothing_scored(f"at least min_context + n_forecast = {self.min_context + N} events")
         span = (n - N - self.min_context + 1).clamp_min(1)
         c = self.min_context + (torch.rand(B, device=dev) * span).long().clamp(max=span - 1)
         gaps = self._gaps(times)

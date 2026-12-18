@@ -32,10 +32,11 @@ used per loss evaluation; the energy model is a GRU on ``(log1p(gap / iet_scale)
 (HoTPP: 256-dimensional label embedding, identity time feature, GRU of 16 and a hidden-16 head); missing context
 events at the start of a sequence repeat the first event's time with a dedicated padding type (HoTPP zero-fills
 time and label); candidates are ``K`` events (``num_steps``) without a time horizon, so a terminating base can give
-shorter ones; HoTPP's checkpoint loading of the base is replaced by passing a fitted ``base``. The ``"mean-prob"``
+shorter ones, and a forecast window that holds more than ``n_forecast`` events is cut after ``n_forecast`` (choose
+``n_forecast`` to cover the horizon); HoTPP's checkpoint loading of the base is replaced by passing a fitted ``base``. The ``"mean-prob"``
 prediction of HoTPP is not implemented: samples carry the base's drawn types. Candidate draws and the positions use
-the global torch generator in training; sampling uses the generator given by ``rng``. The validation loss of ``fit`` is stochastic (candidates and positions are redrawn at every evaluation), so early
-stopping and best-model selection see noise: use a large validation set or a generous patience. Sampling runs the base once per
+the global torch generator in training; sampling uses the generator given by ``rng``. ``fit`` evaluates the validation loss with fixed random numbers (the same candidates and positions at every
+validation), so validation values are comparable between steps; the estimate itself still carries the noise of one draw. Sampling runs the base once per
 candidate, so a training step costs ``batch * max_positions * num_candidates`` base samples.
 """
 
@@ -126,13 +127,11 @@ class Hypro(GenerativeTPP):
         iet_scale = float(base.time_scale) if iet_scale is None else iet_scale
         if not iet_scale > 0:
             raise ValueError(f"iet_scale must be positive, got {iet_scale}.")
-        if selection not in ("sample", "best"):
-            raise ValueError("selection must be 'sample' or 'best'.")
         super().__init__(D=base.D, seed=seed, token_roles=base.token_roles)
         self.n_forecast, self.context, self.num_candidates = int(n_forecast), int(context), int(num_candidates)
         self.loss_step = int(loss_step)
         self.max_positions = None if max_positions is None else int(max_positions)
-        self.selection, self.iet_scale = selection, float(iet_scale)
+        self.selection, self.iet_scale = selection, float(iet_scale)  # selection is validated by its setter
         self.base = base
         for p in self.base.parameters():
             p.requires_grad_(False)
@@ -140,6 +139,18 @@ class Hypro(GenerativeTPP):
         self.energy = _Energy(
             base.D, hidden_size, emb_dim, None if max_time_delta is None else float(max_time_delta), self.iet_scale
         )
+
+    @property
+    def selection(self) -> str:
+        """How a draw picks a candidate: ``"sample"`` (resample with weights ``softmax(-E)``) or ``"best"`` (lowest
+        energy). May be changed after fitting."""
+        return self._selection
+
+    @selection.setter
+    def selection(self, value: str) -> None:
+        if value not in ("sample", "best"):
+            raise ValueError(f"selection must be 'sample' or 'best', got {value!r}.")
+        self._selection = value
 
     def train(self, mode: bool = True):
         """Set the mode of the energy model; the base stays in evaluation mode."""
@@ -174,11 +185,13 @@ class Hypro(GenerativeTPP):
     def _sample(self, t: Tensor, y: Tensor, count: int, gen: Optional[torch.Generator] = None, start: Optional[float] = None):
         """``count`` base continuations of the history ``(t, y)``: lists of ``(times, types)``.
 
-        With ``start`` set, a continuation whose first event is not after ``start`` is drawn again (at most
-        ``_MAX_REDRAWS`` times), which conditions the base on no event in ``(t_last, start]``.
+        With ``start`` set the base is given the history with ``T_obs=start``, so a base that honours the
+        observation end draws only events after ``start``. A continuation whose first event is nevertheless not after
+        ``start`` (a base that ignores ``T_obs``) is drawn again, at most ``_MAX_REDRAWS`` times, and a warning is
+        issued only when that fallback runs out.
         """
         dev = t.device
-        history = MVEventData(t, y)
+        history = MVEventData(t, y, T_obs=start)
         seed_device = "cpu" if gen is None else gen.device
         out, failed = [], False
         for _ in range(count):
@@ -215,6 +228,7 @@ class Hypro(GenerativeTPP):
                 pos = [pos[j] for j in torch.randperm(len(pos))[: self.max_positions].tolist()]
             items += [(b, i) for i in pos]
         if not items:
+            self._warn_nothing_scored(f"more than n_forecast = {K} events after position loss_step")
             return torch.zeros(len(lengths), device=dev) + sum(p.sum() for p in self.energy.parameters()) * 0
         pos_in, neg_in = [], []
         for b, i in items:

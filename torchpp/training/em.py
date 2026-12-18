@@ -114,15 +114,15 @@ def _record_iteration(model, sequences, history: List[float], it: int, tol: floa
     return history[-1] - history[-2] <= tol * (abs(history[-1]) + 1.0)
 
 
-def _beta_update(beta, P, S, w_by_type, grid_n: int = 41, rounds: int = 6):
+def _beta_update(beta, P, S, w_by_type, beta_min: float = 0.0, grid_n: int = 41, rounds: int = 6):
     """Maximise ``P log b - P log C(b) - b S`` per ``(d, k)`` (the profile of the expected complete-data
-    log-likelihood over ``alpha = P / C(b)``) by shrinking log-grids around the incumbent."""
+    log-likelihood over ``alpha = P / C(b)``) by shrinking log-grids around the incumbent, never below ``beta_min``."""
     D = beta.shape[0]
-    out = beta.clone()
+    out = beta.clone().clamp_min(beta_min)
     half = 2.0
     for _ in range(rounds):
         offs = torch.linspace(-half, half, grid_n, dtype=beta.dtype)
-        cand = out[..., None] * torch.exp(offs)  # (D, D, G)
+        cand = (out[..., None] * torch.exp(offs)).clamp_min(beta_min)  # (D, D, G)
         cand = torch.cat([out[..., None], cand], dim=-1)
         f = torch.empty_like(cand)
         for k in range(D):
@@ -280,9 +280,12 @@ def fit_hawkes_em(
     With ``fit_beta=True`` each ``beta[d, k]`` is also updated by maximising the expected
     complete-data log-likelihood with ``alpha[d, k]`` profiled out (a 1-D search on log-spaced
     grids around the current value, which never decreases the objective); ``beta`` is therefore not
-    shared across pairs. The ``mu`` and ``alpha`` updates are the closed-form EM steps; with ``fit_beta`` the ``beta`` update is the grid
+    shared across pairs. Each ``beta[d, k]`` stays above ``1 / (10 L)`` with ``L`` the longest remaining
+    observation window of an event: for a pair without real excitation the likelihood otherwise prefers
+    ``beta -> 0`` with ``alpha -> inf``, a kernel that is a constant rate over the window and not
+    identified apart from the baseline. The ``mu`` and ``alpha`` updates are the closed-form EM steps; with ``fit_beta`` the ``beta`` update is the grid
     search above, which keeps the expected complete-data log-likelihood from decreasing, so the log-likelihood is
-    non-decreasing in either case.
+    non-decreasing in either case (up to rounding error).
 
     Args:
         model: A :class:`~torchpp.tpp.hawkes.HawkesProcess` with a
@@ -351,6 +354,8 @@ def fit_hawkes_em(
     allw = torch.cat([a[2] - a[0] for a in arrays]) if arrays else torch.zeros(0, dtype=torch.float64)
     for k in range(D):
         w_by_type.append(allw[allm == k])
+    # fit_beta: decay rates stay above 1 / (10 longest window); below that the kernel is a constant rate
+    beta_min = 0.1 / float(allw.max()) if len(allw) else 0.0
     n_pairs = sum(len(a[0]) ** 2 // 2 for a in arrays)
     cache = list(_chunks(arrays, _PAIR_BUDGET)) if n_pairs <= _CACHE_PAIRS else None
 
@@ -385,7 +390,7 @@ def fit_hawkes_em(
             S.view(-1).index_add_(0, flat, p * c.dt)
         mu = (bg / windows).clamp_min(_ALPHA_FLOOR)
         if fit_beta:
-            beta = _beta_update(beta, P, S, w_by_type)
+            beta = _beta_update(beta, P, S, w_by_type, beta_min)
         comp = torch.stack([(-torch.expm1(-beta[:, k, None] * w_by_type[k])).sum(-1) for k in range(D)], dim=1)
         alpha = torch.where(comp > 0, P / comp.clamp_min(1e-300), alpha).clamp_min(_ALPHA_FLOOR)
         write_back()

@@ -570,7 +570,11 @@ def test_forecast_metrics_multiple_cuts_report_windows_and_se():
     ps = multi["per_sequence"]["count_curve_crps_total"]
     assert multi["count_curve_crps_total_se"] == pytest.approx(ps.std(ddof=1) / math.sqrt(8))
     po = multi["per_sequence"]["otd"]
-    assert multi["otd_se"] == pytest.approx(po.std(ddof=1) / math.sqrt(8))
+    for key in multi:  # one naming rule: every standard error is "<value key>_se"
+        if key.endswith("_se"):
+            assert key[: -len("_se")] in multi, key
+    assert "otd_se" not in multi
+    assert multi["otd_mean_se"] == pytest.approx(po.std(ddof=1) / math.sqrt(8))
     assert np.isfinite(multi["auroc_macro_se"])
     off = forecast_metrics(model, seqs, auroc_bootstrap=0, **kw)
     assert math.isnan(off["auroc_macro_se"])
