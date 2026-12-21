@@ -1,4 +1,4 @@
-"""Shared bookkeeping of the AdamW and L-BFGS loops: resume checkpoint layout, resume warnings, EM convergence."""
+"""Shared bookkeeping of the AdamW and L-BFGS loops: resume checkpoint layout, resume warnings."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import torch
 
 import torchpp.training.trainer as trainer
 from torchpp.training import create_model, default_fit_config, fit
-from torchpp.training.em import _record_iteration
 from torchpp.utils.event_data import MVEventData
 
 RESUME_KEYS = [
@@ -66,21 +65,11 @@ def test_resume_checkpoint_layout_is_pinned(tmp_path, optimizer):
 def test_resume_warns_when_the_objective_differs(tmp_path, optimizer):
     ckpt = _interrupted_checkpoint(tmp_path, optimizer)
     state = torch.load(ckpt, weights_only=False)
-    state["objective"] = "score_matching"
+    state["objective"] = "half_mle"
     torch.save(state, ckpt)
-    with pytest.warns(UserWarning, match="written under objective 'score_matching'; resuming under 'mle'"):
+    with pytest.warns(UserWarning, match="written under objective 'half_mle'; resuming under 'mle'"):
         fit(create_model("poisson", D=2, terminating=False, seed=0), _seqs(20), _seqs(8, 1), _config(optimizer),
             device="cpu", checkpoint_path=ckpt, resume=True, checkpoint_freq=1)
-
-
-def test_record_iteration_appends_and_tests_the_gain(capsys):
-    model = create_model("const_exp_hawkes", D=2, terminating=False, seed=0)
-    data = _seqs(5)
-    history = [-1e9]  # a huge gain: not converged
-    assert _record_iteration(model, data, history, 1, 1e-8, verbose=True) is False
-    assert len(history) == 2 and "em iter 1: ll =" in capsys.readouterr().out
-    assert _record_iteration(model, data, history, 2, 1e-8, verbose=False) is True  # unchanged model: no gain
-    assert capsys.readouterr().out == ""
 
 
 # ---------------------------------------------------------------------------

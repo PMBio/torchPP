@@ -938,8 +938,7 @@ def _apply_objective(model, config, loader) -> Callable[[], None]:
 
     ``objective="mle"`` leaves the model's own setting untouched (a model put on another objective
     with ``set_objective`` trains with it). The objective's ``prepare`` hook completes its options from
-    the training data once (``nce`` estimates the per-type noise rates) and its ``check_batching`` hook
-    refuses unsuitable batching (score matching refuses right and random truncation).
+    the training data once and its ``check_batching`` hook refuses unsuitable batching.
     """
     t = config.training
     base = _unwrap(model)

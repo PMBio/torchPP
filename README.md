@@ -19,7 +19,7 @@ they can be compared directly.
 
 **Why TorchPP**
 
-- **One interface for 45 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
+- **One interface for 44 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
   (THP, SAHP, NHP, AttNHP, RMTPP, FullyNN, IntensityFree, an experimental neural-ODE TPP, an experimental state-space TPP (S2P2), an experimental attentive Hawkes network (ANHN)) and
   experimental generative models (Add-Thin, EventFlow, EdiTPP, Point Set Diffusion for unmarked data;
   UFM-TPP and a diffusion TPP for marked fixed-count forecasts, no likelihood; HYPRO, for Python use, reweights a fitted model's continuations) share the calls for intensity, likelihood and sampling. Intensity-based and
@@ -254,7 +254,7 @@ The table below lists a selection of the models.
 `NeuralTPP(encoder, head)` pairs a sequence encoder with an intensity head, so any other pairing
 is built the same way.
 
-All 45 types are defined in the model registry (`torchpp/training/registry.py`,
+All 44 types are defined in the model registry (`torchpp/training/registry.py`,
 `MODEL_REGISTRY`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 

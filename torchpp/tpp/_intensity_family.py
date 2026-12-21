@@ -44,9 +44,6 @@ class IntensityBasedTPP(_CumulativeIntensityMixin, _IntensityGridMixin, _Intensi
 
     _defines_contract = "all"
 
-    #: False for intensities that are piecewise constant in time; ``score_matching`` refuses them.
-    _smooth_in_time: bool = True
-
     def _objective_table(self) -> Mapping[str, ObjectiveSpec]:
         """The registered objectives (:func:`~torchpp.tpp.objectives.register_objective`)."""
         return OBJECTIVES

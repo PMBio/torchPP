@@ -4,8 +4,8 @@
 
 **Added**
 
-- 45 model types in the registry (26 in 0.1): composable Hawkes and neural models, linear-cost
-  encoders, covariate-aware, low-rank, quantile, state-space, ODE and generative models (below).
+- 44 model types in the registry (26 in 0.1): composable Hawkes and neural models, linear-cost
+  encoders, covariate-aware, quantile, state-space, ODE and generative models (below).
 - `torchpp.evaluation`: the evaluation code (`next_event`, `single_pass`, `goodness_of_fit`,
   `ll_decomposition`, `forecast`, `horizon`, `graph_recovery`, `contiguous_split`, `stats`, and
   `protocols.{unmarked,fixed_count}`) as its own package above the models. `torchpp.utils` keeps the
@@ -24,18 +24,19 @@
   `torchpp.modules` exports the `*Params` dataclasses of the baseline and kernel modules, and
   `torchpp.modules.nn` exports `MambaEncoder`, `LocalAttentionEncoder` and
   `LogNormalMixtureDistribution`.
-- Capabilities come from the components: heads and intensity modules declare whether they are
-  smooth in time and whether their parameters are left-limit states, so a hand-built
-  `NeuralTPP(encoder, head)` or `HawkesProcess(baseline, kernel, D)` behaves like the registered
-  model with the same parts (`score_matching` refuses piecewise-constant and piecewise-linear
-  parts; a CT-LSTM, ODE or S2P2 head gets the left-state interval hook). `BaselineTPP(baseline=...)`
+- Capabilities come from the components: heads declare whether their parameters are
+  left-limit states, so a hand-built `NeuralTPP(encoder, head)` or
+  `HawkesProcess(baseline, kernel, D)` behaves like the registered model with the same parts (a
+  CT-LSTM, ODE or S2P2 head gets the left-state interval hook). `BaselineTPP(baseline=...)`
   builds a Poisson process from any baseline module.
-- Training objectives are an extension point: the decorator
-  `torchpp.tpp.register_objective(name, *, deterministic=True, prepare=None, check_batching=None,
-  validate=None, overwrite=False)` adds an objective for intensity-based models without changing
-  the trainer (the options declare whether it is deterministic, its batching requirements, option
-  validation and a one-off `prepare` step). `KernelIntensityModule.total_mass()` gives the
-  integrated kernel matrix used by `branching_matrix`.
+- Training objectives: `model.set_objective(...)` or `training.objective` select the loss `fit`
+  minimises (default `mle`, unchanged; validation, early stopping and the reported train LL stay
+  log-likelihoods). The decorator `torchpp.tpp.register_objective(name, *, deterministic=True,
+  prepare=None, check_batching=None, validate=None, overwrite=False)` adds an objective for
+  intensity-based models without changing the trainer (the options declare whether it is
+  deterministic, its batching requirements, option validation and a one-off `prepare` step).
+  `KernelIntensityModule.total_mass()` gives the integrated kernel matrix used by
+  `branching_matrix`.
 - `torchpp.experiment`: the run pipeline behind `train.py` and `evaluate.py` (`run_fit`,
   `evaluate_split`), usable from Python.
 - Config choices (`optimizer`, `scheduler_type`, `truncation_strategy`) are checked when a
@@ -49,37 +50,17 @@
   sliding-window encoder). `point_set_diffusion` takes `arch.backbone`
   (`transformer` default, `mamba`, `local_attention`).
 - Sparse multivariate Hawkes: `HawkesProcess.set_structure_penalty(kind, lam, ...)` adds an
-  `l1`, `group` (per source or per target) or `nuclear` penalty on the excitation matrix per
+  `l1` or `group` (per source or per target) penalty on the excitation matrix per
   scored event (AdamW and L-BFGS; saved in checkpoints; `arch.structure_penalty` for
-  `const_exp_hawkes` and `lowrank_exp_hawkes`).
+  `const_exp_hawkes`).
   `torchpp.evaluation.graph_recovery_metrics` scores an estimated interaction matrix (AUROC,
   AUPRC, best and thresholded F1, support Hamming distance, relative Frobenius error and the
   absolute difference of the spectral radii, `abs_spectral`).
-- Training objectives for intensity-based models: `model.set_objective(...)` or
-  `training.objective`. `nce` is the noise-contrastive estimator of Mei, Wan & Eisner (2020)
-  with a homogeneous Poisson noise process; `score_matching` is the weighted autoregressive
-  score matching of Cao et al. (2024). Neither evaluates the cumulative intensity. The
-  default `mle` is unchanged; validation, early stopping and the reported train LL stay
-  log-likelihoods. `nce` validates `num_noise` and `noise_rates` (a scalar applies to every type)
-  and raises for a zero or negative rate of a predictable type.
-- Laplace posterior for parametric models: `torchpp.utils.laplace_posterior(model, dataset)`
-  gives a Gaussian over the unconstrained parameters from the Hessian of the summed negative
-  log-likelihood (float64, batched and chunked), delta-method standard errors, parameter draws,
-  bands for any function of the model, a stationarity check, and the Laplace evidence under a
-  Gaussian prior.
 - Quantile TPP (`quantile_tpp`, Ben Taieb 2022): the inter-event-time quantile function is a
   monotone rational-quadratic spline with an exponential tail, with closed-form CDF, density,
   quantiles and sampling, and an independent mark head. Trains by likelihood or by the
   closed-form CRPS (`objective="crps"`). Density-based models take `set_objective` like
   intensity-based ones.
-- `fit_hawkes_em` (also `torchpp.training.fit_hawkes_em`): branching-structure EM for
-  `const_exp_hawkes`, `const_piecewise_hawkes` and `const_spline_hawkes` in native time units,
-  optionally fitting the exponential decay rates, with the log-likelihood per iteration. The
-  M-step of the piecewise and spline kernels is closed form (expected child count per kernel basis
-  function over its exposure, window end respected); the log-likelihood is non-decreasing up to
-  rounding. Fitted decay rates are kept at or above 1/(10 x the longest observation window). A fixed
-  point is a stationary point of the library's likelihood. Models are recognised by their baseline
-  and kernel modules.
 - Single-pass evaluation: `evaluate_tpp(..., method="auto" | "single_pass" | "per_prefix")`.
   Single pass scores every target from one run over each sequence instead of one run per
   prefix (same numbers; 5–180× faster on long sequences); `auto` uses it where it is faster.
@@ -230,12 +211,6 @@
   and from gaps below a multiple of the dataset's mean gap; `dataset_tie_report(sequences)` gives
   the data-only tie statistics. Both are in `torchpp.evaluation`; see Metrics → Ties and where
   the log-likelihood comes from.
-- `lowrank_exp_hawkes` (experimental) and `LowRankExpKernelModule`: Hawkes process for large
-  vocabularies with a non-negative low-rank branching matrix `alpha = U V^T` (`arch.kernel.rank`)
-  and one shared decay rate. Memory is `O(D r)`, the event intensities cost `O(N r)` per sequence,
-  and no `D x D` tensor is built. `model.kernel.branching_factors()` returns `(U, V)`;
-  `branching_matrix()` materialises `UV^T` only up to `max_dense_types` types. With `rank = D` it
-  equals `const_exp_hawkes` to 1e-10.
 - `point_set_diffusion` (`PointSetDiffusion`, experimental): Point Set Diffusion for unmarked
   sequences on `[0, T]` (Lüdke et al., ICLR 2025), implemented from the paper (the authors' code was
   compared against, not copied; it has no licence) and not checked against published numbers.
@@ -467,7 +442,7 @@ Initial public release.
 
 - The model and metric pages record differences from the papers and reference code for ANHN, S2P2,
   THP/SAHP, NHP, AttNHP, Mamba Hawkes, ODE-TPP, Quantile TPP, EventFlow, Point Set Diffusion,
-  UFM-TPP, the HoTPP forecasters, NCE, score matching, EM and the Laplace evidence. THP, SAHP, NHP
+  UFM-TPP and the HoTPP forecasters. THP, SAHP, NHP
   and AttNHP use fixed integration nodes; the original codes use Monte Carlo nodes (EasyTPP's
   trapezoid option is the match).
 - The documentation contains an introduction to temporal point processes, a notation reference,

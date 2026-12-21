@@ -24,7 +24,6 @@ from torchpp.modules.intensity import (
     ConstantBaselineModule,
     ExpKernelModule,
     LogLinearBaselineModule,
-    LowRankExpKernelModule,
     MLPKernelModule,
     MLPSplineKernelModule,
     PiecewiseConstantBaselineModule,
@@ -341,10 +340,6 @@ def _covariate_const_baseline(arch, c, link):
 
 def _exp_kernel(arch, c, link):
     return ExpKernelModule(c.D, seed=c.kernel_seed, constrained=link is None, dataset_stats=c.stats)
-
-
-def _lowrank_exp_kernel(arch, c, link):
-    return LowRankExpKernelModule(c.D, arch.kernel.rank, seed=c.kernel_seed, dataset_stats=c.stats)
 
 
 def _tabulated_kernel(module_cls):
@@ -815,13 +810,6 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
     "cov_intensity_free": _spec(
         IntensityFreeProcess, "IntensityFree on a GRU whose initial state is set by static covariates (experimental)",
         A.CovariateIntensityFreeArchConfig, _cov_intensity_free, lambda arch: "cov_intensity_free", experimental=True,
-    ),
-    "lowrank_exp_hawkes": _spec(
-        HawkesProcess, "Hawkes process for many event types, constant baseline + non-negative low-rank exponential kernel (experimental)",
-        A.LowRankKernelArchConfig,
-        _hawkes(_const_baseline, _lowrank_exp_kernel),
-        lambda arch: f"lowrank_r{arch.kernel.rank}_exp_hawkes",
-        experimental=True,
     ),
     # --- Generative (non-autoregressive) models; unmarked, no likelihood ---
     "add_thin": _spec(

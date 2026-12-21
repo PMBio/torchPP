@@ -99,13 +99,6 @@ class BaselineTPP(IntensityBasedTPP, ABC):
         if baseline is not None:
             self.baseline = baseline
 
-    @property
-    def _smooth_in_time(self) -> bool:
-        """Read from the baseline module."""
-        baseline = self._modules.get("baseline")
-        return True if baseline is None else baseline.smooth_in_time
-
-
     def baseline_values(self, t) -> torch.Tensor:
         """Intensity ``μ_d(t)`` at native times ``t`` ``(Q,)``, in native units, before termination.  ``(Q, D)``."""
         return _inspection.baseline_values(self, t)

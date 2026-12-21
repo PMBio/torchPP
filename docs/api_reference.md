@@ -216,8 +216,8 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 - Dataset registry ([`data/registry.py`](../torchpp/data/registry.py)):
   `register_dataset(name)` (class decorator), `load_split(dataset_type, cfg, root, split)`,
   `get_data_root()` (`$TORCHPPDATA`, default `~/data/torchpp`).
-- Also in `torchpp.training`: `FitConfig`, `ArchConfig`, `build_arch`, `MODEL_REGISTRY`, `MODEL_ALIASES`,
-  `fit_hawkes_em`. `register_objective` and `ObjectiveSpec` are in `torchpp.tpp`.
+- Also in `torchpp.training`: `FitConfig`, `ArchConfig`, `build_arch`, `MODEL_REGISTRY`, `MODEL_ALIASES`.
+  `register_objective` and `ObjectiveSpec` are in `torchpp.tpp`.
 
 ## `torchpp.data`: datasets
 
@@ -333,11 +333,6 @@ in the intensity family also accept `ci_config`. The constructor signatures are 
 - Also in `torchpp.evaluation`: `auroc(labels, scores)`, `auprc(labels, scores)`, `crps_fair`,
   `ks_statistic`, `ks_pvalue`, `pce`, `expected_calibration_error`, `score_contiguous_split`,
   `ForecastRecord`.
-
-[`laplace.py`](../torchpp/utils/laplace.py)
-
-- `laplace_posterior(model, sequences, ...)` and `LaplacePosterior` (`from torchpp.utils import ...`):
-  Gaussian approximation of the posterior of a fitted parametric model. See [Uncertainty](./uncertainty.md).
 
 [`validation.py`](../torchpp/utils/validation.py)
 

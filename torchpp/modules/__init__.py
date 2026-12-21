@@ -18,7 +18,6 @@ from torchpp.modules.intensity import (
     PiecewiseConstantKernelModule,
     MLPKernelModule,
     MLPSplineKernelModule,
-    LowRankExpKernelModule,
     ConstantBaselineParams,
     LogLinearBaselineParams,
     SplineBaselineParams,
@@ -26,7 +25,6 @@ from torchpp.modules.intensity import (
     ExpKernelParams,
     SplineKernelParams,
     PiecewiseConstantKernelParams,
-    LowRankExpKernelParams,
 )
 
 from torchpp.modules.covariates import CovariateBaseline, CovariateEncoder, CovariateField
@@ -46,7 +44,6 @@ __all__ = [
     "PiecewiseConstantKernelModule",
     "MLPKernelModule",
     "MLPSplineKernelModule",
-    "LowRankExpKernelModule",
     # Parameter containers of the concrete modules
     "ConstantBaselineParams",
     "LogLinearBaselineParams",
@@ -55,7 +52,6 @@ __all__ = [
     "ExpKernelParams",
     "SplineKernelParams",
     "PiecewiseConstantKernelParams",
-    "LowRankExpKernelParams",
     # Covariates
     "CovariateField",
     "CovariateEncoder",

@@ -72,8 +72,6 @@ class IntensityHead(nn.Module):
     # Whether zero parameters (the "no event yet" column of an encoder without an origin) give a
     # usable intensity. Heads whose parameters are the rates themselves give lambda = 0 there.
     zero_params_have_intensity: bool = True
-    # False for intensities that are piecewise constant in time (``score_matching`` refuses them).
-    smooth_in_time: bool = True
     # True when the parameters are the state right after the left event of an interval and
     # ``intensity(params, tau)`` evolves that state to the query (decay / flow heads).
     params_are_left_state: bool = False
@@ -286,8 +284,6 @@ class SplineHead(_KnotHead):
     independent of the knot spacing).
     """
 
-    smooth_in_time = False
-
     def __init__(
         self,
         n_in: int,
@@ -313,7 +309,6 @@ class PiecewiseConstantHead(_KnotHead):
     """Step function in ``tau``: height ``h_k`` on ``[x_k, x_{k+1})``."""
 
     _interp = PiecewiseConstant
-    smooth_in_time = False
 
 
 class THPHead(IntensityHead):

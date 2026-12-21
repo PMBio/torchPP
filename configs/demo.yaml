@@ -73,8 +73,8 @@ training:
   optimizer: adamw             # adamw | lbfgs (full-batch; closed-form cumulative intensity or density only, see training/lbfgs)
   lbfgs_max_iter: 20           # lbfgs: iterations per outer step
   lbfgs_history_size: 20       # lbfgs: curvature pairs kept
-  objective: mle               # mle | nce | score_matching | crps (quantile_tpp)
-  objective_kwargs: {}         # keyword arguments of the objective, e.g. {num_noise: 5} for nce
+  objective: mle               # mle | crps (quantile_tpp)
+  objective_kwargs: {}         # keyword arguments of the objective
   eval_freq: 250               # validation every N steps
   scheduler_type: linear_warmup_cosine  # step | cosine | linear_warmup_cosine | none
   scheduler_warmup_steps: 500  # linear warmup (linear_warmup_cosine)

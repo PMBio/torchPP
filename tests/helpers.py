@@ -35,7 +35,6 @@ from torchpp.modules.intensity import (
     ConstantBaselineModule,
     ExpKernelModule,
     LogLinearBaselineModule,
-    LowRankExpKernelModule,
     MLPKernelModule,
     MLPSplineKernelModule,
     PiecewiseConstantBaselineModule,
@@ -99,7 +98,6 @@ def hawkes(
     baseline_delta_t=None,
     kernel_num_knots=None,
     kernel_delta_t=None,
-    rank: int = 8,
     covariates=None,
     kernel_emb_dim: int = 32,
     kernel_time_emb_dim: int = 32,
@@ -107,7 +105,7 @@ def hawkes(
     kernel_n_layers: int = 2,
 ) -> HawkesProcess:
     """A :class:`HawkesProcess` of ``baseline`` (``const``, ``loglinear``, ``spline``, ``piecewise``, ``cov_const``)
-    and ``kernel`` (``exp``, ``spline``, ``piecewise``, ``lowrank``, ``mlp``, ``mlpspline``).
+    and ``kernel`` (``exp``, ``spline``, ``piecewise``, ``mlp``, ``mlpspline``).
 
     The kernel module is seeded one after the baseline; with a ``link`` the kernels are signed and the
     baseline is positive only for ``relu``. A neural kernel is integrated per interval by default."""
@@ -137,8 +135,6 @@ def hawkes(
             D, num_knots=kernel_num_knots, delta_t=kernel_delta_t, params=kernel_params, seed=kseed,
             constrained=kern_ok, dataset_stats=dataset_stats,
         )
-    elif kernel == "lowrank":
-        kern = LowRankExpKernelModule(D, rank, kernel_params, kseed, dataset_stats=dataset_stats)
     elif kernel == "mlp":
         kern = MLPKernelModule(
             D, emb_dim=kernel_emb_dim, time_embd_dim=kernel_time_emb_dim, n_hidden=kernel_n_hidden,
@@ -490,7 +486,6 @@ _BUILDERS = {
     ),
     "cov_poisson": lambda d, s, t: CovariatePoissonProcess(D=d, covariates=_cov_encoder(), seed=s, terminating=t),
     "cov_const_exp_hawkes": lambda d, s, t: hawkes(d, "cov_const", "exp", covariates=_cov_encoder(), seed=s, terminating=t),
-    "lowrank_exp_hawkes": lambda d, s, t: hawkes(d, "const", "lowrank", rank=2, seed=s, terminating=t),
     # Generative family: unmarked, so ``d`` is ignored (D = 1); small networks.
     "add_thin": lambda d, s, t: AddThin(
         max_time=10.0, n_max=8, steps=4, hidden_dims=16, encoder_layer=1, mix_components=2, seed=s, terminating=t

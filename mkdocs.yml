@@ -90,7 +90,6 @@ nav:
       - Data: data.md
       - Datasets: datasets.md
       - Metrics: metrics.md
-      - Uncertainty: uncertainty.md
       - Plotting: plotting.md
       - Configs: configs.md
   - Developer guide:
@@ -127,7 +126,6 @@ nav:
       - Goodness of fit: api/goodness_of_fit.md
       - Likelihood decomposition: api/ll_decomposition.md
       - Graph recovery: api/graph_recovery.md
-      - Laplace posterior: api/laplace.md
       - Forecasting: api/forecast.md
       - Data: api/data.md
       - Synthetic data: api/synthetic.md

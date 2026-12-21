@@ -122,40 +122,6 @@ the positivity map and not rates, and the branching matrix is their signed integ
 without a closed-form integral (MLP) need `branching_matrix(t_max=...)`. The Poisson models only
 have `baseline_values`.
 
-### Fitting by EM
-
-`fit_hawkes_em` fits `const_exp_hawkes` by the branching-structure EM (Veen & Schoenberg 2008; Lewis & Mohler 2011) instead of gradient descent. Each iteration is closed form: the E-step gives every event the posterior probability of being an immigrant or the child of each strictly earlier event, and the M-step sets $\mu_d$ to the immigrant count over the observation time and $\alpha_{d,k}$ to the expected number of type-$d$ children of type-$k$ events over the exact kernel compensator $\sum_j (1 - e^{-\beta(T - t_j)})$ (finite windows and `T_obs` are respected; without an origin the first event is conditioned on, as in `model.likelihood`).
-
-```python
-model = create_model("const_exp_hawkes", D=3, terminating=False, seed=0).double()
-out = fit_hawkes_em(model, sequences, num_iters=200)   # fits in place
-out["history"], out["iterations"], out["converged"]    # log-likelihood per iteration (native units)
-model.branching_matrix()                               # fitted alpha
-```
-
-The decay rates $\beta$ stay at their current values unless `fit_beta=True`, which updates each $\beta_{d,k}$ separately by a one-dimensional search on the expected complete-data log-likelihood. The search is a shrinking log-grid (6 rounds, finest step about $10^{-4}$ in $\log\beta$), so this update is a generalised EM step and not the exact M-step; EM then stalls slightly short of the optimum (about $6\cdot10^{-4}$ relative in $\beta$ and $10^{-6}$ nats in the log-likelihood in the tested case). The log-likelihood is non-decreasing, and a fixed point of the EM is a stationary point of the library's likelihood in $\mu$ and $\alpha$ for fixed $\beta$. The tests check this against the gradient of `model.likelihood` and against L-BFGS, and recovery of the true branching matrix on `simulate_mv_hawkes` data. EM converges linearly; for large data it is a good initialiser for the gradient-based fit.
-
-`fit_hawkes_em` also fits the step kernel (`const_piecewise_hawkes`) and the linear-spline kernel (`const_spline_hawkes`). The kernel is $\phi_{d,k}(s)=\sum_b h_{d,k,b}B_b(s)$ with non-negative basis functions (bin indicators, or hat functions of the knots; Lewis & Mohler 2011, Zhou, Zha & Song 2013). The M-step is $h_{d,k,b}=N_{d,k,b}/\sum_{j:\,m_j=k}\int_0^{T_j-t_j}B_b(s)\,ds$, where $N$ is the expected number of type-$d$ children of type-$k$ parents whose lag is attributed to $B_b$ (exact for bins; for splines the attribution is a second latent variable with posterior proportional to $h_bB_b(s)$). The tail width and knot positions are fixed and `fit_beta` does not apply. The log-likelihood is non-decreasing and the fixed point matches the L-BFGS optimum. `converged` in the result means the per-iteration gain fell below `tol`; EM converges sublinearly (spline kernels most visibly), so use `tol=0` with more iterations or polish with L-BFGS when a tight optimum matters.
-
-### Low-rank Hawkes for many event types
-
-With $D$ in the thousands (diagnosis or medication codes) the $D\times D$ branching matrix of `const_exp_hawkes` is too large to store, fit or interpret. `lowrank_exp_hawkes` (`HawkesProcess` of a `LowRankExpKernelModule`, experimental) restricts it to a non-negative low-rank form:
-
-$$\lambda_d(t) = \mu_d + \sum_{t_i<t} (UV^\top)_{d,m_i}\,\beta\,e^{-\beta(t-t_i)},\qquad U,V\in\mathbb{R}_{\ge0}^{D\times r},$$
-
-with $r$ set by `arch.kernel.rank` (default 8).
-
-- **Non-negative factors.** `U` and `V` go through a softplus, so $\alpha=UV^\top\ge0$: the process stays additive (closed-form cumulative intensity, branching-ratio reading) and the factors read as loadings on $r$ latent groups. A signed `U V^T + b` would need a link and a numerical integral. The price is that a non-negative matrix can have non-negative rank above its rank; `rank=D` removes the restriction.
-- **One shared decay rate $\beta$.** The history enters every intensity through the $r$-dimensional state $z(t)=\sum_{t_j<t}V_{m_j}\beta e^{-\beta(t-t_j)}$, so $\lambda_d(t)=\mu_d+U_d\cdot z(t)$. A scan over the events gives the intensity at every event in $O(Nr)$ time and memory per sequence, with $O(Dr)$ parameters and no $D\times D$ tensor. A decay per source type (or pair) needs one state per distinct rate, $O(ND)$ or more, so it is not offered; the cost is a single time scale for all type pairs. Fit heterogeneous time scales with `const_exp_hawkes` on a smaller vocabulary.
-- **Readout.** `model.kernel.branching_factors()` returns `(U, V)`, each `(D, rank)`. `model.branching_matrix()` and `kernel_values` materialise $D\times D$ and `branching_matrix()` raises above `kernel.max_dense_types` (4096). A structure penalty acts on this dense matrix: it forms $UV^\top$ ($O(D^2 r)$ memory, plus an $O(D^3)$ SVD for `"nuclear"`), so `set_structure_penalty` raises for $D$ above that limit. The $O(Nr)$ cost and the absence of a $D\times D$ tensor hold for the likelihood and intensities only.
-
-```python
-model = create_model("lowrank_exp_hawkes", D=5000, arch={"kernel": {"rank": 16}}, seed=0)
-U, V = model.kernel.branching_factors()   # (5000, 16) each
-```
-
-The intensities, cumulative intensity and interval integrals agree with `const_exp_hawkes` (same $\alpha$ and $\beta$) to 1e-10 in float64 when `rank = D`. `fit_hawkes_em` does not apply to it.
-
 ## Covariates
 
 Sequences can carry static covariates (`MVEventData.covariates`, see [Data](./data.md)). Two
@@ -537,42 +503,13 @@ sample = model.sample(history, rng=0)               # 10 events after the histor
 
 ## Training objectives
 
-Intensity-based models train by maximum likelihood (`objective="mle"`, the default). Two further
-objectives avoid the cumulative intensity $\Lambda$, which helps when it needs numerical quadrature:
-
-```python
-model.set_objective("nce", num_noise=10)       # or "score_matching"
-# or in a fit:
-cfg = default_fit_config(num_steps=300, objective="nce", objective_kwargs={"num_noise": 10})
-```
+`fit` minimises `model.loss()`. Intensity-based models train by maximum likelihood (`objective="mle"`, the default); a model that is not trained by its likelihood, such as the generative models, defines its own `loss()`. `model.set_objective(name, **options)` or `training.objective` and `training.objective_kwargs` in a fit select another objective by name: `crps` for `quantile_tpp` (below) or one you register (below).
 
 `fit` applies the objective for the run and restores the model's previous one. Validation and test
 metrics, early stopping, best-model selection and the reported `train_loss` and `train_ll` stay the negative log-likelihood and the log-likelihood (with a
 non-default objective each training step also evaluates the log-likelihood once without gradient).
 `objective="mle"` in a config leaves a model that was put on another objective with `set_objective`
-on that objective. Checkpoints record the objective and a resume under another one warns. `nce` and `score_matching` are for intensity-based models; others raise an error. `quantile_tpp` offers `crps` instead (below).
-
-- **`nce`** is the noise-contrastive estimator of Mei, Wan and Eisner (2020) (their Eq. 5 and 6, up to
-  a constant per noise event) with homogeneous Poisson noise (`noise="poisson"`). Each real event is
-  contrasted with noise events of intensity $\nu_k = M r_k$ per type ($M$ = `num_noise`, $r_k$ the
-  per-type event rates, estimated once from the training data at the start of `fit` unless
-  `noise_rates` is given, and must be $> 0$ for every predictable type; called outside `fit` without `noise_rates`, the loss estimates them from the batch it
-  scores, so they depend on future events of the same sequences, with a bias of order 1 over the number of events
-  in the batch, while the paper needs a noise process that depends on the history only). The loss $-\sum_i \log\frac{\lambda_{m_i}(t_i)}{\lambda_{m_i}(t_i)+\nu_{m_i}}
-  -\sum_j \log\frac{\nu_{k_j}}{\lambda_{k_j}(z_j)+\nu_{k_j}}$ is minimised by the true conditional
-  intensity. The loss is stochastic, so `optimizer="lbfgs"` refuses it.
-- **`score_matching`** is the weighted autoregressive score matching of Cao et al. (2024). It
-  needs $\partial_t\log\lambda$ and $\partial_t^2\log\lambda$ (autograd in the event time) and a fixed,
-  known window end `T_obs` after the last event (an error otherwise, and with right or random truncation).
-  It refuses context types and models with piecewise-constant or piecewise-linear parts (the spline
-  baselines, kernels and heads); the guard checks the baseline and the kernel, not the link, so `link="relu"`
-  of the inhibitive Hawkes models is accepted although it is kinked. Where $\lambda = 0$ at an observed event the
-  clamped log gives a finite loss with zero kernel gradient, which the objective cannot tell from a good fit
-  (maximum likelihood would give $-\infty$). It drops the time term of an event tied with
-  its predecessor. The time term is in native time units, so `mark_weight` does not depend on `time_scale` for either weight; with `weight="natural"` the weight $h$ has units time$^2$ and the time term is dimensionless, so it is not rescaled. Plain score matching is biased for point processes because the density of an event time
-  on $[t_{n-1}, T]$ does not vanish at the ends; the weight `h` (`weight="distance"` or `"natural"`)
-  vanishes there and removes the boundary terms. Event types use a cross-entropy term
-  (`mark_weight`).
+on that objective. Checkpoints record the objective and a resume under another one warns.
 
 - **`crps`** (`quantile_tpp` only) is the training loss of Ben Taieb (2022): the continuous ranked
   probability score $\int_0^\infty (F(t)-\mathbb 1\{t\ge\tau\})^2\,dt$ of each inter-event time,
@@ -592,7 +529,7 @@ on that objective. Checkpoints record the objective and a resume under another o
 **Adding an objective.** Register a function `fn(model, ts, **options) -> (B,)` of a native-unit batch
 with `register_objective` (`from torchpp.tpp import register_objective`); the options are its keyword-only
 parameters. The registry serves intensity-based models; the name `mle` is reserved and a name that is already
-registered (`nce`, `score_matching`) raises unless `overwrite=True`. The function receives a native-unit
+registered raises unless `overwrite=True`. The function receives a native-unit
 batch and returns the per-sequence loss in the units it chooses: the trainer divides the sum by the scored
 events and minimises it as returned, so `-model.likelihood(ts)` is a native-unit loss. A registration made
 at import time of a module that `model_module=` or `dataset_module=` imports is in place before `fit`
@@ -610,9 +547,7 @@ model.set_objective("my_loss", weight=0.5)      # or objective="my_loss" in a fi
 
 The registration also tells `fit` what the objective needs, so the trainer does not know objective
 names: `deterministic=False` makes `optimizer="lbfgs"` refuse it, `prepare(model, loader, options)`
-completes the options from the training data once before the first step, on the options as given (this is how `nce` estimates its
-noise rates; the options are validated afterwards, when `set_objective` runs), `check_batching(batching_config)` refuses batching it cannot train under (as
-`score_matching` does for right truncation), and `validate(model, options)` replaces the default check of
+completes the options from the training data once before the first step, on the options as given (the options are validated afterwards, when `set_objective` runs), `check_batching(batching_config)` refuses batching it cannot train under, and `validate(model, options)` replaces the default check of
 the option names. A model family with objectives of its own overrides `_objective_table()` to return
 `{name: ObjectiveSpec}` (`quantile_tpp` does this for `crps`; a density family has no registry).
 

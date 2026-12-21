@@ -5,8 +5,8 @@
 (``g`` the identity) the kernels are non-negative and the cumulative intensity is closed-form when
 both modules have one; with a link (``"softplus"``, ``"relu"``, ``"exp"``) the kernels may be
 negative and the cumulative intensity is numerical. A named model is a pairing of one baseline
-(constant, log-linear, spline, piecewise) with one kernel (exponential, spline, piecewise, MLP,
-low-rank) that :func:`~torchpp.training.model_factory.create_model` builds from its ``model_type``;
+(constant, log-linear, spline, piecewise) with one kernel (exponential, spline, piecewise, MLP) that
+:func:`~torchpp.training.model_factory.create_model` builds from its ``model_type``;
 ``baseline_values``, ``kernel_values`` and ``branching_matrix`` read a fitted model in native units.
 """
 from typing import Optional, Tuple
@@ -164,12 +164,6 @@ class HawkesProcess(IntensityBasedTPP):
         """
         return _inspection.branching_matrix(self, rate_scale=self.is_additive, t_max=t_max)
 
-    @property
-    def _smooth_in_time(self) -> bool:
-        """Smooth only if both the baseline and the kernel module are."""
-        baseline, kernel = self._modules.get("baseline"), self._modules.get("kernel")
-        return all(m is None or m.smooth_in_time for m in (baseline, kernel))
-
     def transform_params(self) -> Tuple[torch.Tensor, ...]:
         """Constrained parameters ``(*baseline_params, *kernel_params)``."""
         return (*self.baseline.transform_params(), *self.kernel.transform_params())
@@ -188,11 +182,10 @@ class HawkesProcess(IntensityBasedTPP):
         dataset sizes; the penalty acts on the kernel integral in internal time units (the native
         :meth:`branching_matrix` for additive processes), so it does not depend on the time unit.
         It works with AdamW and L-BFGS (as a differentiable term) and needs the kernel integral in
-        closed form (exponential, low-rank exponential, spline, piecewise kernels). It is not
-        used by :func:`~torchpp.training.fit_hawkes_em`.
+        closed form (exponential, spline, piecewise kernels).
 
         Args:
-            kind: ``"l1"``, ``"group"``, ``"nuclear"`` (see
+            kind: ``"l1"`` or ``"group"`` (see
                 :mod:`torchpp.modules.structure_penalty`), or ``None`` to remove the penalty.
             lam: Strength; ``0`` leaves training bit-identical to an unpenalised model.
             groups: ``"source"`` (columns) or ``"target"`` (rows) groups for ``"group"``.

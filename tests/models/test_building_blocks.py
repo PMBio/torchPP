@@ -144,39 +144,6 @@ def test_point_set_primitives_keep_the_add_thin_import_path(name):
     assert getattr(psd, name) is getattr(point_sets, name)
 
 
-# score_matching differentiates through the time encoding; values recorded with the code before the
-# shared encoding (hub da5026a), float64 batch, create_model seed 42, torch.set_num_threads(1).
-_SM_HEX = {
-    "neural_mlp": ["0x1.5695c8b3b67d9p+2", "0x1.411675566b682p+2"],
-    "inhibitive_spline_mlp_hawkes": ["0x1.8b52e50f576f8p+3", "0x1.5b6b4a4d2fcdep+3"],
-}
-
-
-@pytest.mark.parametrize("name", sorted(_SM_HEX))
-def test_score_matching_loss_is_bit_identical_to_the_recorded_values(name, monkeypatch):
-    from helpers import create_model
-    from torchpp.utils.event_data import BatchedMVEventData, MVEventData
-
-    seqs = [
-        MVEventData(torch.tensor([0.2, 0.8, 2.0, 2.3], dtype=torch.float64), torch.tensor([0, 0, 1, 0]), T_obs=3.0),
-        MVEventData(torch.tensor([0.1, 0.5, 1.2, 1.8, 2.5], dtype=torch.float64), torch.tensor([1, 0, 1, 0, 1]), T_obs=3.0),
-    ]
-    batch = BatchedMVEventData(mv_events=seqs)
-    model = create_model(name)
-    # The spline baseline is refused by score_matching; the recorded value is the MLP kernel's time
-    # derivative, so the guard is lifted for this comparison only.
-    monkeypatch.setattr(type(model), "_smooth_in_time", True)
-    model.set_objective("score_matching")
-    torch.manual_seed(0)
-    prev = torch.get_num_threads()
-    torch.set_num_threads(1)
-    try:
-        got = [float(x.detach()).hex() for x in model.loss(batch)]
-    finally:
-        torch.set_num_threads(prev)
-    assert got == _SM_HEX[name]
-
-
 def test_time_encodings_keep_separate_products_for_sin_and_cos():
     """Time-derivatives through MLPHead.time_encode equal those of the inline sin/cos construction."""
     head = MLPHead(8, 2, time_emb_dim=8)

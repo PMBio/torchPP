@@ -30,10 +30,9 @@ MOVED = {
     "graph_recovery_metrics": "torchpp.evaluation", "score_contiguous_split": "torchpp.evaluation",
     "format_metrics": "torchpp.evaluation", "ForecastRecord": "torchpp.evaluation",
     "FitConfig": "torchpp.training", "ArchConfig": "torchpp.training", "build_arch": "torchpp.training",
-    "MODEL_REGISTRY": "torchpp.training", "MODEL_ALIASES": "torchpp.training", "fit_hawkes_em": "torchpp.training",
+    "MODEL_REGISTRY": "torchpp.training", "MODEL_ALIASES": "torchpp.training",
     "register_objective": "torchpp.tpp", "ObjectiveSpec": "torchpp.tpp",
     "register_dataset": "torchpp.data", "BucketBatchSampler": "torchpp.utils",
-    "laplace_posterior": "torchpp.utils", "LaplacePosterior": "torchpp.utils",
 }
 
 

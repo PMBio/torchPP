@@ -19,11 +19,6 @@ def test_exp_kernel_mass_is_alpha():
     assert torch.equal(model.kernel.total_mass(), alpha)
 
 
-def test_low_rank_kernel_mass_is_the_dense_branching_matrix():
-    model = create_model("lowrank_exp_hawkes")
-    assert torch.equal(model.kernel.total_mass(), model.kernel.branching_matrix())
-
-
 def test_kernels_without_a_declared_mass_return_none():
     assert create_model("const_spline_hawkes").kernel.total_mass() is None
     assert create_model("const_piecewise_hawkes").kernel.total_mass() is None

@@ -31,10 +31,6 @@ def test_baseline_tpp_from_module_equals_named_class():
     assert sorted(composed.state_dict()) == sorted(named.state_dict())
 
 
-def test_baseline_tpp_flags_follow_the_module():
-    assert BaselineTPP(baseline=ConstantBaselineModule(D, seed=0))._smooth_in_time
-
-
 def test_baseline_tpp_checks_dimensions():
     with pytest.raises(ValueError, match="D"):
         BaselineTPP(D + 1, baseline=ConstantBaselineModule(D, seed=0))

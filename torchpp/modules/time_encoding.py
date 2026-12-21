@@ -38,7 +38,7 @@ def sinusoidal_features(t: torch.Tensor, div_term: torch.Tensor, dtype: Optional
     """Like :func:`interleave_sin_cos` of ``t * div_term``, with the product formed separately for sin and cos.
 
     The two products keep the autograd graph of the sin and cos terms apart, so time-derivatives
-    taken through the encoding (the ``score_matching`` objective) round exactly as the inline form.
+    taken through the encoding round exactly as the inline form.
 
     Args:
         t: Times with a trailing axis of size 1, ``(..., 1)``.

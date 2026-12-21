@@ -1,4 +1,4 @@
-"""One observation-window rule for the likelihood and the objectives; one-row-batch unwrapping for ``sample``."""
+"""One observation-window rule for the likelihood; one-row-batch unwrapping for ``sample``."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from helpers import create_model
-from torchpp.tpp import objectives
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
 
 pytestmark = pytest.mark.unit
@@ -31,16 +30,6 @@ def test_observation_start_follows_the_origin():
             assert start is None
         else:
             assert torch.equal(start, torch.tensor([0.5, 0.0, 0.9], dtype=torch.float64))
-
-
-def test_objective_windows_use_the_model_rule():
-    batch = _mixed_batch()
-    for has_origin in (True, False):
-        model = create_model("const_exp_hawkes").double()
-        model._has_origin = has_origin
-        low, T = objectives._windows(model, batch)
-        expected = torch.zeros(3, dtype=torch.float64) if has_origin else torch.tensor([0.5, 0.0, 0.9], dtype=torch.float64)
-        assert torch.equal(low, expected) and torch.equal(T, batch.T_obs)
 
 
 def test_no_events_batch_has_no_start_shift():

@@ -214,7 +214,7 @@ def test_crps_loss_matches_the_distribution_score_and_mark_nll():
 def test_crps_objective_validation():
     m = _model()
     with pytest.raises(ValueError, match="Unknown objective"):
-        m.set_objective("nce")
+        m.set_objective("not_an_objective")
     with pytest.raises(ValueError, match="unknown options"):
         m.set_objective("crps", foo=1)
     with pytest.raises(ValueError, match="takes no options"):

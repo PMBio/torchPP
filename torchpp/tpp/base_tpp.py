@@ -795,9 +795,8 @@ class AutoregressiveTPP(TemporalPointProcess):
     def set_objective(self, name: str = "mle", **kwargs) -> None:
         """Select the training objective that :meth:`loss` returns.
 
-        ``"mle"`` (default) is the negative log-likelihood. Intensity-based models also offer
-        ``"nce"`` and ``"score_matching"``, which avoid the cumulative intensity (see
-        :mod:`torchpp.tpp.objectives` for their definitions and options);
+        ``"mle"`` (default) is the negative log-likelihood. Objectives registered with
+        :func:`~torchpp.tpp.objectives.register_objective` are selected by name;
         :class:`~torchpp.tpp.neural.QuantileTPP` offers ``"crps"``. Validation and test metrics
         (:meth:`likelihood`) are unaffected.
 
@@ -955,8 +954,8 @@ class AutoregressiveTPP(TemporalPointProcess):
         """Start ``(B,)`` of each sequence's observation window ``[start, T]``, in the units of ``ts``; ``None`` with an origin.
 
         A model with an origin (``<bos>`` at time 0) observes from 0 (``None``). A condition-on-first
-        model observes from its first event (0 for an empty row), so the likelihood, the noise window
-        of NCE and the type counts all share one window. Reads only ``time_points`` and ``event_mask``,
+        model observes from its first event (0 for an empty row), so the likelihood and the type counts
+        share one window. Reads only ``time_points`` and ``event_mask``,
         so it serves native and scaled batches.
         """
         if self.has_origin or ts.time_points.shape[1] == 0:

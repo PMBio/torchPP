@@ -137,7 +137,6 @@ internal (scaled) time units. The members to implement or override are these.
 | `_cumulative_intensity(T, ts)` | The closed-form integral `Λ_d(T)` from 0 for the history `ts`, shape `(B, D)`; the public `cumulative_intensity` normalises `T` and calls it. Without it, a Hawkes process with the default identity link raises `NotImplementedError`; it integrates numerically when a `link=` is set (e.g. `"softplus"`) or with `ci_config=CIConfig(mode="numerical")`. `T` can be float64 (evaluation and sampling cast it), so cast to `T`'s dtype. |
 | `total_mass()` | Optional. `∫_0^∞ φ` in closed form, `(D, D)`; `branching_matrix` uses it. |
 | `breakpoints()` | Optional. The lags where the kernel's slope or value changes; they bound the thinning sampler. |
-| `smooth_in_time` | Class flag, `True` by default. Set it to `False` for a module with jumps or kinks in time (piecewise constant or piecewise linear). `score_matching` refuses a model that is not smooth in time. |
 | `intensities_at_queries`, `cumulative_intensity_at` | Looped defaults for the batched forms. Override them with vectorised versions for speed. |
 | `_pair_integral(dt, source)` | Optional. The integral over a lag for (lag, source type) pairs; it gives the interval path a faster route. |
 
@@ -146,8 +145,7 @@ import torch
 from torchpp.modules.intensity import KernelIntensityModule
 
 class ConstKernel(KernelIntensityModule):
-    """phi_{d,j}(dt) = alpha_{d,j} for dt > 0 (a step: smooth_in_time is False)."""
-    smooth_in_time = False
+    """phi_{d,j}(dt) = alpha_{d,j} for dt > 0 (a step)."""
 
     def __init__(self, D):
         super().__init__(D)

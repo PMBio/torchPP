@@ -37,7 +37,6 @@ def test_penalty_values():
     assert v(kind="l1", exclude_diagonal=True) == 4.0
     assert v(kind="group", groups="source") == pytest.approx(3.0 + (1 + 16) ** 0.5)
     assert v(kind="group", groups="target") == pytest.approx(3.0 + 1.0 + 4.0)
-    assert v(kind="nuclear") == pytest.approx(float(torch.linalg.svdvals(A).sum()))
     with pytest.raises(ValueError):
         StructurePenalty(kind="l2")
 
@@ -48,8 +47,6 @@ def test_proximal_operators():
     g = prox(A, StructurePenalty("group", 1.0, "source"), 1.0)  # column norms 3 and sqrt(17)
     assert g[0, 0] == pytest.approx(2.0)
     assert g[2, 1] == pytest.approx(4.0 * (1 - 1 / 17**0.5))
-    n = prox(torch.diag(torch.tensor([3.0, 1.0], dtype=torch.float64)), StructurePenalty("nuclear", 1.0), 1.0)
-    assert torch.allclose(n, torch.diag(torch.tensor([2.0, 0.0], dtype=torch.float64)))
     d = prox(A, StructurePenalty("l1", 1.0, exclude_diagonal=True), 10.0)
     assert d.diagonal().tolist() == A.diagonal().tolist() and d.sum() == A.diagonal().sum()
     assert torch.equal(prox(A, s, 0.0), A)
@@ -83,19 +80,11 @@ def test_penalty_value_matches_numeric_integral(model_type):
         ("l1", "source", lambda A: A.abs().sum()),
         ("group", "source", lambda A: A.norm(dim=0).sum()),
         ("group", "target", lambda A: A.norm(dim=1).sum()),
-        ("nuclear", "source", lambda A: torch.linalg.svdvals(A).sum()),
     ):
         model.set_structure_penalty(kind, 0.7, groups=groups)
         got = model._regularization(None).detach()
         assert float(got) == pytest.approx(0.7 * float(want(_numeric_branching(model))), rel=2e-3), (kind, groups)
         assert model.regularization(_batch(model)).requires_grad
-
-
-def test_penalty_on_lowrank_matches_factors():
-    model = create_model("lowrank_exp_hawkes", D=3, seed=0).double()
-    model.set_structure_penalty("l1", 2.0)
-    U, V = model.kernel.branching_factors()
-    assert float(model._regularization(None)) == pytest.approx(2.0 * float((U @ V.T).sum()))
 
 
 def test_penalty_is_unit_free_for_prelink_kernels():
@@ -132,7 +121,7 @@ def _fit(penalty, optimizer="adamw"):
 
 
 @pytest.mark.parametrize("optimizer", ["adamw", "lbfgs"])
-@pytest.mark.parametrize("kind", ["l1", "group", "nuclear"])
+@pytest.mark.parametrize("kind", ["l1", "group"])
 def test_lam_zero_is_bit_identical(kind, optimizer):
     ref, r0 = _fit(None, optimizer)
     got, r1 = _fit(dict(kind=kind, lam=0.0), optimizer)
@@ -145,13 +134,6 @@ def test_penalty_changes_training():
     got, _ = _fit(dict(kind="l1", lam=0.5))
     assert not torch.equal(ref["kernel.log_alpha"], got["kernel.log_alpha"])
     assert got["kernel.log_alpha"].mean() < ref["kernel.log_alpha"].mean()
-
-
-def test_nuclear_with_excluded_diagonal_is_refused():
-    with pytest.raises(ValueError, match="nuclear"):
-        StructurePenalty("nuclear", 1.0, exclude_diagonal=True)
-    with pytest.raises(ValueError, match="nuclear"):
-        create_model("const_exp_hawkes", D=3, seed=0).set_structure_penalty("nuclear", 1.0, exclude_diagonal=True)
 
 
 def _spec_of(model):
@@ -175,7 +157,6 @@ def test_penalty_from_arch_config(tmp_path):
     assert _spec_of(model) == {"kind": "l1", "lam": 0.1, "groups": "source", "exclude_diagonal": True}
     save_model(tmp_path / "a.pt", model)
     assert _spec_of(load_model(tmp_path / "a.pt")) == _spec_of(model)
-    assert create_model("lowrank_exp_hawkes", D=3, seed=0, arch={"structure_penalty": {"kind": "l1", "lam": 1.0}})
 
 
 def test_load_model_override_of_the_penalty_takes_effect(tmp_path):

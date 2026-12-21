@@ -1,4 +1,4 @@
-"""Foundation modules: event data containers, math helpers, batching, validation and the Laplace posterior."""
+"""Foundation modules: event data containers, math helpers, batching and validation."""
 
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData, DatasetStats, TokenRoles
 from torchpp.utils.math import (
@@ -17,7 +17,6 @@ from torchpp.utils.batching import (
     analyze_length_distribution,
     print_length_analysis,
 )
-from torchpp.utils.laplace import LaplacePosterior, laplace_posterior
 from torchpp.utils.validation import is_validating, set_validation, validation
 
 __all__ = [
@@ -44,7 +43,4 @@ __all__ = [
     "collate_batch_with_truncation",
     "analyze_length_distribution",
     "print_length_analysis",
-    # Uncertainty
-    "LaplacePosterior",
-    "laplace_posterior",
 ]

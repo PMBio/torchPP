@@ -519,12 +519,6 @@ class NeuralTPP(_EncoderIntensityTPP):
         tau = (query_times - t_start.unsqueeze(-1)).clamp(min=0.0)
         return self.head.intensity(params, tau)  # (B, R, P, D)
 
-    @property
-    def _smooth_in_time(self) -> bool:
-        """Read from the head, so a hand-composed model gets the guard of the named one."""
-        head = self._modules.get("head")
-        return True if head is None else head.smooth_in_time
-
     def _default_ci_config(self) -> CIConfig:
         cfg = self.head.default_ci_config()
         return cfg if cfg is not None else super()._default_ci_config()
