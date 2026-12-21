@@ -18,6 +18,9 @@ download is needed. We recommend reading them in order.
 | [05 Neural piecewise constant](examples/05_neural_piecewise_constant.ipynb) | A neural TPP from a shared encoder and a small head. |
 | [06 Compare models](examples/06_compare_models.ipynb) | Poisson, Hawkes and neural models on held-out data. |
 | [07 Model checking](examples/07_model_checking.ipynb) | Check fitted models against a known truth. |
+| [08 Long-horizon forecasting](examples/08_long_horizon_forecasting.ipynb) | Score sampled forecasts of any model with `forecast_metrics`. |
+| [09 Generative models](examples/09_generative_models.ipynb) | Train and evaluate models without a likelihood; HYPRO reranking. |
+| [10 Own data and Hawkes structure](examples/10_own_data_and_hawkes_structure.ipynb) | From a DataFrame to sequences; recover a Hawkes excitation graph. |
 
 The survival-analysis series covers
 [Cox and competing risks](examples/survival/01_cox_competing_risks.ipynb),

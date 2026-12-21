@@ -194,10 +194,16 @@ def test_loop_state_leaves_the_global_rng_alone_for_an_exact_model():
 
 
 def test_seeded_thp_fit_matches_the_numbers_of_the_release_base():
-    # pinned from the commit before validation noise was fixed: an exact model's numbers must not move
-    torch.manual_seed(0)
-    model = create_model("thp", D=2, seed=0)
-    config = default_fit_config(num_steps=6, eval_freq=2, batch_size=8, learning_rate=0.05)
-    result = fit(model, _seqs(24), _seqs(8, seed=3), config, seed=0)
-    assert result.train_ll[2] == pytest.approx(-1.7778698770464008, rel=1e-12)
-    assert result.best_val_ll == pytest.approx(-1.0652886221688147, rel=1e-12)
+    # An exact-likelihood model's training must not depend on validation-noise handling. The values are those of
+    # the 0.2.0 release commit d79af10; one intra-op thread makes the float32 sums independent of the machine.
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        torch.manual_seed(0)
+        model = create_model("thp", D=2, seed=0)
+        config = default_fit_config(num_steps=6, eval_freq=2, batch_size=8, learning_rate=0.05)
+        result = fit(model, _seqs(24), _seqs(8, seed=3), config, seed=0)
+    finally:
+        torch.set_num_threads(threads)
+    assert result.train_ll[2] == pytest.approx(-1.7778704899198705, rel=1e-12)
+    assert result.best_val_ll == pytest.approx(-1.0640199088286817, rel=1e-12)

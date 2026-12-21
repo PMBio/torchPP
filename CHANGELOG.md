@@ -76,7 +76,8 @@
   `const_exp_hawkes`, `const_piecewise_hawkes` and `const_spline_hawkes` in native time units,
   optionally fitting the exponential decay rates, with the log-likelihood per iteration. The
   M-step of the piecewise and spline kernels is closed form (expected child count per kernel basis
-  function over its exposure, window end respected); the log-likelihood is non-decreasing. A fixed
+  function over its exposure, window end respected); the log-likelihood is non-decreasing up to
+  rounding. Fitted decay rates are kept at or above 1/(10 x the longest observation window). A fixed
   point is a stationary point of the library's likelihood. Models are recognised by their baseline
   and kernel modules.
 - Single-pass evaluation: `evaluate_tpp(..., method="auto" | "single_pass" | "per_prefix")`.
@@ -122,8 +123,11 @@
 - `default_fit_config` is importable from `torchpp`, and the package ships `py.typed`.
 - `TemporalPointProcess.likelihood_kind` (`"exact"` or `"none"`) says whether a model has a
   likelihood, and `conditions_on_history` whether `sample` conditions on the history it is given.
-  The trainer writes `best_val_loss` for every model and `best_val_ll` in addition for models with
-  an exact likelihood; W&B logs the loss keys for every model.
+  `FitResult` has `train_loss`, `val_loss` and `best_val_loss` (per event) for every model and
+  `train_ll`, `val_ll`, `best_val_ll` only for models with an exact likelihood (`None` otherwise);
+  the trainer writes the same keys, and W&B logs the loss keys for every model. Models without a
+  likelihood are validated with fixed random numbers per fit, so validation values are comparable
+  between steps.
 - Checkpoints: `save_model` writes one self-describing file (format 3: class, constructor
   arguments, state, format and TorchPP version) and `load_model(path, device, *, ci=, sampling=,
   structure_penalty=)` rebuilds it, also for hand-composed models; `structure_penalty={}` removes
@@ -168,8 +172,10 @@
   curve on a time grid (`curve_grid`) and the optimal transport distance (OTD) between observed
   and sampled windows. It averages over several cuts per sequence (`cuts_per_sequence`) and
   reports cluster-robust standard errors over sequences (`*_se`, `n_windows`) and a bootstrap
-  standard error of the macro AUROC (`auroc_macro_se`, `auroc_macro_se_n_boot`). `n_eligible`
-  counts sequences. See `docs/metrics.md`.
+  standard error of the macro AUROC (`auroc_macro_se`, `auroc_macro_se_n_boot`); every standard
+  error is named `<key>_se`. `n_eligible` counts sequences. Fixed-count generative models are capped
+  at `n_forecast` events per window (`n_capped_samples`), and samples that could not be conditioned
+  on the cut are counted (`n_fallback_samples`, `ForecastRecord.fallback`). See `docs/metrics.md`.
 - Covariate-aware models `cov_poisson` (`CovariatePoissonProcess`) and `cov_const_exp_hawkes`: a
   Cox-type baseline `mu_d(t | x) = mu_d(t) exp(x . beta_d)` for static covariates, configured
   through `arch.covariates`. `torchpp.modules.covariates` holds `CovariateField`,
@@ -253,7 +259,8 @@
   `fixed_count_forecast_samples` with UFM-TPP.
 - `Hypro` (experimental, Python only; not in the model registry): a generative TPP after Xue et
   al. (NeurIPS 2022) that reweights the continuations of a fitted base TPP with a learned energy
-  model. The base is frozen, and `sample` draws candidates from it and selects one by the energy.
+  model. The base is frozen and conditioned on the cut time; `sample` draws candidates from it and
+  resamples one by the energy (`selection="sample"`) or takes the lowest energy (`"best"`).
 - `s2p2` (`S2P2Encoder`, `S2P2Head`, experimental): the state-space point process of Chang et al.
   (NeurIPS 2025), a stack of latent linear Hawkes layers with a complex diagonal state that decays
   in closed form between events (optionally with input-dependent decay rates). Adapted from EasyTPP
@@ -270,7 +277,8 @@
 - Docs: `TORCHPP_DOCS_EXECUTE=true mkdocs build` executes the example notebooks on CPU so the site
   shows their outputs; the default build does not execute them and the committed notebooks stay
   output-free. `scripts/check_notebooks.py` runs every notebook headless and prints a status and
-  runtime table.
+  runtime table. Example notebooks 08 (long-horizon forecasting), 09 (generative models and HYPRO)
+  and 10 (own data and Hawkes structure learning).
 
 **Changed** (may need changes in your code)
 
