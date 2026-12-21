@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from torchpp import BatchedMVEventData, MVEventData, NeuralSplineProcess, TokenRoles, create_model
+from torchpp import BatchedMVEventData, MVEventData, TokenRoles, create_model
 from torchpp.modules.intensity import ExpKernelModule, KernelIntensityModule
 from torchpp.training.config import BatchingConfig
 from torchpp.training.config_utils import ConfigError, load_config
@@ -15,7 +15,7 @@ from torchpp.training.config import FitConfig
 from torchpp.training.trainer import _aggregate_val_ll
 from torchpp.training.training_helpers import make_collate_fns
 from torchpp.utils.batching import BucketBatchSampler, print_length_analysis
-from torchpp.utils.evaluation import evaluate_tpp
+from torchpp.evaluation.next_event import evaluate_tpp
 
 
 def _seq(t=(0.4, 1.1, 1.3, 2.7), m=(0, 1, 1, 0), **kw):
@@ -149,9 +149,9 @@ def test_create_model_defaults(capsys):
 
 def test_neural_seed_controls_init_and_leaves_global_rng():
     torch.manual_seed(0)
-    a = NeuralSplineProcess(D=3, seed=1)
+    a = create_model("neural_spline", D=3, seed=1)
     torch.manual_seed(5)
-    b = NeuralSplineProcess(D=3, seed=1)
+    b = create_model("neural_spline", D=3, seed=1)
     assert all(torch.equal(p, q) for p, q in zip(a.parameters(), b.parameters()))
     torch.manual_seed(0)
     ref = torch.rand(1)
@@ -163,11 +163,11 @@ def test_neural_seed_controls_init_and_leaves_global_rng():
 # ----------------------------------------------------------------------------- smaller fixes
 
 
-def test_clamping_fn_case_insensitive():
-    from torchpp.tpp.hawkes import InhibitiveConstBaselineExpKernelHawkesProcess
+def test_link_case_insensitive():
+    from helpers import hawkes
 
-    upper = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, clamping_fn="ReLU")
-    ref = InhibitiveConstBaselineExpKernelHawkesProcess(D=2, seed=0, clamping_fn="relu")
+    upper = hawkes(2, "const", "exp", seed=0, link="ReLU")
+    ref = hawkes(2, "const", "exp", seed=0, link="relu")
     assert all(torch.equal(p, q) for p, q in zip(upper.state_dict().values(), ref.state_dict().values()))
 
 
@@ -177,15 +177,6 @@ def test_default_kernel_event_intensities_handle_padding():
     out = KernelIntensityModule.event_intensities(kernel, batch)
     assert out.shape == batch.time_points.shape and torch.isfinite(out).all()
     assert torch.allclose(out[batch.event_mask], kernel.event_intensities(batch)[batch.event_mask])
-
-
-def test_checkpoint_without_time_scale_raises(tmp_path):
-    model = create_model("poisson", D=2, seed=0)
-    state = {k: v for k, v in model.state_dict().items() if k != "time_scale"}
-    path = tmp_path / "old.pth"
-    torch.save(state, path)
-    with pytest.raises(ValueError, match="no time_scale"):
-        create_model("poisson", D=2, load_path=path)
 
 
 def test_print_length_analysis_empty(capsys):
@@ -221,7 +212,7 @@ def test_sample_carries_no_grad():
     assert not out.time_points.requires_grad and float(out.time_points[-2]) > 3.0
 
 
-# ----------------------------------------------------------------------------- release review fixes
+# ----------------------------------------------------------------------------- input edge cases
 
 
 @pytest.mark.parametrize(
@@ -252,7 +243,7 @@ def test_bucket_sampler_with_equal_lengths():
 
 def _toy_dataset_cls(name, cfg_keys=frozenset({"path"})):
     from torchpp.data import TPPDataset
-    from torchpp.training.dataset_registry import DATASET_REGISTRY, register_dataset
+    from torchpp.data.registry import DATASET_REGISTRY, register_dataset
 
     DATASET_REGISTRY.pop(name, None)
 
@@ -281,7 +272,7 @@ def _toy_dataset_cls(name, cfg_keys=frozenset({"path"})):
 
 
 def test_limit_keys_apply_to_every_dataset(tmp_path):
-    from torchpp.training.dataset_registry import DATASET_REGISTRY, load_split
+    from torchpp.data.registry import DATASET_REGISTRY, load_split
 
     _toy_dataset_cls("toy_limit")
     try:
@@ -294,13 +285,13 @@ def test_limit_keys_apply_to_every_dataset(tmp_path):
 
 
 def test_dataset_module_is_imported_before_validation(tmp_path, monkeypatch):
-    from torchpp.training.dataset_registry import DATASET_REGISTRY
+    from torchpp.data.registry import DATASET_REGISTRY
 
     (tmp_path / "my_toy_data.py").write_text(
         "import torch\n"
         "from torchpp import MVEventData\n"
         "from torchpp.data import TPPDataset\n"
-        "from torchpp.training.dataset_registry import register_dataset\n"
+        "from torchpp.data.registry import register_dataset\n"
         "@register_dataset('my_toy_data')\n"
         "class D(TPPDataset):\n"
         "    cfg_keys = frozenset({'path'})\n"
@@ -334,16 +325,12 @@ def test_create_model_accepts_arch_dict_and_rejects_typos():
         create_model("spline_poisson", D=2, arch={"encoder": {"n_layers": 2}})
 
 
-def test_save_model_infers_type_and_checks_arguments(tmp_path):
+def test_save_model_records_the_type_of_the_model(tmp_path):
     from torchpp import load_model, save_model
 
     model = create_model("hawkes", D=2, seed=0)
     loaded = load_model(save_model(tmp_path / "m.pth", model))
     assert type(loaded) is type(model) and loaded.model_type == "const_exp_hawkes"
-    with pytest.raises(ValueError, match="does not match"):
-        save_model(tmp_path / "x.pth", model, model_type="poisson")
-    with pytest.raises(ValueError, match="does not match"):
-        save_model(tmp_path / "x.pth", model, D=3)
 
 
 def test_poisson_constructors_take_D_first():
@@ -374,3 +361,34 @@ def test_relative_save_path_is_relative_to_the_working_directory(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     path = resolve_save_path(SaveConfig(path="runs/m.pth"), Path("/elsewhere"), "run", "benchmark")
     assert path == tmp_path / "runs" / "m.pth"
+
+
+def test_fit_does_not_iterate_a_stream_twice_and_still_checks_it():
+    """An iterable dataset is consumed once; a bad item in it is caught during the first epoch."""
+    import torch
+    from torch.utils.data import IterableDataset
+
+    import torchpp as tpp
+    from torchpp.training import default_fit_config
+
+    good = [tpp.MVEventData(torch.tensor([0.1, 0.4, 0.9]), torch.tensor([0, 1, 0])) for _ in range(4)]
+
+    class Stream(IterableDataset):
+        def __init__(self, items):
+            self.items, self.passes = items, 0
+
+        def __iter__(self):
+            self.passes += 1
+            return iter(self.items)
+
+    model = tpp.create_model("poisson", 2, seed=0)
+    stream = Stream(good)
+    loader = torch.utils.data.DataLoader(stream, batch_size=2, collate_fn=tpp.BatchedMVEventData.from_sequences)
+    tpp.fit(model, loader, config=default_fit_config(num_steps=2, eval_freq=100, batch_size=2))
+    assert stream.passes == 1  # no extra pass for the up-front check
+
+    bad = good[:3] + [tpp.MVEventData(torch.tensor([0.1, 0.4]), torch.tensor([0, 5]))]
+    loader = torch.utils.data.DataLoader(Stream(bad), batch_size=2, collate_fn=tpp.BatchedMVEventData.from_sequences)
+    import pytest
+    with pytest.raises(ValueError, match="type"):
+        tpp.fit(model, loader, config=default_fit_config(num_steps=4, eval_freq=100, batch_size=2))

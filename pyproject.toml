@@ -5,9 +5,12 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["torchpp*"]
 
+[tool.setuptools.package-data]
+torchpp = ["py.typed"]
+
 [project]
 name = "TorchPP"
-version = "0.1.0"
+version = "0.2.0"
 description = "Multivariate temporal point processes in PyTorch."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -15,8 +18,8 @@ license = "MIT AND Apache-2.0"
 license-files = ["LICENSE", "LICENSES/*", "THIRD_PARTY_NOTICES.md"]
 authors = [
     { name = "Hendrik Mehrtens" },
-    { name = "Oliver Stegle" },
     { name = "Florian Büttner" },
+    { name = "Oliver Stegle" },
 ]
 keywords = ["temporal point processes", "Hawkes processes", "neural TPP", "event sequences", "PyTorch"]
 classifiers = [
@@ -40,7 +43,8 @@ dependencies = [
 wandb = ["wandb>=0.22.2"]
 examples = ["matplotlib>=3.10.7", "jupyterlab>=4"]
 data = ["datasets>=4.8.3"]
-all = ["wandb>=0.22.2", "matplotlib>=3.10.7", "jupyterlab>=4", "datasets>=4.8.3"]
+protocols = ["scipy>=1.11"]
+all = ["wandb>=0.22.2", "matplotlib>=3.10.7", "jupyterlab>=4", "datasets>=4.8.3", "scipy>=1.11"]
 
 [project.urls]
 Repository = "https://github.com/PMBio/torchPP"

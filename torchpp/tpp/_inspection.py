@@ -10,7 +10,6 @@ from typing import Optional
 
 import torch
 
-from torchpp.modules.intensity import ExpKernelModule
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 from torchpp.utils.math import right_limit
 
@@ -79,9 +78,9 @@ def branching_matrix(model, rate_scale: bool, t_max: Optional[float] = None, num
     kernel = model.kernel
     dtype = _work_dtype(model)
     s = model.time_scale.to(dtype)
-    if isinstance(kernel, ExpKernelModule):
-        alpha, _ = kernel.transform_params()
-        internal = alpha.to(dtype)  # ∫ α β e^{-βΔt} dΔt = α
+    mass = kernel.total_mass()
+    if mass is not None:
+        internal = mass.to(dtype)  # exponential kernels: ∫ α β e^{-βΔt} dΔt = α
     else:
         support = kernel.breakpoints()
         try:

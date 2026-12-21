@@ -1,0 +1,14 @@
+# Attentive Neural Hawkes Network (experimental, Xue et al., IJCNN 2021): an LSTM over the event types and
+# an intensity that sums, over past events j, attention-weighted terms a_ij * r_j * exp(-delta_ij * (t - t_j));
+# lambda = softplus(readout(state)). Cumulative intensity is numerical (trapezoid per interval); cost is
+# quadratic in the sequence length.
+model_type: anhn
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)
+arch:
+  encoder:
+    hidden_dim: 32   # event-type embedding and LSTM width
+  head:
+    n_heads: 2       # attention heads (divide hidden_dim)
+    dropout: 0.0     # on the attention weights
+  ci:
+    n_points: 20   # trapezoid points in every inter-event interval

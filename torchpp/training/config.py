@@ -17,7 +17,7 @@ Both :class:`FitConfig` (training) and :class:`StandaloneEvalConfig`
 (evaluation) carry the same ``dataset_type`` / ``dataset`` pair, so they
 load splits through the same registry path::
 
-    from torchpp.training.dataset_registry import load_split
+    from torchpp.data.registry import load_split
     dataset = load_split(config.dataset_type, config.dataset, root, split="train")
     D = dataset.num_event_types
     terminating = dataset.terminating    # class-level attribute
@@ -61,15 +61,7 @@ from typing import Any, Dict, List, Optional
 
 from omegaconf import MISSING
 
-# Registry helpers re-exported for convenience.
-from torchpp.training.dataset_registry import (  # noqa: F401
-    DATASET_REGISTRY,
-    register_dataset,
-)
-
-
-# Valid ``model_type`` strings come from the model registry (single source of truth).
-from torchpp.training.registry import MODEL_ALIASES, VALID_MODEL_TYPES  # noqa: E402,F401
+from torchpp.training._schema import ConfigError
 
 
 # ---------------------------------------------------------------------------
@@ -97,17 +89,67 @@ class BatchingConfig:
     accumulate_gradients: int = 1
 
 
+#: Valid values of string-valued config fields, keyed by dotted path. Checked by :func:`check_choices` when a
+#: config is loaded and when :func:`~torchpp.training.trainer.fit` starts. (``training.objective`` is
+#: validated by the objective registry; ``wandb.mode`` and ``compile.mode`` are passed through.)
+CHOICES: Dict[str, tuple] = {
+    "training.optimizer": ("adamw", "lbfgs"),
+    "training.scheduler_type": ("step", "cosine", "linear_warmup_cosine", "none"),
+    "batching.truncation_strategy": ("right", "left", "random"),
+}
+
+
+def check_choices(config: Any) -> None:
+    """Raise :class:`~torchpp.training._schema.ConfigError` for a field of :data:`CHOICES` with an invalid value.
+
+    Sections the config does not have are skipped, so it applies to a :class:`FitConfig` and to any config
+    that carries a subset of the sections.
+    """
+    for dotted, choices in CHOICES.items():
+        section, name = dotted.split(".")
+        value = getattr(getattr(config, section, None), name, None)
+        if value is not None and value not in choices:
+            raise ConfigError(
+                f"Unknown {name.replace('_', ' ')} {value!r}; expected one of {list(choices)} (config key '{dotted}')."
+            )
+
+
 @dataclass
 class TrainingConfig:
     """Optimiser and training loop settings."""
 
     num_steps: int = MISSING
-    """Number of gradient steps. Must be set in a YAML preset."""
+    """Number of optimiser steps. Must be set in a YAML preset. With ``optimizer="lbfgs"`` one
+    step is one outer L-BFGS step of up to ``lbfgs_max_iter`` iterations, each a full pass
+    over the training data."""
 
     learning_rate: float = MISSING
     """Optimiser learning rate. Must be set in a YAML preset."""
 
+    optimizer: str = "adamw"
+    """``adamw`` (mini-batch, default) or ``lbfgs`` (full-batch, strong-Wolfe line search; only for
+    models with a closed-form cumulative intensity). L-BFGS ignores ``scheduler_*``,
+    ``grad_clip``, ``weight_decay`` and ``batching.accumulate_gradients``; ``learning_rate`` is
+    its initial step length (1.0 is the usual choice)."""
+
+    lbfgs_max_iter: int = 20
+    """L-BFGS iterations per outer step (each iteration evaluates the full training objective at
+    least once)."""
+
+    lbfgs_history_size: int = 20
+    """Number of curvature pairs L-BFGS keeps."""
+
     weight_decay: float = 0.0
+
+    objective: str = "mle"
+    """Training objective: ``mle`` (negative log-likelihood, default), ``crps`` for ``quantile_tpp``, or a name
+    registered with :func:`~torchpp.tpp.objectives.register_objective`. Validation, early stopping and the
+    reported train log-likelihood stay log-likelihoods. ``mle`` leaves a model that was set to another objective
+    with ``set_objective`` on it. See :mod:`torchpp.tpp.objectives`."""
+
+    objective_kwargs: Dict[str, Any] = field(default_factory=dict)
+    """Keyword arguments of the objective, as the options of the registered function."""
+
     eval_freq: int = MISSING
     """Validation frequency (steps). Must be set in a YAML preset."""
 
@@ -132,7 +174,8 @@ class TrainingConfig:
     # Set early_stopping_patience <= 0 to disable.
     early_stopping_patience: int = 0
     # Minimum relative improvement required to count as a new best.
-    # E.g. 0.001 means val_ll must improve by at least 0.1% of |best_val_ll|.
+    # E.g. 0.001 means the validation score (the log-likelihood, or -loss without one)
+    # must improve by at least 0.1% of the absolute best value.
     early_stopping_min_delta: float = 0.001
 
 
@@ -262,19 +305,19 @@ class FitConfig:
 
     # Required — no default; must be supplied via YAML or CLI
     model_type: str = MISSING
-    """Model identifier string, e.g. ``spline_exp_hawkes``.  See VALID_MODEL_TYPES."""
+    """Model identifier string, e.g. ``spline_exp_hawkes``.  See :data:`torchpp.training.registry.MODEL_REGISTRY`."""
 
     device: str = "auto"
     """Compute device. ``auto`` resolves to ``cuda`` if available, else ``cpu``."""
 
     # Selects which dataset config class to use for validation and loading.
-    # The registered types are defined in torchpp.training.dataset_registry.
+    # The registered types are defined in torchpp.data.registry.
     # Built-in value: ``"benchmark"``.
     dataset_type: str = "benchmark"
 
     # Raw dataset parameters — merged over the dataset class's ClassVar defaults at
     # load time.  YAML presets write into this dict using the ``dataset:`` key; a split
-    # is loaded via ``dataset_registry.load_split(dataset_type, dataset, root, split)``.
+    # is loaded via ``torchpp.data.registry.load_split(dataset_type, dataset, root, split)``.
     dataset: dict = field(default_factory=dict)
 
     dataset_module: Optional[str] = None
@@ -289,7 +332,8 @@ class FitConfig:
     training: TrainingConfig = field(default_factory=TrainingConfig)
     arch: Any = field(default_factory=dict)
     """Architecture of ``model_type``: a nested mapping in YAML, the model's arch config
-    (:mod:`torchpp.training.arch`) after loading. Only that model's fields are accepted."""
+    (:mod:`torchpp.training.arch`) after loading. Only that model's fields are accepted. ``fit`` takes
+    either form: a dict (a hand-built config) contributes only its ``seed``."""
     eval: EvalConfig = field(default_factory=EvalConfig)
     wandb: WandbConfig = field(default_factory=WandbConfig)
     save: SaveConfig = field(default_factory=SaveConfig)
@@ -317,9 +361,6 @@ class StandaloneEvalConfig:
     model_path: str = MISSING
     """Path to the saved model checkpoint (``.pth`` file)."""
 
-    model_type: Optional[str] = None
-    """Model identifier. Read from the checkpoint; required only for a bare ``state_dict``."""
-
     output_path: Optional[str] = None
     """Where to write the metrics JSON (default: ``<model_path>.eval.json`` beside the model)."""
 
@@ -334,11 +375,14 @@ class StandaloneEvalConfig:
     dataset: dict = field(default_factory=dict)
 
     dataset_module: Optional[str] = None
-    model_module: Optional[str] = None
     """Python module to import before the dataset is resolved (e.g. ``my_pkg.my_data``),
     so a dataset registered with ``@register_dataset`` there can be used from the CLI."""
 
+    model_module: Optional[str] = None
+    """Python module to import before the checkpoint is loaded (e.g. ``my_pkg.my_model``),
+    so that a model class defined there can be rebuilt from the file."""
+
     arch: Any = field(default_factory=dict)
-    """Architecture fields to change on the checkpoint's model (nested mapping), or the full
-    architecture for a bare ``state_dict``."""
+    """``ci`` and ``sampling`` fields to change on the checkpoint's model (nested mapping),
+    e.g. ``{"ci": {"n_points": 500}}``."""
     eval: EvalConfig = field(default_factory=EvalConfig)

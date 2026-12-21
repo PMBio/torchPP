@@ -35,7 +35,7 @@ from torchpp.training.config import (
     SaveConfig,
     WandbConfig,
 )
-from torchpp.training.dataset_registry import load_split
+from torchpp.data.registry import load_split
 from torchpp.utils.batching import (
     BucketBatchSampler,
     TruncationStrategy,
@@ -115,6 +115,35 @@ def load_test_dataset(
     return dataset
 
 
+def eval_split_report(dataset: TPPDataset) -> dict:
+    """Record of how much of the test split was evaluated, for the result files.
+
+    ``n_test_sequences`` is ``len(dataset)``. ``test_split_size`` is the size of the split
+    before subsampling (``dataset.split_size``), ``None`` when the dataset does not expose it,
+    and ``test_subsampled`` is ``None`` in that case.
+    """
+    n = len(dataset)
+    full = getattr(dataset, "split_size", None)
+    return {
+        "n_test_sequences": n,
+        "test_split_size": full,
+        "test_subsampled": None if full is None else bool(n < full),
+    }
+
+
+
+
+def print_test_split_note(report: dict) -> None:
+    """One-line note on the evaluated test split (see :func:`eval_split_report`)."""
+    n, full, sub = report["n_test_sequences"], report["test_split_size"], report["test_subsampled"]
+    if sub:
+        print(f"Note: test metrics use a subsample of the test split ({n} of {full} sequences).")
+    elif sub is None:
+        print(f"Note: test metrics use {n} test sequences (split size unknown).")
+    else:
+        print(f"Note: test metrics use the full test split ({n} sequences).")
+
+
 def print_dataset_stats(stats: DatasetStats, dataset: TPPDataset) -> None:
     """Print a summary of *stats* (native time units).  The first-occurrence time is
     shown for terminating data only."""
@@ -177,7 +206,7 @@ def _dataset_stats_cache_path(
 ) -> Path:
     """Return the cache path for the current dataset-stats configuration."""
     fingerprint = {
-        "version": 3,  # bump whenever the cached statistics change meaning
+        "version": 4,  # bump whenever the cached statistics change meaning
         "dataset_type": dataset_type,
         "dataset_class": dataset.__class__.__name__,
         "dataset_cfg": _json_safe(dict(dataset_cfg)),
@@ -301,7 +330,7 @@ def load_dataset_stats(
 # ---------------------------------------------------------------------------
 
 
-def collate_batch(mv_l: list[MVEventData]) -> BatchedMVEventData:
+def _collate_batch(mv_l: list[MVEventData]) -> BatchedMVEventData:
     """Standard collate function without truncation."""
     if not mv_l:
         return BatchedMVEventData([], [])
@@ -315,7 +344,7 @@ def make_collate_fns(batching: BatchingConfig, seed: int, has_origin: bool = Fal
     generator seeded with ``seed``; validation keeps a fixed crop.
     """
     if batching.max_sequence_length is None:
-        return collate_batch, collate_batch
+        return _collate_batch, _collate_batch
     check_truncation(batching.truncation_strategy, has_origin)
     kw = dict(max_length=batching.max_sequence_length, truncation_strategy=batching.truncation_strategy)
     collate_val = functools.partial(collate_batch_with_truncation, **kw, seed=seed)
@@ -337,8 +366,13 @@ def make_train_val_dataloaders(
     collate_fn_train,
     collate_fn_val,
     verbose: bool = True,
+    generator: Optional[torch.Generator] = None,
 ) -> tuple[DataLoader, DataLoader]:
-    """Build train and validation dataloaders honouring the batching config."""
+    """Build train and validation dataloaders honouring the batching config.
+
+    ``generator`` drives the shuffling of the standard (non-bucket) training loader; ``None``
+    draws from the global torch RNG.
+    """
     log = print if verbose else (lambda *args, **kwargs: None)
     if batching.use_bucket_batching:
         log(f"\nBucket batching: {batching.num_buckets} buckets")
@@ -374,6 +408,7 @@ def make_train_val_dataloaders(
             batch_size=batching.batch_size,
             shuffle=True,
             collate_fn=collate_fn_train,
+            generator=generator,
         )
         dataloader_val = DataLoader(
             dataset=dataset_val,

@@ -8,12 +8,13 @@ import inspect
 import pytest
 import torch
 
+from helpers import hawkes
 import torchpp
 from torchpp.tpp.base_tpp import CIConfig, SamplingConfig
 from torchpp.training import create_model, load_model, register_model, save_model
 from torchpp.training.config import FitConfig
 from torchpp.training.config_utils import ConfigError, load_config
-from torchpp.training.registry import MODEL_ALIASES, MODEL_REGISTRY, VALID_MODEL_TYPES
+from torchpp.training.registry import MODEL_ALIASES, MODEL_REGISTRY
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData
 
 _LOG_METHODS = (
@@ -44,7 +45,11 @@ def test_log_and_constructor_arguments_are_keyword_only(model_type):
         assert param.kind is inspect.Parameter.KEYWORD_ONLY, f"{cls.__name__}.{name}"
     params = list(inspect.signature(cls.__init__).parameters.values())[1:]
     positional = [p.name for p in params if p.kind is p.POSITIONAL_OR_KEYWORD]
-    assert positional in (["D"], ["encoder"]), f"{cls.__name__}: {positional}"
+    if issubclass(cls, torchpp.tpp.base_tpp.GenerativeTPP):
+        # Unmarked (no D), no SamplingConfig modes, no CIConfig; the window extent comes first, by keyword.
+        assert positional == [], f"{cls.__name__}: {positional}"
+        return
+    assert positional in (["D"], ["encoder"], ["encoder", "head"], ["baseline", "kernel", "D"]), f"{cls.__name__}: {positional}"
     names = {p.name for p in params}
     assert "sampling_config" in names
     assert ("ci_config" in names) == issubclass(cls, torchpp.IntensityBasedTPP)
@@ -65,13 +70,15 @@ def test_sample_returns_named_tuple():
 
 
 def test_direct_model_round_trips_with_non_parameter_settings(tmp_path):
-    model = torchpp.InhibitiveSplineBaselineSplineKernelHawkesProcess(
+    model = hawkes(
         3,
+        "spline",
+        "spline",
         baseline_num_knots=4,
         kernel_num_knots=3,
         baseline_delta_t=0.5,
         kernel_delta_t=0.3,
-        clamping_fn="relu",
+        link="relu",
         ci_config=CIConfig("numerical", "interval", "trapezoidal", 37),
         sampling_config=SamplingConfig(mode="thinning"),
     )
@@ -79,7 +86,7 @@ def test_direct_model_round_trips_with_non_parameter_settings(tmp_path):
     assert type(loaded) is type(model)
     assert loaded.ci_config == model.ci_config
     assert loaded.sampling_config == model.sampling_config
-    assert loaded._init_args["clamping_fn"] == "relu"
+    assert loaded._init_args["link"] == "relu"
     with torch.no_grad():
         assert torch.equal(loaded.likelihood(_batch()), model.likelihood(_batch()))
 
@@ -112,7 +119,6 @@ def registered_model():
 
     yield TmpPoisson
     MODEL_REGISTRY.pop("tmp_registered_poisson")
-    VALID_MODEL_TYPES.remove("tmp_registered_poisson")
     MODEL_ALIASES.pop("tmp_alias")
 
 
@@ -162,5 +168,3 @@ def test_model_module_registers_a_model_for_the_cli(tmp_path, monkeypatch):
         assert cfg.model_type == "tmp_cli_poisson"
     finally:
         MODEL_REGISTRY.pop("tmp_cli_poisson", None)
-        if "tmp_cli_poisson" in VALID_MODEL_TYPES:
-            VALID_MODEL_TYPES.remove("tmp_cli_poisson")

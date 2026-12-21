@@ -1,19 +1,15 @@
 """
 Full-model tests for the spline-kernel Hawkes processes.
 
-Covers ConstBaselineSplineKernelHawkesProcess and
-SplineBaselineSplineKernelHawkesProcess end-to-end (intensity, cumulative
+Covers the Hawkes processes of a constant baseline and a spline kernel and of a spline baseline and
+a spline kernel end-to-end (intensity, cumulative
 intensity, likelihood, gradients, and terminating mode).
 """
 
 import pytest
 import torch
-from helpers import DEVICE
+from helpers import DEVICE, hawkes, transformer_model
 
-from torchpp.tpp.hawkes import (
-    ConstBaselineSplineKernelHawkesProcess,
-    SplineBaselineSplineKernelHawkesProcess,
-)
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData
 
 
@@ -51,17 +47,19 @@ def test_data():
 
 @pytest.fixture
 def model():
-    """Create a ConstBaselineSplineKernelHawkesProcess."""
+    """A constant baseline and a spline kernel."""
     torch.manual_seed(SEED)
-    return ConstBaselineSplineKernelHawkesProcess(D=D, kernel_num_knots=NUM_KNOTS, kernel_delta_t=DELTA_T, seed=SEED).to(DEVICE)
+    return hawkes(D, "const", "spline", kernel_num_knots=NUM_KNOTS, kernel_delta_t=DELTA_T, seed=SEED).to(DEVICE)
 
 
 @pytest.fixture
 def spline_spline_model():
-    """Create a SplineBaselineSplineKernelHawkesProcess."""
+    """A spline baseline and a spline kernel."""
     torch.manual_seed(SEED)
-    return SplineBaselineSplineKernelHawkesProcess(
-        D=D,
+    return hawkes(
+        D,
+        "spline",
+        "spline",
         baseline_num_knots=NUM_KNOTS,
         kernel_num_knots=NUM_KNOTS,
         baseline_delta_t=DELTA_T,
@@ -76,7 +74,7 @@ def spline_spline_model():
 
 
 class TestSplineKernelModel:
-    """Test the full ConstBaselineSplineKernelHawkesProcess."""
+    """Test the full Hawkes process of a constant baseline and a spline kernel."""
 
     def test_model_intensity_shape(self, model, test_data):
         """Full model intensity should return (B, D)."""
@@ -126,7 +124,7 @@ class TestSplineKernelModel:
         assert model.kernel.log_h_knots.grad.abs().sum() > 0
 
     def test_spline_spline_model(self, spline_spline_model, test_data):
-        """SplineBaselineSplineKernelHawkesProcess should work end-to-end."""
+        """A spline baseline with a spline kernel should work end-to-end."""
         ts = test_data["batch_multi"]
         T = torch.tensor([4.0, 3.5], dtype=torch.float64).to(DEVICE)
         ll = spline_spline_model.likelihood(ts, T, log=True)
@@ -135,8 +133,8 @@ class TestSplineKernelModel:
 
     def test_terminating_model(self, test_data):
         """Terminating model should work correctly."""
-        model = ConstBaselineSplineKernelHawkesProcess(
-            D=D, kernel_num_knots=NUM_KNOTS, kernel_delta_t=DELTA_T, seed=SEED, terminating=True
+        model = hawkes(
+            D, "const", "spline", kernel_num_knots=NUM_KNOTS, kernel_delta_t=DELTA_T, seed=SEED, terminating=True
         ).to(DEVICE)
         # Use data where each type occurs at most once (valid for terminating mode)
         seq1 = MVEventData(
@@ -155,3 +153,18 @@ class TestSplineKernelModel:
         ll = model.likelihood(ts, T, log=True)
         assert ll.shape == (2,)
         assert torch.isfinite(ll).all()
+
+
+def test_spline_smoothness_penalty_uses_the_scaled_history():
+    """With ``time_scale != 1`` the penalty is taken on the knot heights the likelihood uses."""
+    from torchpp.utils.event_data import BatchedMVEventData, MVEventData
+
+    model = transformer_model("spline", 2, time_scale=100.0, smoothness_reg=1.0, seed=0).eval()
+    seq = MVEventData(torch.tensor([20.0, 80.0, 200.0, 230.0]), torch.tensor([0, 1, 0, 1]), T_obs=250.0)
+    batch = BatchedMVEventData.from_sequences([seq])
+    with torch.no_grad():
+        got = model.regularization(batch)
+        want = model.head.regularization(model._full_params(model._scaled_ts(batch)))
+        native = model.head.regularization(model._full_params(batch))
+    assert not torch.allclose(want, native)
+    torch.testing.assert_close(got, want)

@@ -24,12 +24,12 @@ from __future__ import annotations
 import pytest
 import torch
 
-from helpers import create_model, DEVICE
+from helpers import create_model, DEVICE, transformer_model
 from torchpp.modules.nn.transformer import TransformerConfig
 from torchpp.modules.nn.attnhp import AttNHPEncoder
-from torchpp.tpp.neural import NeuralPoissonProcess, AttNHPProcess
+from torchpp.tpp.neural import AttNHPProcess
 from torchpp.utils.event_data import BatchedMVEventData, MVEventData, TokenRoles
-from torchpp.utils.evaluation import _build_prediction_items
+from torchpp.evaluation.next_event import _build_prediction_items
 
 
 D_PRED = 3  # predictable event types (0..2); <bos> is encoder-internal, NOT a data token
@@ -45,7 +45,7 @@ D_PRED = 3  # predictable event types (0..2); <bos> is encoder-internal, NOT a d
 def _transformer_origin_model():
     torch.manual_seed(7)
     cfg = TransformerConfig(num_event_types=D_PRED, n_layer=1, n_head=2, n_embd=16, dropout=0.0)
-    return NeuralPoissonProcess(config=cfg, seed=7, token_roles=TokenRoles(has_origin=True)).to(DEVICE)
+    return transformer_model("poisson", config=cfg, seed=7, token_roles=TokenRoles(has_origin=True)).to(DEVICE)
 
 
 def _attnhp_origin_model():
@@ -209,7 +209,7 @@ def test_no_origin_survival_starts_at_first_event():
     # [0, t₁] gap carries real mass iff T_low is NOT applied — a sharp probe of the window.
     model = create_model("neural_log_linear", seed=2)
     model.eval()
-    with model.fix_context(model._scaled_ts(batch)):
+    with model.conditioned_on(model._scaled_ts(batch)):
         T = torch.tensor([3.0], dtype=torch.float64, device=DEVICE)
         t1 = batch.time_points[:, 0]  # first event time
         ci_from0 = model._cumulative_intensity_scaled(T, model._scaled_ts(batch), T_low=None).sum()
@@ -218,7 +218,7 @@ def test_no_origin_survival_starts_at_first_event():
     assert excluded > 1e-3, "the [0, t₁] zeros-column mass must be nonzero (else the probe is vacuous)"
     # And the likelihood path uses the t₁ lower bound: recompute the scaled LL and check it
     # equals positive − Σ_d Λ_d over [t₁, T] (not over [0, T]).
-    with model.fix_context(model._scaled_ts(batch)):
+    with model.conditioned_on(model._scaled_ts(batch)):
         ll = model._likelihood_scaled(model._scaled_ts(batch), torch.tensor([3.0], dtype=torch.float64, device=DEVICE))
         pos = model._event_log_intensity_sum(model._scaled_ts(batch))
         ll_from_t1 = pos - ci_from_t1
@@ -283,7 +283,7 @@ def test_origin_first_real_event_is_scored_and_survival_from_zero():
     assert int(scored.sum()) == int(batch.event_mask.sum()), "all real (predictable) events scored"
 
     # has_origin uses no T_low: the survival integrates from 0.
-    with model.fix_context(model._scaled_ts(batch)):
+    with model.conditioned_on(model._scaled_ts(batch)):
         T = batch.T_obs.to(torch.float64)
         ci = model._cumulative_intensity_scaled(T, model._scaled_ts(batch), T_low=None)
     assert torch.isfinite(ci).all() and (ci >= 0).all()

@@ -1,0 +1,6 @@
+# Unmarked benchmark (Add-Thin / EdiTPP / EventFlow); see torchpp/data/unmarked_data.py.
+# split_protocol: addthin (Add-Thin, EventFlow) | editpp (EdiTPP, length-stratified)
+dataset_type: unmarked
+dataset:
+  dataset_name: yelp_airport
+  split_protocol: addthin

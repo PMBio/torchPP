@@ -1,0 +1,5 @@
+# Cox-type Poisson process — constant rate per type scaled by exp(x . beta) for static covariates x.
+# Name the covariates of your data under arch.covariates.fields, e.g.
+#   arch: {covariates: {fields: [{name: age, kind: numeric}, {name: sex, kind: categorical, num_categories: 2}]}}
+model_type: cov_poisson
+training_preset: classical   # training/classical.yaml (overridden by -c training/... and training.*=...)

@@ -11,43 +11,211 @@ from dataclasses import replace
 
 import torch
 
-from torchpp.training.config import VALID_MODEL_TYPES
+from torchpp.training.registry import MODEL_REGISTRY
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData
+from torchpp.modules.covariates import CovariateEncoder, CovariateField
 from torchpp.tpp.baseline import (
+    CovariatePoissonProcess,
     PoissonProcess,
     LogLinearPoissonProcess,
     SplinePoissonProcess,
     PiecewisePoissonProcess,
 )
-from torchpp.tpp.hawkes import (
-    ConstBaselineExpKernelHawkesProcess,
-    LogLinearBaselineExpKernelHawkesProcess,
-    SplineBaselineExpKernelHawkesProcess,
-    PiecewiseBaselineExpKernelHawkesProcess,
-    InhibitiveConstBaselineExpKernelHawkesProcess,
-    InhibitiveSplineBaselineExpKernelHawkesProcess,
-    InhibitiveSplineBaselineSplineKernelHawkesProcess,
-    ConstBaselineSplineKernelHawkesProcess,
-    ConstBaselinePiecewiseKernelHawkesProcess,
-    SplineBaselineSplineKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPSplineKernelHawkesProcess,
-)
+from torchpp.tpp.base_tpp import CIConfig
+from torchpp.tpp.hawkes import HawkesProcess
 from torchpp.tpp.neural import (
-    NeuralPoissonProcess,
-    NeuralLogLinearProcess,
-    NeuralSplineProcess,
-    NeuralPiecewiseConstantProcess,
-    THPProcess,
-    SAHPProcess,
-    IntensityFreeProcess,
-    NHPProcess,
+    ANHNProcess,
     AttNHPProcess,
-    NeuralMLPProcess,
+    IntensityFreeProcess,
+    NeuralTPP,
+    QuantileTPP,
 )
+from torchpp.modules.covariates import CovariateBaseline
+from torchpp.modules.intensity import (
+    ConstantBaselineModule,
+    ExpKernelModule,
+    LogLinearBaselineModule,
+    MLPKernelModule,
+    MLPSplineKernelModule,
+    PiecewiseConstantBaselineModule,
+    PiecewiseConstantKernelModule,
+    SplineBaselineModule,
+    SplineKernelModule,
+)
+from torchpp.modules.nn.heads import (
+    CTLSTMHead,
+    FullyNNHead,
+    LogLinearHead,
+    MLPHead,
+    ODEHead,
+    PiecewiseConstantHead,
+    PoissonHead,
+    RMTPPHead,
+    SAHPHead,
+    SplineHead,
+    THPHead,
+)
+from torchpp.modules.nn.transformer import TransformerEncoder
+from torchpp.modules.nn.s2p2 import S2P2Head
+from torchpp.utils.seeding import seeded_init
+from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.point_set_diffusion import PointSetDiffusion
+from torchpp.tpp.edit_tpp import EditTPP
+from torchpp.tpp.eventflow import EventFlow
+from torchpp.tpp.diffusion_tpp import DiffusionTPP
+from torchpp.tpp.ufm_tpp import UFMTPP
 from torchpp.modules.nn.transformer import TransformerConfig
-from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder
+from torchpp.modules.nn.encoder import GRUEncoder, ContTimeLSTMEncoder, ODEEncoder
+from torchpp.modules.nn.s2p2 import S2P2Encoder
+from torchpp.modules.nn.sequence_encoders import LocalAttentionEncoder, MambaEncoder
+from torchpp.modules.nn.anhn import ANHNEncoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
+
+
+# =============================================================================
+# Model composition
+# =============================================================================
+# A named Hawkes or neural model is a pairing of modules; these build the pairings the tests use
+# (the registry's builders in torchpp.training.registry make the same ones from a model_type).
+
+
+def hawkes(
+    D: int,
+    baseline: str = "const",
+    kernel: str = "exp",
+    *,
+    link=None,
+    seed=None,
+    terminating: bool = False,
+    time_scale: float = 1.0,
+    token_roles=None,
+    ci_config=None,
+    sampling_config=None,
+    dataset_stats=None,
+    baseline_params=None,
+    kernel_params=None,
+    baseline_num_knots=None,
+    baseline_delta_t=None,
+    kernel_num_knots=None,
+    kernel_delta_t=None,
+    covariates=None,
+    kernel_emb_dim: int = 32,
+    kernel_time_emb_dim: int = 32,
+    kernel_n_hidden: int = 64,
+    kernel_n_layers: int = 2,
+) -> HawkesProcess:
+    """A :class:`HawkesProcess` of ``baseline`` (``const``, ``loglinear``, ``spline``, ``piecewise``, ``cov_const``)
+    and ``kernel`` (``exp``, ``spline``, ``piecewise``, ``mlp``, ``mlpspline``).
+
+    The kernel module is seeded one after the baseline; with a ``link`` the kernels are signed and the
+    baseline is positive only for ``relu``. A neural kernel is integrated per interval by default."""
+    kseed = None if seed is None else seed + 1
+    base_ok = link is None or link.lower() == "relu"
+    kern_ok = link is None
+    if baseline in ("const", "cov_const"):
+        base = ConstantBaselineModule(D, baseline_params, seed=seed, constrained=base_ok, dataset_stats=dataset_stats)
+        if baseline == "cov_const":
+            base = CovariateBaseline(base, covariates)
+    elif baseline == "loglinear":
+        base = LogLinearBaselineModule(baseline_params, D, seed, dataset_stats=dataset_stats)
+    elif baseline in ("spline", "piecewise"):
+        cls = SplineBaselineModule if baseline == "spline" else PiecewiseConstantBaselineModule
+        extra = {"constrained": base_ok} if baseline == "spline" else {}
+        base = cls(
+            D, num_knots=baseline_num_knots, delta_t=baseline_delta_t, params=baseline_params, seed=seed,
+            dataset_stats=dataset_stats, **extra,
+        )
+    else:
+        raise ValueError(baseline)
+    if kernel == "exp":
+        kern = ExpKernelModule(D, kernel_params, kseed, constrained=kern_ok, dataset_stats=dataset_stats)
+    elif kernel in ("spline", "piecewise"):
+        cls = SplineKernelModule if kernel == "spline" else PiecewiseConstantKernelModule
+        kern = cls(
+            D, num_knots=kernel_num_knots, delta_t=kernel_delta_t, params=kernel_params, seed=kseed,
+            constrained=kern_ok, dataset_stats=dataset_stats,
+        )
+    elif kernel == "mlp":
+        kern = MLPKernelModule(
+            D, emb_dim=kernel_emb_dim, time_embd_dim=kernel_time_emb_dim, n_hidden=kernel_n_hidden,
+            n_mlp_layers=kernel_n_layers, seed=kseed,
+        )
+    elif kernel == "mlpspline":
+        kern = MLPSplineKernelModule(
+            D, num_knots=kernel_num_knots, delta_t=kernel_delta_t, emb_dim=kernel_emb_dim, n_hidden=kernel_n_hidden,
+            n_mlp_layers=kernel_n_layers, seed=kseed,
+        )
+    else:
+        raise ValueError(kernel)
+    if ci_config is None and kernel in ("mlp", "mlpspline"):
+        ci_config = CIConfig("numerical", "interval", "mc_trapezoidal", n_points=100)
+    return HawkesProcess(
+        base, kern, D, link=link, seed=seed, terminating=terminating, time_scale=time_scale,
+        token_roles=token_roles, ci_config=ci_config, sampling_config=sampling_config,
+    )
+
+
+def const_exp_hawkes(D: int, **kw) -> HawkesProcess:
+    """Constant baseline and exponential kernel, the ``const_exp_hawkes`` model."""
+    return hawkes(D, "const", "exp", **kw)
+
+
+def transformer_model(head: str, D=None, config=None, *, seed=None, token_roles=None, **kw) -> NeuralTPP:
+    """A :class:`NeuralTPP` of the shared transformer encoder and an intensity head, weights drawn under ``seed``.
+
+    ``head`` is ``poisson``, ``log_linear``, ``spline``, ``piecewise_constant``, ``mlp``, ``thp`` or ``sahp``; the
+    options of the head (``num_bins``, ``knot_gaps``, ``t_max``, ``smoothness_reg``, ``n_hidden``, ``n_layers``,
+    ``time_emb_dim``) are keywords. The other keywords go to the model.
+    """
+    if config is None:
+        config = TransformerConfig(num_event_types=D)
+    head_keys = {"num_bins", "knot_gaps", "t_max", "smoothness_reg", "n_hidden", "n_layers", "time_emb_dim"}
+    head_kw = {k: kw.pop(k) for k in list(kw) if k in head_keys}
+    makers = {
+        "poisson": PoissonHead,
+        "log_linear": LogLinearHead,
+        "spline": SplineHead,
+        "piecewise_constant": PiecewiseConstantHead,
+        "mlp": MLPHead,
+        "thp": THPHead,
+        "sahp": SAHPHead,
+    }
+    with seeded_init(seed):  # encoder before head: the order of the draws defines the weights
+        encoder = TransformerEncoder(config, has_origin=token_roles is not None and token_roles.has_origin)
+        model = NeuralTPP(
+            encoder, makers[head](config.n_embd, config.num_event_types, **head_kw), seed=seed, token_roles=token_roles,
+            **kw,
+        )
+    return model
+
+
+def encoder_model(encoder, head: str = "thp", *, seed=None, **kw) -> NeuralTPP:
+    """A :class:`NeuralTPP` of ``encoder`` and the intensity head of a published model, sized from the encoder.
+
+    ``head`` is ``thp`` (also the head of the Mamba and local-attention encoders), ``rmtpp``, ``fullynn``,
+    ``nhp`` (continuous-time LSTM), ``odetpp`` or ``s2p2``. ``w_init``, ``n_hidden``, ``readout``,
+    ``readout_hidden`` and ``bias`` are options of the head; the other keywords go to the model. The head draws its weights
+    under ``seed``.
+    """
+    D = encoder.num_event_types
+    head_keys = {"w_init", "n_hidden", "readout", "readout_hidden", "bias"}
+    head_kw = {k: kw.pop(k) for k in list(kw) if k in head_keys}
+    with seeded_init(seed):
+        if head == "thp":
+            h = THPHead(encoder.n_embd, D)
+        elif head == "rmtpp":
+            h = RMTPPHead(encoder.n_embd, D, **head_kw)
+        elif head == "fullynn":
+            h = FullyNNHead(encoder.n_embd, D, **head_kw)
+        elif head == "nhp":
+            h = CTLSTMHead(encoder.hidden_dim, D)
+        elif head == "odetpp":
+            h = ODEHead(encoder.hidden_dim, D, **head_kw)
+        elif head == "s2p2":
+            h = S2P2Head(encoder.n_embd, encoder.hidden_dim, D, **head_kw)
+        else:
+            raise ValueError(head)
+        return NeuralTPP(encoder, h, seed=seed, **kw)
 
 
 # =============================================================================
@@ -102,10 +270,18 @@ _CI_METHOD_FORCED_MODEL_TYPES = {
 # Model matrix
 # =============================================================================
 
-# Single source of truth: the full matrix is exactly VALID_MODEL_TYPES, so any
-# model added to the registry is automatically exercised (``_BUILDERS`` below must
-# grow a matching entry — importing this module fails on a missing type).
-MODEL_TYPES = list(VALID_MODEL_TYPES)
+# Generative family (``GenerativeTPP``): unmarked (D = 1), no likelihood, intensity or
+# per-event density; trained through ``loss`` and evaluated on samples. The generic fans
+# below (likelihood, density, CI and termination contracts, the registry smoke test) assume
+# an autoregressive model and an event-type count D = 3, so they run over MODEL_TYPES, which
+# leaves this family out. Its tests are tests/unit/tpp/test_{add_thin,eventflow,edit_tpp,point_set_diffusion,ufm_tpp,diffusion_tpp}.py
+# and tests/models/test_generative_models.py.
+GENERATIVE_MODEL_TYPES = {"add_thin", "eventflow", "edit_tpp", "point_set_diffusion", "ufm_tpp", "diffusion_tpp"}
+
+# The full registry minus the generative family. Any other model added to the registry is
+# automatically exercised (``_BUILDERS`` below must grow a matching entry for every registered
+# type, generative ones included; importing this module fails on a missing type).
+MODEL_TYPES = [m for m in MODEL_REGISTRY if m not in GENERATIVE_MODEL_TYPES]
 
 # Contract archetypes: a representative model per distinct base-class branch.
 # Relation/shape contracts run over THIS set instead of the full model fan;
@@ -131,6 +307,11 @@ ARCHETYPES = [
     "neural_log_linear",
 ]
 
+# Further models that run through the archetype contract suites (the ``archetype`` fixture) but not
+# through the number-preservation snapshot, which is frozen over ``ARCHETYPES``.
+#   quantile_tpp -> density-based; spline quantile function (closed-form inverse) x mark head
+EXTRA_CONTRACT_MODEL_TYPES = ["quantile_tpp"]
+
 # ---------------------------------------------------------------------------
 # Numerical-property families (per-model NUMERICAL tests in tests/models/ use
 # these to skip ill-posed cases). Relation/shape contracts are universal and do
@@ -151,12 +332,16 @@ STEP_INTENSITY_MODEL_TYPES = {
 # marginal mass / CDF boundary (closed-form quantities are correct).
 HEAVY_TAIL_DENSITY_MODEL_TYPES = {
     "intensity_free",
+    "quantile_tpp",
+    "cov_intensity_free",
 }
 
 # No genuine per-type intensities (IntensityFree = shared hazard * p(d|H)), so
 # the partial-termination "CDF -> 1" invariant is ill-posed.
 NO_PER_TYPE_INTENSITY_MODEL_TYPES = {
     "intensity_free",
+    "quantile_tpp",
+    "cov_intensity_free",
 }
 
 # Defective inter-event density at random init: the active-type intensity decays
@@ -171,6 +356,7 @@ DEFECTIVE_CDF_MODEL_TYPES = {
 # far before T=1e6 — finiteness at extreme T is mathematically unsatisfiable.
 DIVERGENT_INTENSITY_MODEL_TYPES = {
     "neural_log_linear",
+    "rmtpp",
 }
 
 # Heads whose parameters ARE the rate (no exp remapping of column 0): the zeros
@@ -215,6 +401,20 @@ def _tiny_transformer(d):
 
 
 # Small test configurations per model_type: (d, seed, terminating) -> model.
+def _cov_encoder() -> CovariateEncoder:
+    """Encoder of the covariate-aware test models (one numeric and one 3-level categorical covariate)."""
+    return CovariateEncoder([CovariateField("x", "numeric"), CovariateField("g", "categorical", num_categories=3)])
+
+
+_SPLINE_BASE = dict(baseline_num_knots=SPLINE_K, baseline_delta_t=SPLINE_DELTA_T)
+_SPLINE_KERNEL = dict(kernel_num_knots=SPLINE_K, kernel_delta_t=SPLINE_DELTA_T)
+_MLP_KERNEL = dict(baseline_num_knots=4, baseline_delta_t=0.2, kernel_emb_dim=8, kernel_n_hidden=16, kernel_n_layers=1)
+
+
+def _gru(d, **kw):
+    return GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0, **kw)
+
+
 _BUILDERS = {
     "poisson": lambda d, s, t: PoissonProcess(D=d, seed=s, terminating=t),
     "loglinear_poisson": lambda d, s, t: LogLinearPoissonProcess(D=d, seed=s, terminating=t),
@@ -224,87 +424,94 @@ _BUILDERS = {
     "piecewise_poisson": lambda d, s, t: PiecewisePoissonProcess(
         d, baseline_num_knots=SPLINE_K, baseline_delta_t=SPLINE_DELTA_T, seed=s, terminating=t
     ),
-    "const_exp_hawkes": lambda d, s, t: ConstBaselineExpKernelHawkesProcess(D=d, seed=s, terminating=t),
-    "loglinear_exp_hawkes": lambda d, s, t: LogLinearBaselineExpKernelHawkesProcess(D=d, seed=s, terminating=t),
-    "spline_exp_hawkes": lambda d, s, t: SplineBaselineExpKernelHawkesProcess(
-        D=d, baseline_num_knots=SPLINE_K, baseline_delta_t=SPLINE_DELTA_T, seed=s, terminating=t
+    "const_exp_hawkes": lambda d, s, t: hawkes(d, "const", "exp", seed=s, terminating=t),
+    "loglinear_exp_hawkes": lambda d, s, t: hawkes(d, "loglinear", "exp", seed=s, terminating=t),
+    "spline_exp_hawkes": lambda d, s, t: hawkes(d, "spline", "exp", **_SPLINE_BASE, seed=s, terminating=t),
+    "piecewise_exp_hawkes": lambda d, s, t: hawkes(d, "piecewise", "exp", **_SPLINE_BASE, seed=s, terminating=t),
+    "const_spline_hawkes": lambda d, s, t: hawkes(d, "const", "spline", **_SPLINE_KERNEL, seed=s, terminating=t),
+    "const_piecewise_hawkes": lambda d, s, t: hawkes(d, "const", "piecewise", **_SPLINE_KERNEL, seed=s, terminating=t),
+    "spline_spline_hawkes": lambda d, s, t: hawkes(
+        d, "spline", "spline", **_SPLINE_BASE, **_SPLINE_KERNEL, seed=s, terminating=t
     ),
-    "piecewise_exp_hawkes": lambda d, s, t: PiecewiseBaselineExpKernelHawkesProcess(
-        D=d, baseline_num_knots=SPLINE_K, baseline_delta_t=SPLINE_DELTA_T, seed=s, terminating=t
+    "inhibitive_const_exp_hawkes": lambda d, s, t: hawkes(d, "const", "exp", link="softplus", seed=s, terminating=t),
+    "inhibitive_spline_exp_hawkes": lambda d, s, t: hawkes(
+        d, "spline", "exp", **_SPLINE_BASE, link="softplus", seed=s, terminating=t
     ),
-    "const_spline_hawkes": lambda d, s, t: ConstBaselineSplineKernelHawkesProcess(
-        D=d, kernel_num_knots=SPLINE_K, kernel_delta_t=SPLINE_DELTA_T, seed=s, terminating=t
+    "inhibitive_spline_spline_hawkes": lambda d, s, t: hawkes(
+        d, "spline", "spline", **_SPLINE_BASE, **_SPLINE_KERNEL, link="softplus", seed=s, terminating=t
     ),
-    "const_piecewise_hawkes": lambda d, s, t: ConstBaselinePiecewiseKernelHawkesProcess(
-        D=d, kernel_num_knots=SPLINE_K, kernel_delta_t=SPLINE_DELTA_T, seed=s, terminating=t
+    "inhibitive_spline_mlp_hawkes": lambda d, s, t: hawkes(
+        d, "spline", "mlp", **_MLP_KERNEL, kernel_time_emb_dim=8, link="softplus", seed=s, terminating=t
     ),
-    "spline_spline_hawkes": lambda d, s, t: SplineBaselineSplineKernelHawkesProcess(
-        D=d,
-        baseline_num_knots=SPLINE_K,
-        kernel_num_knots=SPLINE_K,
-        baseline_delta_t=SPLINE_DELTA_T,
-        kernel_delta_t=SPLINE_DELTA_T,
-        seed=s,
-        terminating=t,
+    "inhibitive_spline_mlpspline_hawkes": lambda d, s, t: hawkes(
+        d, "spline", "mlpspline", **_MLP_KERNEL, kernel_num_knots=4, kernel_delta_t=0.2, link="softplus",
+        seed=s, terminating=t,
     ),
-    "inhibitive_const_exp_hawkes": lambda d, s, t: InhibitiveConstBaselineExpKernelHawkesProcess(
-        D=d, seed=s, terminating=t
+    "neural_poisson": lambda d, s, t: transformer_model("poisson", config=_tiny_transformer(d), terminating=t, seed=s),
+    "neural_log_linear": lambda d, s, t: transformer_model("log_linear", config=_tiny_transformer(d), terminating=t, seed=s),
+    "neural_spline": lambda d, s, t: transformer_model(
+        "spline", config=_tiny_transformer(d), num_bins=5, t_max=4.0, terminating=t, seed=s
     ),
-    "inhibitive_spline_exp_hawkes": lambda d, s, t: InhibitiveSplineBaselineExpKernelHawkesProcess(
-        D=d, baseline_num_knots=SPLINE_K, baseline_delta_t=SPLINE_DELTA_T, seed=s, terminating=t
+    "neural_mlp": lambda d, s, t: transformer_model("mlp", config=_tiny_transformer(d), terminating=t, seed=s),
+    "neural_piecewise_constant": lambda d, s, t: transformer_model(
+        "piecewise_constant", config=_tiny_transformer(d), num_bins=5, t_max=4.0, terminating=t, seed=s
     ),
-    "inhibitive_spline_spline_hawkes": lambda d, s, t: InhibitiveSplineBaselineSplineKernelHawkesProcess(
-        D=d,
-        baseline_num_knots=SPLINE_K,
-        kernel_num_knots=SPLINE_K,
-        baseline_delta_t=SPLINE_DELTA_T,
-        kernel_delta_t=SPLINE_DELTA_T,
-        seed=s,
-        terminating=t,
-    ),
-    "inhibitive_spline_mlp_hawkes": lambda d, s, t: InhibitiveSplineBaselineMLPKernelHawkesProcess(
-        D=d,
-        baseline_num_knots=4,
-        baseline_delta_t=0.2,
-        seed=s,
-        terminating=t,
-        kernel_emb_dim=8,
-        kernel_time_emb_dim=8,
-        kernel_n_hidden=16,
-        kernel_n_layers=1,
-    ),
-    "inhibitive_spline_mlpspline_hawkes": lambda d, s, t: InhibitiveSplineBaselineMLPSplineKernelHawkesProcess(
-        D=d,
-        baseline_num_knots=4,
-        baseline_delta_t=0.2,
-        kernel_num_knots=4,
-        kernel_delta_t=0.2,
-        seed=s,
-        terminating=t,
-        kernel_emb_dim=8,
-        kernel_n_hidden=16,
-        kernel_n_layers=1,
-    ),
-    "neural_poisson": lambda d, s, t: NeuralPoissonProcess(config=_tiny_transformer(d), terminating=t, seed=s),
-    "neural_log_linear": lambda d, s, t: NeuralLogLinearProcess(config=_tiny_transformer(d), terminating=t, seed=s),
-    "neural_spline": lambda d, s, t: NeuralSplineProcess(
-        config=_tiny_transformer(d), num_bins=5, t_max=4.0, terminating=t, seed=s
-    ),
-    "neural_mlp": lambda d, s, t: NeuralMLPProcess(config=_tiny_transformer(d), terminating=t, seed=s),
-    "neural_piecewise_constant": lambda d, s, t: NeuralPiecewiseConstantProcess(
-        config=_tiny_transformer(d), num_bins=5, t_max=4.0, terminating=t, seed=s
-    ),
-    "thp": lambda d, s, t: THPProcess(config=_tiny_transformer(d), terminating=t, seed=s),
-    "sahp": lambda d, s, t: SAHPProcess(config=_tiny_transformer(d), terminating=t, seed=s),
-    "intensity_free": lambda d, s, t: IntensityFreeProcess(
-        GRUEncoder(num_event_types=d, n_embd=16, num_layers=1, dropout=0.0), num_mix_components=4, terminating=t, seed=s
-    ),
-    "nhp": lambda d, s, t: NHPProcess(ContTimeLSTMEncoder(num_event_types=d, hidden_dim=16), terminating=t, seed=s),
+    "thp": lambda d, s, t: transformer_model("thp", config=_tiny_transformer(d), terminating=t, seed=s),
+    "sahp": lambda d, s, t: transformer_model("sahp", config=_tiny_transformer(d), terminating=t, seed=s),
+    "intensity_free": lambda d, s, t: IntensityFreeProcess(_gru(d), num_mix_components=4, terminating=t, seed=s),
+    "quantile_tpp": lambda d, s, t: QuantileTPP(_gru(d), num_bins=5, terminating=t, seed=s),
+    "nhp": lambda d, s, t: encoder_model(ContTimeLSTMEncoder(num_event_types=d, hidden_dim=16), "nhp", terminating=t, seed=s),
+    "rmtpp": lambda d, s, t: encoder_model(_gru(d), "rmtpp", terminating=t, seed=s),
+    "fullynn": lambda d, s, t: encoder_model(_gru(d), "fullynn", n_hidden=8, terminating=t, seed=s),
     "attnhp": lambda d, s, t: AttNHPProcess(
         AttNHPEncoder(num_event_types=d, d_model=16, d_time=8, n_layers=1, n_head=2), terminating=t, seed=s
     ),
+    "odetpp": lambda d, s, t: encoder_model(
+        ODEEncoder(num_event_types=d, hidden_dim=8, func_hidden=16, max_steps=8), "odetpp", terminating=t, seed=s
+    ),
+    "s2p2": lambda d, s, t: encoder_model(
+        S2P2Encoder(num_event_types=d, hidden_dim=8, state_dim=8, n_layers=2), "s2p2", terminating=t, seed=s
+    ),
+    "mamba_hawkes": lambda d, s, t: encoder_model(
+        MambaEncoder(num_event_types=d, n_embd=16, n_layers=2, d_state=4), "thp", terminating=t, seed=s
+    ),
+    "local_thp": lambda d, s, t: encoder_model(
+        LocalAttentionEncoder(num_event_types=d, n_embd=16, n_layers=2, n_heads=2, window=3), "thp",
+        terminating=t, seed=s,
+    ),
+    "anhn": lambda d, s, t: ANHNProcess(ANHNEncoder(num_event_types=d, hidden_dim=8), terminating=t, seed=s),
+    "cov_rmtpp": lambda d, s, t: encoder_model(_gru(d, covariates=_cov_encoder()), "rmtpp", terminating=t, seed=s),
+    "cov_intensity_free": lambda d, s, t: IntensityFreeProcess(
+        _gru(d, covariates=_cov_encoder()), num_mix_components=4, terminating=t, seed=s,
+    ),
+    "cov_poisson": lambda d, s, t: CovariatePoissonProcess(D=d, covariates=_cov_encoder(), seed=s, terminating=t),
+    "cov_const_exp_hawkes": lambda d, s, t: hawkes(d, "cov_const", "exp", covariates=_cov_encoder(), seed=s, terminating=t),
+    # Generative family: unmarked, so ``d`` is ignored (D = 1); small networks.
+    "add_thin": lambda d, s, t: AddThin(
+        max_time=10.0, n_max=8, steps=4, hidden_dims=16, encoder_layer=1, mix_components=2, seed=s, terminating=t
+    ),
+    "eventflow": lambda d, s, t: EventFlow(
+        t_max=10.0, n_max=8, d_model=16, d_ff=32, n_heads=2, n_layers=2, dropout=0.0, num_steps=3,
+        seed=s, terminating=t,
+    ),
+    "edit_tpp": lambda d, s, t: EditTPP(
+        T=10.0, max_len=8, hidden_size=16, num_layers=1, num_heads=2, n_ins_bins=8, n_sub_bins=8,
+        num_steps=3, seed=s, terminating=t,
+    ),
+    "point_set_diffusion": lambda d, s, t: PointSetDiffusion(
+        max_time=10.0, n_max=8, mean_count=6.0, steps=4, hidden_dims=16, encoder_layers=1, n_heads=2, ff_dims=32,
+        mix_components=2, seed=s, terminating=t,
+    ),
+    # Marked: honours ``d``.
+    "ufm_tpp": lambda d, s, t: UFMTPP(
+        num_event_types=d, n_forecast=4, steps=3, embed_dim=8, hidden_size=16, denoiser_width=16, denoiser_layers=2,
+        seed=s, terminating=t,
+    ),
+    "diffusion_tpp": lambda d, s, t: DiffusionTPP(
+        num_event_types=d, n_forecast=3, hidden_size=8, generation_steps=3, seed=s, terminating=t,
+    ),
 }
-assert set(_BUILDERS) == set(VALID_MODEL_TYPES), sorted(set(VALID_MODEL_TYPES) ^ set(_BUILDERS))
+assert set(_BUILDERS) == set(MODEL_REGISTRY), sorted(set(MODEL_REGISTRY) ^ set(_BUILDERS))
 
 
 def create_model(model_type: str, d: int = D, seed: int = SEED, terminating: bool = False):

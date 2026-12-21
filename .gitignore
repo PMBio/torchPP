@@ -39,3 +39,6 @@ profiler_logs/
 
 # Jupyter
 .ipynb_checkpoints/
+site/
+.cache/
+notebooks_executed/

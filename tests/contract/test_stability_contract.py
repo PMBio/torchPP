@@ -4,7 +4,7 @@ These are relation/shape/API contracts that take the same code path for every
 model, so they fan over the ARCHETYPE set.
 
 Note: ``evaluate_at_time`` is no longer a model method — it lives in
-:mod:`torchpp.utils.evaluation` as a free function, so it is exercised through
+:mod:`torchpp.evaluation.next_event` as a free function, so it is exercised through
 the evaluation/pipeline tests rather than here.
 """
 
@@ -15,7 +15,7 @@ from torchpp.utils.event_data import BatchedMVEventData
 
 # transform_params is ill-posed for neural models (history-dependent params);
 # among the archetypes these are the neural backends.
-NEURAL_ARCHETYPES = {"nhp", "intensity_free", "neural_log_linear"}
+NEURAL_ARCHETYPES = {"nhp", "intensity_free", "quantile_tpp", "neural_log_linear"}
 
 
 class TestParameterTransformation:

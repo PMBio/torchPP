@@ -66,7 +66,7 @@ def test_float32_times_collapse_jitter():
 def test_model_sees_nonzero_gaps_in_float64():
     """A history-dependent closed-form model gets a finite likelihood on float64
     near-tie data (no log(0) from a collapsed Δt)."""
-    from torchpp.tpp.hawkes import SplineBaselineSplineKernelHawkesProcess
+    from helpers import hawkes
 
     seq = MVEventData(
         time_points=torch.tensor(_NEAR_TIE_TIMES, dtype=torch.float64),
@@ -74,8 +74,8 @@ def test_model_sees_nonzero_gaps_in_float64():
         T_obs=_T_OBS,
     )
     batch = BatchedMVEventData(mv_events=[seq])
-    model = SplineBaselineSplineKernelHawkesProcess(
-        D=3, baseline_num_knots=5, kernel_num_knots=5,
+    model = hawkes(
+        3, "spline", "spline", baseline_num_knots=5, kernel_num_knots=5,
         baseline_delta_t=1.0, kernel_delta_t=1.0, seed=0,
     )
     ll = model.likelihood(batch)

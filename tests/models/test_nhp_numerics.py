@@ -7,17 +7,17 @@ no-ops on well-behaved inputs:
   maps +inf to the largest float, which causes ``inf - inf`` in the decay
   ``c_bar + (c - c_bar)·exp(-δ·Δt)``).
 - ``ScaledSoftplus``: ``log_beta`` is lower-bounded so ``1/beta`` cannot overflow.
-- ``NHPProcess``: the intensity is clamped to a finite max before log / CI.
+- the NHP model: the intensity is clamped to a finite max before log / CI.
 """
 
 from __future__ import annotations
 
 import torch
 
+from helpers import encoder_model
 import torchpp.modules.nn.encoder as encoder_mod
-import torchpp.tpp.neural as neural_mod
+import torchpp.modules.nn.heads as heads_mod
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder
-from torchpp.tpp.neural import NHPProcess
 from torchpp.utils.event_data import BatchedMVEventData
 
 
@@ -33,14 +33,14 @@ def _extreme_batch(D=5, L=316):
 def _build_nhp(D=5, hidden=16, seed=0, weight_scale=1.0, log_beta=None):
     torch.manual_seed(seed)
     enc = ContTimeLSTMEncoder(num_event_types=D, hidden_dim=hidden).double()
-    model = NHPProcess(enc, terminating=False).double()
+    model = encoder_model(enc, "nhp", terminating=False).double()
     if weight_scale != 1.0 or log_beta is not None:
         with torch.no_grad():
             if weight_scale != 1.0:
                 for p in model.parameters():
                     p.mul_(weight_scale)
             if log_beta is not None:
-                model.softplus.log_beta.fill_(log_beta)
+                model.head.softplus.log_beta.fill_(log_beta)
     return model
 
 
@@ -83,15 +83,15 @@ def test_normal_batch_unchanged_vs_unguarded():
 
     # Disable the two tunable bounds; the log_beta clamp is an identity here
     # (log_beta = 0 > -30), so this is the unguarded computation.
-    assert model.softplus.log_beta.min().item() > -30.0
-    orig_int = neural_mod._NHP_INTENSITY_MAX
+    assert model.head.softplus.log_beta.min().item() > -30.0
+    orig_int = heads_mod._CTLSTM_INTENSITY_MAX
     orig_state = encoder_mod._CT_LSTM_STATE_BOUND
     try:
-        neural_mod._NHP_INTENSITY_MAX = float("inf")
+        heads_mod._CTLSTM_INTENSITY_MAX = float("inf")
         encoder_mod._CT_LSTM_STATE_BOUND = float("inf")
         ll_prefix = model.likelihood(batch)
     finally:
-        neural_mod._NHP_INTENSITY_MAX = orig_int
+        heads_mod._CTLSTM_INTENSITY_MAX = orig_int
         encoder_mod._CT_LSTM_STATE_BOUND = orig_state
 
     assert torch.equal(ll_fixed, ll_prefix)

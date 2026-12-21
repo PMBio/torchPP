@@ -1,0 +1,13 @@
+# THP intensity on a sliding-window (local) attention encoder: each event attends to the `window` events before it,
+# so time and memory are linear in the sequence length. Cumulative intensity is numerical (trapezoid per interval).
+model_type: local_thp
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)
+arch:
+  encoder:
+    n_embd: 32
+    n_layers: 2
+    n_heads: 4
+    window: 32
+    dropout: 0.0
+  ci:
+    n_points: 20   # trapezoid points in every inter-event interval

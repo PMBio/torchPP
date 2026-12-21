@@ -123,13 +123,11 @@ class TestNeuralSimultaneousEvents:
         seq_before = MVEventData(torch.tensor([0.2], dtype=float).to(DEVICE), torch.tensor([0], dtype=int).to(DEVICE))
         batch_before = BatchedMVEventData([seq_before.time_points], [seq_before.event_types]).to(DEVICE)
 
-        neural_model.prepare_batch(simul_batch)
-        params_at_tie = neural_model._get_params_at_time(torch.tensor([1.0]).to(DEVICE), simul_batch)
-        neural_model.clear_batch()
+        with neural_model.conditioned_on(simul_batch):
+            params_at_tie = neural_model._get_params_at_time(torch.tensor([1.0]).to(DEVICE), simul_batch)
 
-        neural_model.prepare_batch(batch_before)
-        params_before = neural_model._get_params_at_time(torch.tensor([1.0]).to(DEVICE), batch_before)
-        neural_model.clear_batch()
+        with neural_model.conditioned_on(batch_before):
+            params_before = neural_model._get_params_at_time(torch.tensor([1.0]).to(DEVICE), batch_before)
 
         assert torch.allclose(params_at_tie.float(), params_before.float(), atol=tolerances["tight"]), (
             "_get_params_at_time at tie time must equal params from pre-tie context"
@@ -147,13 +145,11 @@ class TestNeuralSimultaneousEvents:
         )
         batch_full = BatchedMVEventData([full_seq.time_points], [full_seq.event_types]).to(DEVICE)
 
-        neural_model.prepare_batch(simul_batch)
-        params_simul = neural_model._get_params_at_time(torch.tensor([1.5]).to(DEVICE), simul_batch)
-        neural_model.clear_batch()
+        with neural_model.conditioned_on(simul_batch):
+            params_simul = neural_model._get_params_at_time(torch.tensor([1.5]).to(DEVICE), simul_batch)
 
-        neural_model.prepare_batch(batch_full)
-        params_full = neural_model._get_params_at_time(torch.tensor([1.5]).to(DEVICE), batch_full)
-        neural_model.clear_batch()
+        with neural_model.conditioned_on(batch_full):
+            params_full = neural_model._get_params_at_time(torch.tensor([1.5]).to(DEVICE), batch_full)
 
         assert torch.allclose(params_simul.float(), params_full.float(), atol=tolerances["tight"]), (
             "_get_params_at_time after tie must use context from last tied event"
@@ -164,36 +160,34 @@ class TestNeuralSimultaneousEvents:
     def test_interval_ci_zero_width(self, neural_model, test_data):
         """_interval_ci over a zero-width interval [t, t] must be exactly zero."""
         simul_batch = test_data["simul_batch"]
-        neural_model.prepare_batch(simul_batch)
+        with neural_model.conditioned_on(simul_batch):
 
-        # Grab prior params (column 0 of full_params) for a single batch item
-        full = neural_model._cached_full_params
-        params = full[:1, 0, ...]  # (1, ...) — prior row
+            # Grab prior params (column 0 of full_params) for a single batch item
+            full = neural_model._full_params_cached(simul_batch)
+            params = full[:1, 0, ...]  # (1, ...) — prior row
 
-        t_tie = torch.tensor([1.0]).to(DEVICE)
-        t_lo = t_tie.unsqueeze(1).expand(1, D)  # (1, D)
-        t_hi = t_lo.clone()  # (1, D) — same as t_lo → zero-width
+            t_tie = torch.tensor([1.0]).to(DEVICE)
+            t_lo = t_tie.unsqueeze(1).expand(1, D)  # (1, D)
+            t_hi = t_lo.clone()  # (1, D) — same as t_lo → zero-width
 
-        ci = neural_model._interval_ci_from_params(params, t_lo, t_hi)
-        assert torch.all(ci == 0), f"_interval_ci over [t,t] should be zero, got {ci}"
+            ci = neural_model._interval_ci_from_params(params, t_lo, t_hi)
+            assert torch.all(ci == 0), f"_interval_ci over [t,t] should be zero, got {ci}"
 
-        neural_model.clear_batch()
 
     def test_interval_ci_non_negative(self, neural_model, test_data):
         """_interval_ci must be non-negative for any valid interval."""
         simul_batch = test_data["simul_batch"]
-        neural_model.prepare_batch(simul_batch)
+        with neural_model.conditioned_on(simul_batch):
 
-        full = neural_model._cached_full_params
-        B = full.shape[0]
-        params = full[:, 0, ...]  # col 0 (zeros dummy), (B, ...)
+            full = neural_model._full_params_cached(simul_batch)
+            B = full.shape[0]
+            params = full[:, 0, ...]  # col 0 (zeros dummy), (B, ...)
 
-        t_lo = torch.full((B, D), 0.5).to(DEVICE)
-        t_hi = torch.full((B, D), 1.5).to(DEVICE)
-        ci = neural_model._interval_ci_from_params(params, t_lo, t_hi)
+            t_lo = torch.full((B, D), 0.5).to(DEVICE)
+            t_hi = torch.full((B, D), 1.5).to(DEVICE)
+            ci = neural_model._interval_ci_from_params(params, t_lo, t_hi)
 
-        assert torch.all(ci >= 0), f"_interval_ci must be non-negative, got {ci}"
-        neural_model.clear_batch()
+            assert torch.all(ci >= 0), f"_interval_ci must be non-negative, got {ci}"
 
     # -- _full_params -------------------------------------------------------
 
@@ -236,36 +230,34 @@ class TestNeuralSimultaneousEvents:
     def test_raw_ci_with_simul_events_monotone(self, neural_model, test_data):
         """The neural global-CI oracle must be monotonically non-decreasing through a tie block."""
         simul_batch = test_data["simul_batch"]
-        neural_model.prepare_batch(simul_batch)
+        with neural_model.conditioned_on(simul_batch):
 
-        times = [0.5, 0.99, 1.0, 1.0 + 1e-5, 1.5, 2.5]
-        ci_sums = []
-        for t in times:
-            T = torch.full((1, D), t, dtype=torch.float64).to(DEVICE)
-            ci = neural_layout_ci(neural_model, T, simul_batch)
-            ci_sums.append(ci.sum().item())
+            times = [0.5, 0.99, 1.0, 1.0 + 1e-5, 1.5, 2.5]
+            ci_sums = []
+            for t in times:
+                T = torch.full((1, D), t, dtype=torch.float64).to(DEVICE)
+                ci = neural_layout_ci(neural_model, T, simul_batch)
+                ci_sums.append(ci.sum().item())
 
-        for i in range(len(ci_sums) - 1):
-            assert ci_sums[i] <= ci_sums[i + 1] + 1e-6, (
-                f"CI not monotone: CI({times[i]})={ci_sums[i]:.6f} > CI({times[i + 1]})={ci_sums[i + 1]:.6f}"
-            )
-        neural_model.clear_batch()
+            for i in range(len(ci_sums) - 1):
+                assert ci_sums[i] <= ci_sums[i + 1] + 1e-6, (
+                    f"CI not monotone: CI({times[i]})={ci_sums[i]:.6f} > CI({times[i + 1]})={ci_sums[i + 1]:.6f}"
+                )
 
     def test_raw_ci_at_simul_time_matches_before(self, neural_model, test_data, tolerances):
         """The global-CI oracle at the exact tie time should equal its value just before (no mass at a point)."""
         simul_batch = test_data["simul_batch"]
-        neural_model.prepare_batch(simul_batch)
+        with neural_model.conditioned_on(simul_batch):
 
-        T_at = torch.full((1, D), 1.0, dtype=torch.float64).to(DEVICE)
-        T_just_before = torch.full((1, D), 1.0 - 1e-7, dtype=torch.float64).to(DEVICE)
+            T_at = torch.full((1, D), 1.0, dtype=torch.float64).to(DEVICE)
+            T_just_before = torch.full((1, D), 1.0 - 1e-7, dtype=torch.float64).to(DEVICE)
 
-        ci_at = neural_layout_ci(neural_model, T_at, simul_batch).sum().item()
-        ci_before = neural_layout_ci(neural_model, T_just_before, simul_batch).sum().item()
+            ci_at = neural_layout_ci(neural_model, T_at, simul_batch).sum().item()
+            ci_before = neural_layout_ci(neural_model, T_just_before, simul_batch).sum().item()
 
-        assert abs(ci_at - ci_before) < 1e-4, (
-            f"CI should be continuous at tie time: CI(1.0)={ci_at:.8f} vs CI(1.0-ε)={ci_before:.8f}"
-        )
-        neural_model.clear_batch()
+            assert abs(ci_at - ci_before) < 1e-4, (
+                f"CI should be continuous at tie time: CI(1.0)={ci_at:.8f} vs CI(1.0-ε)={ci_before:.8f}"
+            )
 
     # -- positive term (_event_log_intensity_sum) / likelihood --------------
 
@@ -334,7 +326,7 @@ class TestNeuralSimultaneousEvents:
             T = batch.last_event_time + 1.0
 
             ci_analytical = neural_model.cumulative_intensity(T, batch)  # (B, D)
-            with neural_model.fix_context(batch):
+            with neural_model.conditioned_on(batch):
                 ci_numerical = numerical_integration(
                     neural_model.intensity,
                     t_start=torch.zeros_like(T),

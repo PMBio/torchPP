@@ -13,9 +13,11 @@ from dataclasses import replace
 import pytest
 import torch
 
+from helpers import encoder_model
+
 from torchpp.modules.nn.encoder import ContTimeLSTMEncoder
 from torchpp.modules.nn.attnhp import AttNHPEncoder
-from torchpp.tpp.neural import NHPProcess, AttNHPProcess
+from torchpp.tpp.neural import AttNHPProcess
 from torchpp.utils.event_data import BatchedMVEventData
 
 
@@ -28,7 +30,7 @@ def _batch():
 
 def _nhp(d=3, seed=0):
     torch.manual_seed(seed)
-    m = NHPProcess(ContTimeLSTMEncoder(d, hidden_dim=16), seed=seed)
+    m = encoder_model(ContTimeLSTMEncoder(d, hidden_dim=16), "nhp", seed=seed)
     m.ci_config = replace(m.ci_config, n_points=50)
     return m
 
@@ -47,7 +49,7 @@ class TestContinuousTimeNeuralModels:
     def test_intensity_positive_and_finite(self, build):
         m = build()
         ts = _batch()
-        with m.fix_context(ts):
+        with m.conditioned_on(ts):
             lam = m.intensity(torch.tensor([2.5, 1.2], dtype=torch.float64), ts)
             assert torch.isfinite(lam).all() and (lam > 0).all()
             assert torch.isfinite(m.likelihood(ts)).all()
@@ -58,7 +60,7 @@ class TestContinuousTimeNeuralModels:
         equal _sequence_intensities at that position (validates causal masking)."""
         m = build()
         ts = _batch()
-        with m.fix_context(ts):
+        with m.conditioned_on(ts):
             seq = m._sequence_intensities(ts)  # (B, L, D)
             for l in range(ts.time_points.shape[1]):
                 lam = m._intensities_at_queries(ts.time_points[:, l].unsqueeze(1), ts).squeeze(1)  # (B, D)
@@ -69,7 +71,7 @@ class TestContinuousTimeNeuralModels:
         """cumulative_intensity (numerical) ~ trapezoid of intensity over [t_last, T]."""
         m = build()
         ts = _batch()
-        with m.fix_context(ts):
+        with m.conditioned_on(ts):
             t_last = ts.last_event_time
             T = t_last + 0.7
             ci = m.cumulative_intensity(T, ts, T_low=t_last).sum(1)  # (B,)
@@ -87,7 +89,7 @@ class TestContinuousTimeNeuralModels:
         m = build()
         ts = _batch()
         T = ts.last_event_time + 0.5
-        with m.fix_context(ts):
+        with m.conditioned_on(ts):
             assert m.ci_config.mode == "numerical" and m.ci_config.placement == "interval"
             # The survival CI now flows through the unified per-interval dispatch
             # (cumulative_intensity -> _interval_intensities); there is no separate

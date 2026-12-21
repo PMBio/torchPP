@@ -1,0 +1,7 @@
+dataset_type: synthetic
+dataset:
+  process: mv_hawkes
+  T: 100.0
+  num_sequences: {train: 400, val: 50, test: 100}
+  seed: 0
+  # 3 event types; true mu = 0.1, branching matrix G (spectral radius 0.6), beta = 1; window [0, T]

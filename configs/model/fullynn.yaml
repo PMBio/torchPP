@@ -1,0 +1,12 @@
+# FullyNN (Omi, Ueda & Aihara, 2019), marked variant: a GRU encodes the history; per type a
+# network that is increasing in the time since the last event gives the cumulative intensity,
+# and the intensity is its derivative. Cumulative intensity is closed form.
+model_type: fullynn
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)
+arch:
+  encoder:
+    n_embd: 32
+    n_layers: 1
+    dropout: 0.0
+  head:
+    n_hidden: 32

@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from torchpp.training.dataset_registry import load_split, get_data_root
+from torchpp.data.registry import load_split, get_data_root
 from torchpp.utils.event_data import DatasetStats
 
 DATA_ROOT = get_data_root()

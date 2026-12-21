@@ -1,31 +1,34 @@
 """Self-describing model checkpoints.
 
 A checkpoint written by :func:`save_model` stores the weights, the model class with the
-arguments it was constructed with, its integration / sampling configs and, when built by
-:func:`~torchpp.training.model_factory.create_model`, the ``model_type`` and architecture.
-:func:`load_model` rebuilds the model from the file alone.
+arguments it was constructed with, its integration / sampling configs, the format version and
+the TorchPP version; when the model was built by
+:func:`~torchpp.training.model_factory.create_model` it also stores the ``model_type`` and
+architecture. :func:`load_model` rebuilds the model from the file alone.
 
-Files that contain only a ``state_dict`` (``torch.save(model.state_dict(), path)``) are
-still accepted by ``create_model(load_path=...)``; they need ``model_type`` and the
-architecture to be supplied separately.
+A file that holds only a ``state_dict`` is not a checkpoint: build the model and load it with
+``model.load_state_dict(torch.load(path))``.
 """
 
 from __future__ import annotations
 
 import dataclasses
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional, Union
 
 import torch
 
-from torchpp.training.arch import ArchConfig, build_arch, merge_arch
+from torchpp.training._schema import check_overrides
+from torchpp.training.arch import build_arch
+from torchpp.utils.compile_utils import unwrap_compiled
 from torchpp.utils.init_record import resolve_ref, decode_init, encode_init
 
-CHECKPOINT_FORMAT = 2
+CHECKPOINT_FORMAT = 3
+"""Version of the file layout written by :func:`save_model` and read by :func:`read_checkpoint`."""
 
 
-def _unwrap(model: torch.nn.Module) -> torch.nn.Module:
-    return getattr(model, "_orig_mod", model)
+_unwrap = unwrap_compiled
 
 
 def _torchpp_version() -> str:
@@ -42,98 +45,97 @@ def _registered_type_of(model: torch.nn.Module) -> Optional[str]:
     return matches[0] if len(matches) == 1 else None
 
 
+def _penalty_spec(model) -> Optional[dict[str, Any]]:
+    """The model's excitation-matrix penalty as a dict, or ``None``."""
+    spec = getattr(model, "structure_penalty", None)
+    return dataclasses.asdict(spec) if spec is not None else None
+
+
 def save_model(
     path: Union[str, Path],
     model: torch.nn.Module,
     *,
-    model_type: Optional[str] = None,
-    D: Optional[int] = None,
-    arch: Optional[ArchConfig | dict] = None,
     seed: Optional[int] = None,
     dataset_type: Optional[str] = None,
     dataset: Optional[dict] = None,
+    batching: Optional[dict] = None,
 ) -> Path:
     """Write ``model`` and everything needed to rebuild it to ``path``; return the path.
 
     The model's recorded constructor arguments and its integration / sampling configs are
-    stored, so :func:`load_model` rebuilds any model exactly, however it was constructed.
-    ``model_type``, ``D`` and ``arch`` default to what :func:`create_model` recorded (``D`` to
-    ``model.D``); given explicitly, they are checked against the model.
+    stored, so :func:`load_model` rebuilds any model exactly, however it was constructed. The
+    ``model_type`` and architecture that :func:`create_model` recorded on the model are stored as
+    well. ``seed``, ``dataset_type`` and ``dataset`` record how the model was trained, and
+    ``batching`` the training truncation settings (``max_sequence_length``, ``truncation_strategy``).
     """
-    from torchpp.training.registry import resolve_model_type
-
     model = _unwrap(model)
     if getattr(model, "_init_args", None) is None:
         raise ValueError(f"{type(model).__name__} does not record its constructor arguments and cannot be saved.")
-    inferred = getattr(model, "model_type", None) or _registered_type_of(model)
-    if model_type is None:
-        model_type = inferred
-    elif inferred is not None and resolve_model_type(model_type) != resolve_model_type(inferred):
-        raise ValueError(f"model_type={model_type!r} does not match the model ({inferred!r}).")
-    if D is None:
-        D = model.D
-    elif int(D) != int(model.D):
-        raise ValueError(f"D={D} does not match the model (D={model.D}).")
-    recorded_arch = getattr(model, "arch_config", None)
-    if isinstance(arch, dict):
-        if model_type is None:
-            raise ValueError("arch given as a dict needs a model_type.")
-        arch = build_arch(model_type, arch)
-    if arch is None:
-        arch = recorded_arch
-    elif recorded_arch is not None and dataclasses.asdict(arch) != dataclasses.asdict(recorded_arch):
-        raise ValueError("arch does not match the architecture the model was built with.")
+    model_type = getattr(model, "model_type", None) or _registered_type_of(model)
+    arch = getattr(model, "arch_config", None)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
         "format": CHECKPOINT_FORMAT,
+        "torchpp_version": _torchpp_version(),
         "state_dict": model.state_dict(),
         "class": f"{type(model).__module__}:{type(model).__qualname__}",
         "init_args": encode_init(model._init_args),
         "ci_config": encode_init(getattr(model, "_ci_config_override", None)),
         "sampling_config": encode_init(getattr(model, "_sampling_config_override", None)),
+        "structure_penalty": _penalty_spec(model),
         "model_type": model_type,
         "arch": dataclasses.asdict(arch) if arch is not None else None,
         "run_name": getattr(model, "run_name", None),
-        "D": int(D),
+        "D": int(model.D),
         "terminating": bool(getattr(model, "terminating", False)),
         "token_roles": encode_init(model.token_roles),
-        "time_scale": float(getattr(model, "time_scale", 1.0)),
         "seed": seed,
         "dataset_type": dataset_type,
         "dataset": dict(dataset) if dataset is not None else None,
-        "torchpp_version": _torchpp_version(),
+        "batching": dict(batching) if batching is not None else None,
     }
     torch.save(payload, str(path))
     return path
 
 
-def _token_roles(ckpt: dict[str, Any]):
-    """The checkpoint's :class:`TokenRoles`."""
-    from torchpp.utils.event_data import TokenRoles
-
-    if ckpt.get("token_roles") is not None:
-        return decode_init(ckpt["token_roles"])
-    return TokenRoles(has_origin=bool(ckpt.get("has_origin", False)))
+def truncation_warning(ckpt: dict[str, Any]) -> Optional[str]:
+    """Message naming the training truncation setting of ``ckpt``, or ``None`` if it set none."""
+    batching = ckpt.get("batching") or {}
+    max_len = batching.get("max_sequence_length")
+    if max_len is None:
+        return None
+    return (
+        f"the model was trained with batching.max_sequence_length={max_len} "
+        f"(truncation_strategy={batching.get('truncation_strategy', 'right')!r}), which evaluate.py does not "
+        "apply to the test sequences; the metrics are on full sequences and can differ from the "
+        "test metrics train.py reported."
+    )
 
 
 def read_checkpoint(path: Union[str, Path]) -> dict[str, Any]:
-    """Load a checkpoint file. A bare ``state_dict`` is returned as ``{"state_dict": ...}``."""
+    """Read the file written by :func:`save_model` (``weights_only``), checking its format version.
+
+    Raises:
+        FileNotFoundError: ``path`` does not exist.
+        ValueError: The file is not a checkpoint of the current format (for example a bare
+            ``state_dict``, or a file written by another TorchPP release).
+    """
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {path}")
     obj = torch.load(str(path), map_location="cpu", weights_only=True)
-    if isinstance(obj, dict) and "state_dict" in obj and ("class" in obj or "model_type" in obj):
-        return obj
-    return {"state_dict": obj}
-
-
-def arch_from_dict(model_type: str, values: Optional[dict]) -> ArchConfig:
-    """The arch config of ``model_type`` from a stored (nested) dict."""
-    try:
-        return build_arch(model_type, values or None)
-    except ValueError as exc:
-        raise ValueError(f"The checkpoint's architecture does not match this TorchPP version: {exc}") from exc
+    if not (isinstance(obj, dict) and "state_dict" in obj and "class" in obj and "init_args" in obj):
+        raise ValueError(
+            f"{path} is not a checkpoint written by save_model. For a bare state_dict, build the model "
+            "with create_model(...) and call model.load_state_dict(torch.load(path))."
+        )
+    if obj.get("format") != CHECKPOINT_FORMAT:
+        raise ValueError(
+            f"{path} has checkpoint format {obj.get('format')!r} (TorchPP {obj.get('torchpp_version', 'unknown')}); "
+            f"this TorchPP reads format {CHECKPOINT_FORMAT}. Rebuild the model and save it again with save_model."
+        )
+    return obj
 
 
 def _rebuild(ckpt: dict[str, Any]):
@@ -156,49 +158,68 @@ def _rebuild(ckpt: dict[str, Any]):
     return model
 
 
-def load_model(path: Union[str, Path], device: Union[str, torch.device] = "cpu", **arch_overrides: Any):
+def _apply_settings(model, ci: Optional[dict], sampling: Optional[dict], structure_penalty: Optional[dict]) -> None:
+    """Change fields of the model's integration, sampling and structure-penalty settings."""
+    from torchpp.tpp.base_tpp import CIConfig, IntensityBasedTPP, SamplingConfig
+
+    if ci is not None:
+        fields = check_overrides(CIConfig, ci, "ci")
+        if not isinstance(model, IntensityBasedTPP):
+            raise ValueError(f"{type(model).__name__} has no cumulative intensity; ci does not apply.")
+        model.ci_config = replace(model.ci_config, **fields)
+    if sampling is not None:
+        model.sampling_config = replace(model.sampling_config, **check_overrides(SamplingConfig, sampling, "sampling"))
+    if structure_penalty is not None:
+        if not hasattr(model, "set_structure_penalty"):
+            raise ValueError(f"{type(model).__name__} has no structure penalty.")
+        if structure_penalty == {}:
+            model.set_structure_penalty(None)
+            return
+        current = getattr(model, "structure_penalty", None)
+        merged = {**(dataclasses.asdict(current) if current is not None else {}), **structure_penalty}
+        if "kind" not in merged:
+            raise ValueError("structure_penalty needs a 'kind' when the model has no penalty.")
+        model.set_structure_penalty(**merged)
+
+
+def load_model(
+    path: Union[str, Path],
+    device: Union[str, torch.device] = "cpu",
+    *,
+    ci: Optional[dict] = None,
+    sampling: Optional[dict] = None,
+    structure_penalty: Optional[dict] = None,
+):
     """Rebuild the model saved by :func:`save_model` and load its weights.
+
+    The model is rebuilt from the constructor arguments stored in the file; its shape cannot be
+    changed at load time. Only settings that apply after construction can be changed:
 
     Args:
         path: Checkpoint file.
         device: Device to move the model to.
-        **arch_overrides: Architecture fields to change at load time, as top-level fields
-            or nested sections, e.g. ``ci={"n_points": 500}`` for a finer evaluation
-            quadrature. The model is then rebuilt through :func:`create_model`, which needs
-            a registered ``model_type`` and a recorded architecture.
+        ci: Fields of :class:`~torchpp.tpp.base_tpp.CIConfig` to change, e.g. ``{"n_points": 500}``
+            for a finer evaluation quadrature. They are merged into the saved config.
+        sampling: Fields of :class:`~torchpp.tpp.base_tpp.SamplingConfig` to change.
+        structure_penalty: Fields of the excitation-matrix penalty to change (merged into the saved
+            one); ``{}`` removes it.
 
     Returns:
         The model in eval mode.
-    """
-    from torchpp.training.model_factory import create_model
 
+    Raises:
+        ValueError: The file is not a checkpoint of the current format (see :func:`read_checkpoint`).
+    """
     ckpt = read_checkpoint(path)
-    if "class" not in ckpt and "model_type" not in ckpt:
-        raise ValueError(
-            f"{path} holds only a state_dict; rebuild the model with "
-            "create_model(model_type, D, arch=..., load_path=...) instead."
-        )
-    if "class" in ckpt and not arch_overrides:
-        model = _rebuild(ckpt)
-        model.load_state_dict(ckpt["state_dict"])
-        for name in ("model_type", "run_name"):
-            if ckpt.get(name) is not None:
-                setattr(model, name, ckpt[name])
-        if ckpt.get("arch") is not None and ckpt.get("model_type") is not None:
-            model.arch_config = arch_from_dict(ckpt["model_type"], ckpt["arch"])
-        return model.to(device).eval()
-    if ckpt.get("model_type") is None or ckpt.get("arch") is None:
-        raise ValueError(
-            f"{path} was saved from a model built without create_model; arch overrides "
-            "need a registered model_type and a recorded architecture."
-        )
-    arch = merge_arch(ckpt["model_type"], arch_from_dict(ckpt["model_type"], ckpt["arch"]), arch_overrides)
-    model = create_model(
-        ckpt["model_type"],
-        ckpt["D"],
-        arch=arch,
-        terminating=ckpt["terminating"],
-        token_roles=_token_roles(ckpt),
-        load_path=path,
-    )
+    model = _rebuild(ckpt)
+    model.load_state_dict(ckpt["state_dict"])
+    spec = ckpt.get("structure_penalty")
+    if spec:
+        model.set_structure_penalty(**spec)
+    for name in ("model_type", "run_name"):
+        if ckpt.get(name) is not None:
+            setattr(model, name, ckpt[name])
+    if ckpt.get("arch") is not None and ckpt.get("model_type") is not None:
+        model.arch_config = build_arch(ckpt["model_type"], ckpt["arch"])
+    _apply_settings(model, ci, sampling, structure_penalty)
     return model.to(device).eval()

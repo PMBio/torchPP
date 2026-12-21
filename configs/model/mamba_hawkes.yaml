@@ -1,0 +1,18 @@
+# Mamba Hawkes Process (Dai et al., 2024): selective state-space layers over the event-type embeddings with the
+# inter-event time as the step size, and the THP intensity softplus(alpha (t - t_i) + W h_i + b). Linear cost in
+# the sequence length. Cumulative intensity is numerical (trapezoid per interval).
+model_type: mamba_hawkes
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)
+arch:
+  encoder:
+    n_embd: 32
+    n_layers: 2
+    d_state: 16
+    d_conv: 4
+    expand: 2
+    delta_mode: time   # time | selective | time_selective
+    zoh: true          # zero-order-hold input discretisation
+    delta_floor: learned   # learned | none; learned: simultaneous events (dt = 0) still enter the state (none = paper)
+    dropout: 0.0
+  ci:
+    n_points: 20   # trapezoid points in every inter-event interval

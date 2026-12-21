@@ -78,7 +78,7 @@ class TestIntensityFreeMixture:
         """PDF marginal-over-types == f(tau); p(d|t) == p(d|H) (time-independent)."""
         m = _iftpp(encoder=encoder)
         ts = _batch()
-        with m.fix_context(ts):
+        with m.conditioned_on(ts):
             t = torch.tensor([3.5, 2.0], dtype=torch.float64)  # >= last_event_time per seq
             pdf = m.density_joint(t, ts, log=False)  # (B, D), joint p(t, d)
             params = m._get_params_at_time(t, ts)
@@ -94,7 +94,7 @@ class TestIntensityFreeMixture:
     def test_loglik_finite_and_decomposition_identity(self):
         m = _iftpp()
         ts = _batch()
-        with m.fix_context(ts):
+        with m.conditioned_on(ts):
             ll = m.likelihood(ts)
             assert torch.isfinite(ll).all()
             mean_pred = m._analytical_mean_next_event_time(ts)

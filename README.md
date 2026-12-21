@@ -13,21 +13,33 @@ Poisson and Hawkes processes, neural TPPs and hybrids through a shared interface
 intensity, cumulative intensity, likelihood, next-event predictions, sampling and evaluation, so
 they can be compared directly.
 
+<p align="center">
+  <img alt="Conditional intensities of a three-type Hawkes process with its events" src="docs/assets/gallery/intensity.png" width="640">
+</p>
+
 **Why TorchPP**
 
-- **One interface for intensity-based and density-based models.** Hawkes processes, transformer
-  and recurrent neural TPPs, and models that parametrize the next-event density directly are
-  available under one unified interface.
-- **Handling of boilerplate.** We implement a wrapper class for event series that handles the
-  padding, combining, sequence-level covariates and time units. Models automatically convert to
-  numerically stable time units internally. We implement and test all the relations for TPPs,
-  implementing generic samplers and numeric integrators.
-- **Flexible models with exact likelihoods.** We support flexible parametrizations, like
-  spline-based Poisson processes, Hawkes kernels or neural network heads.
-- **Terminating and censored sequences.** Each event type can be restricted to occur at most once
-  (survival analysis, competing risks), and observation windows can end after the last event.
-- **Classical and neural models side by side**, including adapted THP, SAHP, NHP, AttNHP and
-  IntensityFree, and tools to read a fitted Hawkes process (baselines, kernels, branching matrix).
+- **One interface for 44 model types.** Classical (Poisson, Hawkes, inhibitive Hawkes), neural
+  (THP, SAHP, NHP, AttNHP, RMTPP, FullyNN, IntensityFree, an experimental neural-ODE TPP, an experimental state-space TPP (S2P2), an experimental attentive Hawkes network (ANHN)) and
+  experimental generative models (Add-Thin, EventFlow, EdiTPP, Point Set Diffusion for unmarked data;
+  UFM-TPP and a diffusion TPP for marked fixed-count forecasts, no likelihood; HYPRO, for Python use, reweights a fitted model's continuations) share the calls for intensity, likelihood and sampling. Intensity-based and
+  density-based models sit behind the same interface.
+- **Composable and exact.** `HawkesProcess(baseline, kernel, D, link=...)` and
+  `NeuralTPP(encoder, head)` combine any baseline with any kernel and any encoder with any
+  intensity head. Spline baselines, Hawkes kernels and neural heads come with exact likelihoods,
+  tested numerical integration and generic samplers.
+- **Data handling included.** `MVEventData` handles padding, batching, sequence-level covariates
+  and time units, and models convert to numerically stable units internally. Sources: the EasyTPP
+  benchmarks, 13 unmarked benchmarks, synthetic processes with known intensities, MEDS
+  datasets and your own event tables.
+- **Terminating and censored sequences.** Each event type can be restricted to occur at most
+  once (survival analysis, competing risks), and observation windows can end after the last
+  event.
+- **Evaluation.** Next-event metrics from one pass over each sequence, goodness of fit and
+  calibration (`gof_time_rescaling`, `mark_calibration`), long-horizon forecasts
+  (`forecast_metrics`).
+- **Plots.** `torchpp.plot` draws intensities, events, kernels, the branching matrix, Q-Q and
+  reliability diagrams.
 
 ```python
 import torch
@@ -65,15 +77,31 @@ other entry points are:
 
 - [Getting started](docs/getting_started.md) covers installation, a first training run and
   using your own data.
+- [Datasets](docs/datasets.md) lists the named datasets with sources and terms and loads them with
+  `torchpp.datasets.load("taxi")`.
 - [Models](docs/models.md) explains which model to use when.
+- [Plotting](docs/plotting.md) shows the plot functions with a gallery.
+- [Metrics](docs/metrics.md) defines the evaluation metrics and the
+  [goodness-of-fit and calibration](docs/metrics.md#goodness-of-fit-and-calibration) checks.
+- [Synthetic processes](docs/data.md#synthetic-ground-truth-processes) have known intensities for
+  testing models against the truth.
 - The [notebooks](examples/README.md) cover [TPP basics](examples/00_tpp_introduction.ipynb),
   [comparing models](examples/06_compare_models.ipynb), intensities and sampling, and adding a
   model. There is also a [survival-analysis series](examples/survival/README.md).
 
-In TorchPP, event types are categorical. Sequences can carry static covariates, but the built-in
-models do not use them. The survival notebooks show how to write models that do. Continuous or
-spatial marks are not (yet) supported. We are internally working on including diffusion and flow
-models in the future.
+In TorchPP, event types are categorical. Sequences can carry static covariates. `cov_poisson` and
+`cov_const_exp_hawkes` use them (Cox-type scaling of the baseline), and so do `cov_rmtpp` and
+`cov_intensity_free` (covariates set the initial state of the GRU), see
+[docs/models.md](docs/models.md#covariates); the other models carry them without using them, and the
+survival notebooks show how to write further models that do. Continuous or
+spatial marks are not (yet) supported.
+
+## Documentation
+
+The documentation is the `docs/` directory, which you can read on GitHub starting at
+[docs/index.md](docs/index.md). It is built as a site with `mkdocs build` (see `mkdocs.yml`), with
+the API reference generated from the docstrings. Once published, the site is at
+https://pmbio.github.io/torchPP/.
 
 ## Install
 
@@ -82,9 +110,10 @@ git clone https://github.com/PMBio/torchPP.git torchpp && cd torchpp
 uv sync --all-extras   # or: pip install -e ".[all]"
 ```
 
-The core install needs only PyTorch and a few small packages. There are three optional extras.
+The core install needs only PyTorch and a few small packages. There are four optional extras.
 `wandb` adds experiment logging, `examples` adds matplotlib and JupyterLab for the notebooks, and
-`data` adds Hugging Face `datasets` for the benchmark download script. `all` installs all three.
+`data` adds Hugging Face `datasets` for the benchmark download script, and `protocols` adds SciPy for the
+unmarked-benchmark metrics (`torchpp.evaluation.protocols.unmarked`). `all` installs all four.
 The development tools (pytest) are installed with `uv sync --group dev` or
 `pip install pytest pytest-xdist`. TorchPP requires Python ≥ 3.11 and is tested with PyTorch 2.9.
 
@@ -104,7 +133,7 @@ The storage locations are set by two environment variables.
 
 ```python
 import torch
-from torchpp import BatchedMVEventData, MVEventData, ConstBaselineExpKernelHawkesProcess
+from torchpp import BatchedMVEventData, MVEventData, create_model
 
 # Two sequences with D=2 event types, observed on [0, T_obs].
 seqs = [
@@ -113,7 +142,7 @@ seqs = [
 ]
 batch = BatchedMVEventData(mv_events=seqs)
 
-model = ConstBaselineExpKernelHawkesProcess(D=2, seed=0)
+model = create_model("const_exp_hawkes", D=2, seed=0)
 opt = torch.optim.Adam(model.parameters(), lr=0.05)
 for _ in range(200):
     opt.zero_grad()
@@ -183,7 +212,7 @@ The configuration is a composable stack of YAML presets (`-c preset`, later pres
 dotted `key=value` overrides. `--print` shows the merged configuration without training, and
 `--help` lists the presets. `default_fit` is the base. A model preset adds the training defaults
 of its model family, and a data preset (`-c data/<name>`) selects the dataset.
-`configs/demo.yaml` lists every field with its default. The details are in
+`configs/demo.yaml` lists every field with a typical value. The details are in
 [docs/configs.md](docs/configs.md). Weights & Biases logging is off by default and is turned on
 with `-c wandb/offline` or `-c wandb/online`.
 
@@ -192,26 +221,41 @@ with `-c wandb/offline` or `-c wandb/online`.
 Each model has a `model_type`, and its configuration is in `configs/model/<model_type>.yaml`.
 The table below lists a selection of the models.
 
-| Family | `model_type` | Class | Intensity |
+| Family | `model_type` | Class and parts | Intensity |
 |---|---|---|---|
 | Poisson | `poisson` | `PoissonProcess` | constant rate per event type |
 | | `spline_poisson` | `SplinePoissonProcess` | linear-spline rate over time |
-| Hawkes (Hawkes, 1971) | `const_exp_hawkes` | `ConstBaselineExpKernelHawkesProcess` | constant baseline + exponential kernel |
-| | `spline_exp_hawkes` | `SplineBaselineExpKernelHawkesProcess` | spline baseline + exponential kernel |
-| | `const_spline_hawkes` | `ConstBaselineSplineKernelHawkesProcess` | constant baseline + spline kernel |
-| | `spline_spline_hawkes` | `SplineBaselineSplineKernelHawkesProcess` | spline baseline + spline kernel |
-| Inhibitive Hawkes | `inhibitive_const_exp_hawkes` | `InhibitiveConstBaselineExpKernelHawkesProcess` | constant + exponential, clamped to stay positive |
-| | `inhibitive_spline_spline_hawkes` | `InhibitiveSplineBaselineSplineKernelHawkesProcess` | spline + spline, clamped to stay positive |
-| Neural (transformer encoder) | `neural_poisson` | `NeuralPoissonProcess` | constant rate per inter-event interval |
-| | `neural_spline` | `NeuralSplineProcess` | linear spline in the time since the last event |
-| | `thp` | `THPProcess` | Transformer Hawkes Process (Zuo et al., 2020) |
-| | `sahp` | `SAHPProcess` | Self-Attentive Hawkes Process (Zhang et al., 2020) |
-| Neural (recurrent / attention) | `nhp` | `NHPProcess` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
+| Hawkes (Hawkes, 1971) | `const_exp_hawkes` | `HawkesProcess`: constant baseline, exponential kernel | constant baseline + exponential kernel |
+| | `spline_exp_hawkes` | `HawkesProcess`: spline baseline, exponential kernel | spline baseline + exponential kernel |
+| | `const_spline_hawkes` | `HawkesProcess`: constant baseline, spline kernel | constant baseline + spline kernel |
+| | `spline_spline_hawkes` | `HawkesProcess`: spline baseline, spline kernel | spline baseline + spline kernel |
+| Inhibitive Hawkes | `inhibitive_const_exp_hawkes` | `HawkesProcess` with a softplus link: constant baseline, exponential kernel | softplus(constant + exponential): kernels may inhibit |
+| | `inhibitive_spline_spline_hawkes` | `HawkesProcess` with a softplus link: spline baseline, spline kernel | softplus(spline + spline): kernels may inhibit |
+| Neural (transformer encoder) | `neural_poisson` | `NeuralTPP`: transformer encoder, `PoissonHead` | constant rate per inter-event interval |
+| | `neural_spline` | `NeuralTPP`: transformer encoder, `SplineHead` | linear spline in the time since the last event |
+| | `thp` | `NeuralTPP`: transformer encoder, `THPHead` | Transformer Hawkes Process (Zuo et al., 2020) |
+| | `sahp` | `NeuralTPP`: transformer encoder, `SAHPHead` | Self-Attentive Hawkes Process (Zhang et al., 2020) |
+| Neural (recurrent / attention) | `rmtpp` | `NeuralTPP`: GRU encoder, `RMTPPHead` | Recurrent Marked TPP, GRU + exponential rate (Du et al., 2016) |
+| | `fullynn` | `NeuralTPP`: GRU encoder, `FullyNNHead` | FullyNN, monotone neural cumulative intensity (Omi et al., 2019) |
+| | `nhp` | `NeuralTPP`: continuous-time LSTM encoder, `CTLSTMHead` | Neural Hawkes Process, continuous-time LSTM (Mei & Eisner, 2017) |
 | | `attnhp` | `AttNHPProcess` | Attentive Neural Hawkes Process (Yang et al., 2022) |
+| | `odetpp` | `NeuralTPP`: ODE encoder, `ODEHead` | Neural-ODE TPP: latent state flowing between events, GRU jump at events (experimental) |
+| | `s2p2` | `NeuralTPP`: state-space encoder, `S2P2Head` | State-space point process: stacked latent linear Hawkes layers (Chang et al., 2025, experimental) |
+| | `mamba_hawkes` | `NeuralTPP`: Mamba encoder, `THPHead` | Mamba Hawkes Process: selective state-space encoder with the inter-event time as step size, THP intensity (Dai et al., 2024) |
+| | `local_thp` | `NeuralTPP`: local-attention encoder, `THPHead` | THP intensity on a sliding-window attention encoder, linear in the sequence length |
+| | `anhn` | `ANHNProcess` | Attentive Neural Hawkes Network: LSTM encoder, attention-weighted pairwise Hawkes terms (Xue et al., 2021, experimental) |
+| | `cov_rmtpp` | `NeuralTPP`: covariate GRU encoder, `RMTPPHead` | RMTPP on a GRU whose initial state is set by static covariates (experimental) |
 | Density-based | `intensity_free` | `IntensityFreeProcess` | log-normal mixture over inter-event times (Shchur et al., 2020) |
+| | `quantile_tpp` | `QuantileTPP` | rational-quadratic spline quantile function of the inter-event time (Ben Taieb, 2022) |
+| | `cov_intensity_free` | `IntensityFreeProcess` | IntensityFree on a covariate-initialised GRU (experimental) |
 
-All 26 types are defined in the model registry (`torchpp/training/registry.py`,
-`VALID_MODEL_TYPES`) and are described in [docs/models.md](docs/models.md). To add a model, see
+`create_model("<model_type>", D=...)` builds a model. A Hawkes or neural model is a composition:
+`HawkesProcess(baseline, kernel, D, link=...)` pairs a baseline module with a kernel module, and
+`NeuralTPP(encoder, head)` pairs a sequence encoder with an intensity head, so any other pairing
+is built the same way.
+
+All 44 types are defined in the model registry (`torchpp/training/registry.py`,
+`MODEL_REGISTRY`) and are described in [docs/models.md](docs/models.md). To add a model, see
 [docs/extending.md](docs/extending.md).
 
 ## Datasets
@@ -219,6 +263,7 @@ All 26 types are defined in the model registry (`torchpp/training/registry.py`,
 | Dataset | Access | Preparation |
 |---|---|---|
 | Taxi, StackOverflow, Retweet, Amazon, Taobao, Earthquake, Volcano | public (Hugging Face) | `scripts/data_prep/download_benchmark_datasets.py` |
+| 13 unmarked benchmarks (6 synthetic, 7 real-world) | public (GitHub, original publishers' terms) | `scripts/data_prep/prepare_unmarked_benchmarks.py` |
 
 The download sources and attribution are listed in
 [docs/data.md](docs/data.md#benchmark-datasets).
@@ -241,14 +286,14 @@ pytest tests/unit tests/contract -q           # fast
 pytest tests/ -k "poisson and not neural"     # the model matrix, scoped to one model
 ```
 
-The model tests are parametrized over `VALID_MODEL_TYPES`. The full matrix takes a while, so we
+The model tests are parametrized over `MODEL_REGISTRY`. The full matrix takes a while, so we
 recommend scoping it with `-k`. See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 
 ## Layout
 
 ```
-torchpp/     library: tpp/ (models), modules/ (intensity + neural blocks), data/, utils/, training/
-configs/     composable YAML presets (model / data / training / eval / batching / wandb)
+torchpp/     library: tpp/ (models), modules/ (intensity + neural blocks), data/ (loaders, registry), evaluation/ (metrics), utils/ (foundation), training/
+configs/     composable YAML presets (model / data / training / eval / wandb)
 scripts/     data_prep/ (dataset download and preparation)
 examples/    notebooks
 docs/        documentation (start at docs/index.md; definitions in docs/notation.md)

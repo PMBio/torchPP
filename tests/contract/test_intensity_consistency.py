@@ -176,10 +176,7 @@ class TestSequenceVsRawIntensity:
         """For every event position, the slice of _sequence_intensities equals the raw intensity."""
         model = representative_model
         ts = _make_batch(seq1)
-        has_cache = hasattr(model, "prepare_batch")
-        if has_cache:
-            model.prepare_batch(ts)
-        try:
+        with model.conditioned_on(ts):
             lam_seq = model._sequence_intensities(ts)  # (1, L, D)
             B, L, _ = lam_seq.shape
 
@@ -195,18 +192,12 @@ class TestSequenceVsRawIntensity:
                     f"  _sequence_intensities: {lam_seq[:, l, :]}\n"
                     f"  raw intensity:          {lam_raw}"
                 )
-        finally:
-            if has_cache:
-                model.clear_batch()
 
     def test_each_position_multi_batch(self, representative_model, seq1, seq2, tolerances):
         """Consistency holds for every element in a multi-sequence batch."""
         model = representative_model
         ts = _make_batch(seq1, seq2)
-        has_cache = hasattr(model, "prepare_batch")
-        if has_cache:
-            model.prepare_batch(ts)
-        try:
+        with model.conditioned_on(ts):
             lam_seq = model._sequence_intensities(ts)  # (2, L, D)
             B, L, _ = lam_seq.shape
 
@@ -218,9 +209,6 @@ class TestSequenceVsRawIntensity:
                     lam_raw.float(),
                     atol=tolerances["tight"],
                 ), f"_sequence_intensities[:, {l}, :] != raw intensity in multi-batch at position {l}"
-        finally:
-            if has_cache:
-                model.clear_batch()
 
 
 # ---------------------------------------------------------------------------
@@ -235,10 +223,7 @@ class TestEventIntensitiesVsRawIntensity:
         """Direct comparison per (b, l) position."""
         model = representative_model
         ts = _make_batch(seq1)
-        has_cache = hasattr(model, "prepare_batch")
-        if has_cache:
-            model.prepare_batch(ts)
-        try:
+        with model.conditioned_on(ts):
             lam_event = model._event_intensities(ts)  # (1, L)
             B, L = ts.time_points.shape
 
@@ -259,18 +244,12 @@ class TestEventIntensitiesVsRawIntensity:
                     f"_event_intensities[0, {l}]={lam_event[0, l]:.6f} != "
                     f"raw intensity[0,{etype}]={expected:.6f} at position {l}"
                 )
-        finally:
-            if has_cache:
-                model.clear_batch()
 
     def test_multi_batch(self, representative_model, seq1, seq2, tolerances):
         """Same check over both sequences in a batched call."""
         model = representative_model
         ts = _make_batch(seq1, seq2)
-        has_cache = hasattr(model, "prepare_batch")
-        if has_cache:
-            model.prepare_batch(ts)
-        try:
+        with model.conditioned_on(ts):
             lam_event = model._event_intensities(ts)  # (2, L)
             B, L = ts.time_points.shape
             valid = _valid_mask(ts)
@@ -291,9 +270,6 @@ class TestEventIntensitiesVsRawIntensity:
                     ), (
                         f"_event_intensities[{b},{l}]={lam_event[b, l]:.6f} != raw intensity[{b},{etype}]={expected:.6f}"
                     )
-        finally:
-            if has_cache:
-                model.clear_batch()
 
 
 # ---------------------------------------------------------------------------

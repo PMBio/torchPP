@@ -1,0 +1,7 @@
+dataset_type: synthetic
+dataset:
+  process: hawkes1
+  num_events: 200
+  num_sequences: {train: 400, val: 50, test: 100}
+  seed: 0
+  # 1 event type; every sequence restarts at t = 0; the window ends at the last event

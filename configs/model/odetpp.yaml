@@ -1,0 +1,16 @@
+# Neural-ODE TPP (experimental): a latent state that flows under a learned autonomous ODE between
+# events (RK4) and is updated by a GRU cell at events; the intensity is softplus(readout(state)).
+# Cumulative intensity is numerical (trapezoid in every inter-event interval).
+model_type: odetpp
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)
+arch:
+  encoder:
+    hidden_dim: 32
+    func_hidden: 64
+    func_layers: 2
+    max_step: 0.25   # RK4 step in scaled time
+    max_steps: 32    # cap on steps per interval (longer gaps use coarser steps)
+  head:
+    readout: linear  # linear | mlp
+  ci:
+    n_points: 20

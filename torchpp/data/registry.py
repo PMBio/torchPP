@@ -6,7 +6,7 @@ Registering a new dataset
 Decorate the :class:`~torchpp.data.base_dataset.TPPDataset` subclass with
 :func:`register_dataset` and implement the :meth:`load` classmethod::
 
-    from torchpp.training.dataset_registry import register_dataset
+    from torchpp.data.registry import register_dataset
     from torchpp.data.base_dataset import TPPDataset
 
     @register_dataset("my_dataset")
@@ -27,7 +27,7 @@ key with operational parameters (paths, size limits, etc.).  No changes to
 
 At runtime the training script loads a split via::
 
-    from torchpp.training.dataset_registry import load_split
+    from torchpp.data.registry import load_split
 
     dataset = load_split(dataset_type, cfg_dict, root, split="train")
     D = dataset.num_event_types
@@ -43,7 +43,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Type
+from typing import Any, Callable, Dict, Type
 
 _TORCHPPDATA_ENV = "TORCHPPDATA"
 _DEFAULT_DATA_ROOT = Path.home() / "data" / "torchpp"

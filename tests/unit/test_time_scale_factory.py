@@ -50,3 +50,17 @@ def test_create_model_defaults_to_unit_scale_without_stats():
     """No dataset_stats → time_scale stays 1.0 (the no-op path)."""
     model = create_model("const_exp_hawkes", D=3, terminating=False, seed=0, dataset_stats=None)
     assert float(model.time_scale) == 1.0
+
+
+def test_create_model_without_seed_draws_from_the_global_rng():
+    """seed=None initialises from the global RNG for models whose constructor has a default seed."""
+    arch = {"t_max": 10.0, "n_max": 20}
+
+    def params(global_seed):
+        torch.manual_seed(global_seed)
+        model = create_model("add_thin", 1, arch=arch)
+        return torch.cat([p.detach().flatten() for p in model.parameters()])
+
+    a, b, a2 = params(0), params(1), params(0)
+    assert not torch.equal(a, b)
+    assert torch.equal(a, a2)

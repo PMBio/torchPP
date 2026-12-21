@@ -11,7 +11,7 @@ from torchpp.training.arch import ArchConfig, IntensityArchConfig, build_arch
 from torchpp.training.checkpoint import load_model, read_checkpoint, save_model
 from torchpp.training.config import FitConfig, StandaloneEvalConfig
 from torchpp.training.model_factory import create_model
-from torchpp.training.registry import MODEL_ALIASES, MODEL_REGISTRY, VALID_MODEL_TYPES, register_model
+from torchpp.training.registry import MODEL_ALIASES, MODEL_REGISTRY, register_model
 from torchpp.training.trainer import FitResult, default_fit_config, fit
 
 __all__ = [
@@ -30,5 +30,4 @@ __all__ = [
     "StandaloneEvalConfig",
     "MODEL_REGISTRY",
     "MODEL_ALIASES",
-    "VALID_MODEL_TYPES",
 ]

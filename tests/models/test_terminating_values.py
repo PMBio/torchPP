@@ -21,7 +21,7 @@ from helpers import (
     ZERO_NO_HISTORY_INTENSITY_MODEL_TYPES,
     skip_if_density,
 )
-from torchpp.utils.evaluation import evaluate_at_time
+from torchpp.evaluation.next_event import evaluate_at_time
 
 
 class TestTerminatingIntensity:
@@ -856,7 +856,7 @@ class TestTerminatingDensityContract:
     @torch.no_grad()
     def test_time_quantile_defective_survival_is_inf(self):
         """A fully terminated history has a defective survival (no next event) → the quantile is
-        +inf, not the meaningless grown-bracket endpoint (~1e19) (audit N3)."""
+        +inf, not the meaningless grown-bracket endpoint (~1e19)."""
         model, data = self._model_and_data()
         if model.D < 3:
             pytest.skip("Test requires D >= 3")

@@ -50,11 +50,8 @@ class TestCumulativeIntensity:
         delta_t = times[1] - times[0]
 
         # Compute numerical derivative
-        if hasattr(model, "prepare_batch"):
-            model.prepare_batch(batch_single)
-        cis = torch.stack([model.cumulative_intensity(t.unsqueeze(0), batch_single) for t in times])
-        if hasattr(model, "clear_batch"):
-            model.clear_batch()
+        with model.conditioned_on(batch_single):
+            cis = torch.stack([model.cumulative_intensity(t.unsqueeze(0), batch_single) for t in times])
         cis = cis.squeeze()
         ci_derivative = (cis[1:] - cis[:-1]) / delta_t
 

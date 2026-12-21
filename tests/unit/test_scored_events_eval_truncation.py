@@ -12,7 +12,7 @@ from torchpp.training.trainer import _aggregate_val_ll
 from torchpp.training.training_helpers import make_collate_fns
 from torchpp.training.config import BatchingConfig
 from torchpp.utils.batching import TruncationStrategy, check_truncation
-from torchpp.utils.evaluation import _build_prediction_items, evaluate_tpp
+from torchpp.evaluation.next_event import _build_prediction_items, evaluate_tpp
 
 
 def _seq(times, types, T_obs=None):

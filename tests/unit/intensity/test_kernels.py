@@ -127,6 +127,18 @@ class TestExpKernel:
         lam_after = m.intensity(torch.tensor([1.0001], dtype=torch.float64).to(DEVICE), ts)
         assert (lam_after > 0).all()
 
+    def test_event_intensities_distant_event_decays_to_zero(self):
+        """An event far in the past (β·Δt = 100) contributes α·β·exp(−100) ≈ 0 at a later event."""
+        m = self._module().double()
+        ts = BatchedMVEventData(
+            [torch.tensor([0.0, 100.0], dtype=torch.float64).to(DEVICE)],
+            [torch.tensor([0, 0], dtype=torch.long).to(DEVICE)],
+        )
+        lam = m.event_intensities(ts)  # (B, N)
+        alpha, beta = m.transform_params()
+        expected = alpha[0, 0] * beta[0, 0] * torch.exp(-beta[0, 0] * 100.0)
+        assert torch.allclose(lam[0, 1], expected, rtol=1e-6, atol=1e-300)
+
     def test_empty_history_zero(self):
         m = self._module()
         ts = BatchedMVEventData(

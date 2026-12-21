@@ -20,7 +20,6 @@ tolerance.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 
 import pytest
 import torch
@@ -33,7 +32,7 @@ from _ci_oracles import global_ci_oracle
 
 
 def _fix(m, ts):
-    return m.fix_context(ts) if hasattr(m, "fix_context") else nullcontext()
+    return m.conditioned_on(ts)
 
 
 def _batch():
@@ -111,7 +110,7 @@ def test_interval_survival_quadrature_converged(model_type):
     m, ts, T = _model(model_type)
     coarse = CIConfig(mode="numerical", placement="interval", rule="trapezoidal", n_points=50)
     fine = CIConfig(mode="numerical", placement="interval", rule="trapezoidal", n_points=400)
-    with m.fix_context(ts), torch.no_grad():
+    with m.conditioned_on(ts), torch.no_grad():
         ci_coarse = m.cumulative_intensity(T, ts, ci_config=coarse)
         ci_fine = m.cumulative_intensity(T, ts, ci_config=fine)
     assert torch.allclose(ci_coarse, ci_fine, rtol=1e-2, atol=1e-3), (ci_coarse - ci_fine).abs().max().item()
@@ -152,7 +151,7 @@ def test_mc_rules_match_trapezoidal_within_tolerance(rule):
     m, ts, T = _model("nhp")
     T_low = ts.last_event_time
     torch.manual_seed(0)
-    with m.fix_context(ts), torch.no_grad():
+    with m.conditioned_on(ts), torch.no_grad():
         det = m.cumulative_intensity(
             T, ts, T_low=T_low, ci_config=CIConfig("numerical", placement="interval", rule="trapezoidal", n_points=200)
         ).sum()

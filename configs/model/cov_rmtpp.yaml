@@ -1,0 +1,10 @@
+# RMTPP (Du et al., 2016) on a GRU whose initial hidden state is a function of static covariates
+# (zero-initialised projection: a fresh model equals rmtpp). Experimental.
+# Name the covariates of your data under arch.covariates.fields (see cov_poisson.yaml).
+model_type: cov_rmtpp
+training_preset: neural   # training/neural.yaml (overridden by -c training/... and training.*=...)
+arch:
+  encoder:
+    n_embd: 32
+    n_layers: 1
+    dropout: 0.0

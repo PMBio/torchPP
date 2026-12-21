@@ -1,4 +1,4 @@
-"""Utility modules: event data containers, math helpers, batching, and evaluation."""
+"""Foundation modules: event data containers, math helpers, batching and validation."""
 
 from torchpp.utils.event_data import MVEventData, BatchedMVEventData, DatasetStats, TokenRoles
 from torchpp.utils.math import (
@@ -17,9 +17,13 @@ from torchpp.utils.batching import (
     analyze_length_distribution,
     print_length_analysis,
 )
-from torchpp.utils.evaluation import evaluate_tpp, format_metrics
+from torchpp.utils.validation import is_validating, set_validation, validation
 
 __all__ = [
+    # Input validation switch
+    "is_validating",
+    "set_validation",
+    "validation",
     # Event data
     "MVEventData",
     "TokenRoles",
@@ -39,7 +43,4 @@ __all__ = [
     "collate_batch_with_truncation",
     "analyze_length_distribution",
     "print_length_analysis",
-    # Evaluation
-    "evaluate_tpp",
-    "format_metrics",
 ]

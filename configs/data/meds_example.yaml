@@ -1,0 +1,16 @@
+# Template for a MEDS (Medical Event Data Standard) dataset; see docs/data.md, "MEDS datasets".
+# Expects <root>/data/**/*.parquet and <root>/metadata/subject_splits.parquet.
+# train -> train, tuning -> val, held_out -> test. The vocabulary comes from train only.
+dataset_type: meds
+dataset:
+  root: /path/to/meds_dataset      # placeholder; relative paths resolve against $TORCHPPDATA
+  # --- event vocabulary (computed on train, reused for val / test) ---
+  # codes: [LAB//50912, DIAGNOSIS//I10]   # restrict to these codes
+  min_code_count: 100                      # keep codes with >= 100 train events
+  top_k_codes: 200                         # then the 200 most frequent
+  # --- time and static rows ---
+  time_unit: days                          # seconds | minutes | hours | days | years
+  static_codes: covariates                 # covariates (static rows -> seq.covariates["static"]) | drop
+  # time_offset: first_event              # or null: absolute time since 1970
+  # keep_empty: false                      # keep subjects without a kept timed event
+  # max_subjects: 1000                     # debugging: first subjects per split

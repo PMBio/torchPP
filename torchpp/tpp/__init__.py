@@ -1,54 +1,44 @@
 """Temporal point process model classes.
 
-The abstract bases, the integration/sampling configs and every model of the
-registry (Poisson, Hawkes, inhibitive Hawkes and neural TPPs).
+The abstract bases, the integration/sampling configs and the model classes of the registry. The
+Hawkes and neural models that pair modules are ``HawkesProcess`` and ``NeuralTPP``; build a named
+model with :func:`~torchpp.training.model_factory.create_model`.
 """
 
 from torchpp.tpp.base_tpp import (
     AutoregressiveTPP,
     CIConfig,
     DensityBasedTPP,
+    GenerativeTPP,
     IntensityBasedTPP,
     Sample,
     SamplingConfig,
     TemporalPointProcess,
 )
+from torchpp.tpp.objectives import ObjectiveSpec, register_objective
+from torchpp.tpp.add_thin import AddThin
+from torchpp.tpp.edit_tpp import EditTPP
+from torchpp.tpp.point_set_diffusion import PointSetDiffusion
+from torchpp.tpp.eventflow import EventFlow
+from torchpp.tpp.ufm_tpp import UFMTPP
+from torchpp.tpp.diffusion_tpp import DiffusionTPP
+from torchpp.tpp.hypro import Hypro
+from torchpp.tpp._fixed_count import FixedCountTPP, fixed_count_forecast_samples
 from torchpp.tpp.baseline import (
+    CovariatePoissonProcess,
     BaselineTPP,
     LogLinearPoissonProcess,
     PiecewisePoissonProcess,
     PoissonProcess,
     SplinePoissonProcess,
 )
-from torchpp.tpp.hawkes import (
-    ConstBaselineExpKernelHawkesProcess,
-    ConstBaselinePiecewiseKernelHawkesProcess,
-    ConstBaselineSplineKernelHawkesProcess,
-    HawkesProcess,
-    InhibitiveConstBaselineExpKernelHawkesProcess,
-    InhibitiveHawkesProcess,
-    InhibitiveSplineBaselineExpKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPKernelHawkesProcess,
-    InhibitiveSplineBaselineMLPSplineKernelHawkesProcess,
-    InhibitiveSplineBaselineSplineKernelHawkesProcess,
-    LogLinearBaselineExpKernelHawkesProcess,
-    PiecewiseBaselineExpKernelHawkesProcess,
-    SplineBaselineExpKernelHawkesProcess,
-    SplineBaselineSplineKernelHawkesProcess,
-)
+from torchpp.tpp.hawkes import HawkesProcess
 from torchpp.tpp.neural import (
+    ANHNProcess,
     AttNHPProcess,
     IntensityFreeProcess,
-    NeuralLogLinearProcess,
-    NeuralMLPProcess,
-    NeuralParametrizedTPP,
-    NeuralPiecewiseConstantProcess,
-    NeuralPoissonProcess,
-    NeuralSplineProcess,
-    NHPProcess,
-    SAHPProcess,
-    THPProcess,
-    TransformerParametrizedTPP,
+    NeuralTPP,
+    QuantileTPP,
 )
 
 __all__ = [
@@ -57,42 +47,33 @@ __all__ = [
     "AutoregressiveTPP",
     "IntensityBasedTPP",
     "DensityBasedTPP",
+    "GenerativeTPP",
     "CIConfig",
     "SamplingConfig",
     "Sample",
     "BaselineTPP",
     "HawkesProcess",
-    "InhibitiveHawkesProcess",
-    "NeuralParametrizedTPP",
-    "TransformerParametrizedTPP",
+    "NeuralTPP",
     # Poisson processes
     "PoissonProcess",
     "LogLinearPoissonProcess",
     "SplinePoissonProcess",
     "PiecewisePoissonProcess",
-    # Hawkes processes
-    "ConstBaselineExpKernelHawkesProcess",
-    "LogLinearBaselineExpKernelHawkesProcess",
-    "SplineBaselineExpKernelHawkesProcess",
-    "PiecewiseBaselineExpKernelHawkesProcess",
-    "ConstBaselineSplineKernelHawkesProcess",
-    "ConstBaselinePiecewiseKernelHawkesProcess",
-    "SplineBaselineSplineKernelHawkesProcess",
-    # Inhibitive Hawkes processes
-    "InhibitiveConstBaselineExpKernelHawkesProcess",
-    "InhibitiveSplineBaselineExpKernelHawkesProcess",
-    "InhibitiveSplineBaselineSplineKernelHawkesProcess",
-    "InhibitiveSplineBaselineMLPKernelHawkesProcess",
-    "InhibitiveSplineBaselineMLPSplineKernelHawkesProcess",
-    # Neural TPPs
-    "NeuralPoissonProcess",
-    "NeuralLogLinearProcess",
-    "NeuralSplineProcess",
-    "NeuralPiecewiseConstantProcess",
-    "NeuralMLPProcess",
-    "THPProcess",
-    "SAHPProcess",
+    # Neural TPPs with their own intensity or density
     "IntensityFreeProcess",
-    "NHPProcess",
+    "QuantileTPP",
     "AttNHPProcess",
+    "ANHNProcess",
+    # Generative (non-autoregressive; no likelihood)
+    "AddThin",
+    "EventFlow",
+    "EditTPP",
+    "PointSetDiffusion",
+    "UFMTPP",
+    "DiffusionTPP",
+    "Hypro",
+    "FixedCountTPP",
+    "fixed_count_forecast_samples",
+    # Covariate-aware
+    "CovariatePoissonProcess",
 ]

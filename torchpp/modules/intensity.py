@@ -1,14 +1,14 @@
 """Intensity modules for Hawkes processes — baseline and kernel components."""
 
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Iterator, Optional, Tuple
-import math
+from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from torchpp.modules.time_encoding import sinusoidal_div_term, sinusoidal_features
+from ..utils.cache_scope import cached, in_cache_scope
 from ..utils.event_data import BatchedMVEventData, DatasetStats
 from ..utils.init_record import records_init
 from ..utils.seeding import init_generator
@@ -34,7 +34,127 @@ def _check_knots_start_at_zero(knot_locs: torch.Tensor, cls_name: str) -> torch.
     return knot_locs
 
 
-class BaselineIntensityModule(nn.Module, ABC):
+def _uniform_spacing(delta_t) -> Optional[float]:
+    """The spacing as a float when ``delta_t`` is a number or a one-element tensor, else ``None`` (per-knot gaps)."""
+    if isinstance(delta_t, (int, float)):
+        return float(delta_t)
+    if isinstance(delta_t, torch.Tensor) and delta_t.numel() == 1:
+        return float(delta_t)
+    return None
+
+
+_PER_QUERY_ELEMENTS = 8_000_000  # rows x events x types per chunk in the per-query fallback
+
+
+def _per_query(fn, q: torch.Tensor, ts: BatchedMVEventData, D: int) -> torch.Tensor:
+    """Apply ``fn(queries, repeated_ts) -> (rows, D)`` with every sequence repeated once per query.
+
+    ``q`` is ``(B, Q)`` or ``(B, Q, D)``; returns ``(B, Q, D)``. The queries are split into
+    chunks so that ``rows × events × D`` stays bounded.
+    """
+    B, Q = q.shape[:2]
+    if Q == 0 or B == 0:
+        return torch.zeros(B, Q, D, device=q.device, dtype=q.dtype)
+    N = max(ts.time_points.shape[1], 1) if len(ts) > 0 else 1
+    chunk = max(1, min(Q, _PER_QUERY_ELEMENTS // max(B * N * D, 1)))
+    rows = torch.arange(B, device=q.device)
+    out = []
+    for c0 in range(0, Q, chunk):
+        qc = q[:, c0 : c0 + chunk]
+        rep = ts[rows.repeat_interleave(qc.shape[1])]
+        out.append(fn(qc.reshape(B * qc.shape[1], *qc.shape[2:]), rep).reshape(B, qc.shape[1], D))
+    return torch.cat(out, dim=1)
+
+
+class _IntensityComponent(nn.Module, ABC):
+    """Members shared by the baseline and kernel module bases.
+
+    Records constructor arguments for checkpoints, holds the number of event types ``D`` and
+    normalises the end time before the subclass hook ``_cumulative_intensity``.
+    """
+
+    _tpp_recorded = True  # constructor arguments are recorded for checkpoints
+    _component = "component"  # name used in messages
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        records_init(cls)
+
+    def __init__(self, D: int):
+        """
+        Args:
+            D: Number of event types (dimensions)
+        """
+        super().__init__()
+        self.D = D
+
+    def cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """
+        Compute the integral of the component's intensity from 0 to T.
+
+        Normalises ``T`` to shape ``(B, D)`` (broadcasting ``(B, 1)`` or expanding
+        ``(B,)`` across all D dimensions) before delegating to
+        ``_cumulative_intensity``.  Subclasses should override ``_cumulative_intensity``
+        and can assume ``T`` is always ``(B, D)``.
+
+        Args:
+            T: End times. Shape: ``(B,)``, ``(B, 1)``, or ``(B, D)``
+            ts: Historical events. Shape: (B, N)
+
+        Returns:
+            Cumulative intensity for each event type. Shape: (B, D)
+        """
+        B = T.shape[0]
+        if T.dim() == 1:
+            T = T.unsqueeze(1).expand(B, self.D)  # (B,) -> (B, D)
+        elif T.shape[1] == 1:
+            T = T.expand(B, self.D)  # (B, 1) -> (B, D)
+        return self._cumulative_intensity(T, ts)
+
+    def _cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """
+        Internal implementation of ``cumulative_intensity``.  ``T`` is guaranteed
+        to have shape ``(B, D)`` when this is called.
+
+        Subclasses used with analytical CI must override this method.
+        Subclasses used exclusively with numerical integration may leave it
+        unimplemented.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement _cumulative_intensity(). "
+            f"This is only required for {self._component}s used with analytical CI."
+        )
+
+    def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """
+        Compute the positive part of the likelihood for this component: its intensities at the event times for the correct class.
+
+        This corresponds to the "data fit" term in the likelihood, measuring how well
+        the model predicts the observed events.
+
+        Can be overwritten to provide a far more efficient implementation that only computes the intensities of the "correct" classes at each time-point.
+
+        Args:
+            ts: Observed event sequences (batched, padded). Shape: (batch_size, seq_len)
+
+        Returns:
+            Intensities for each event in batch. Shape: (batch_size, seq_len)
+
+        """
+
+        L = ts.time_points.shape[1]
+        valid_events = ts.event_mask  # (B, L)
+
+        intensities = torch.stack([self.intensity(ts.time_points[:, l], ts=ts) for l in range(L)], dim=1)  # (B, L, D)
+        event_types = ts.event_types_idx_safe.unsqueeze(-1)  # (B, L, 1); padding mapped to a valid index
+        intensities = torch.gather(intensities, dim=2, index=event_types).squeeze(-1)  # (B, L)
+
+        intensities[~valid_events] = 0.0
+
+        return intensities  # (B, L)
+
+
+class BaselineIntensityModule(_IntensityComponent):
     """
     Abstract base class for baseline intensity modules in Hawkes processes.
 
@@ -50,20 +170,7 @@ class BaselineIntensityModule(nn.Module, ABC):
         raw intensity values.
     """
 
-    _tpp_recorded = True  # constructor arguments are recorded for checkpoints
-
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
-        records_init(cls)
-
-
-    def __init__(self, D: int):
-        """
-        Args:
-            D: Number of event types (dimensions)
-        """
-        super().__init__()
-        self.D = D
+    _component = "baseline"
 
     def breakpoints(self) -> Optional[torch.Tensor]:
         """Absolute times where the baseline's slope or value changes (knots), or ``None``.
@@ -100,81 +207,19 @@ class BaselineIntensityModule(nn.Module, ABC):
     def intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """Baseline intensity at Q query times per sequence. Shape ``(B, Q)`` -> ``(B, Q, D)``.
 
-        Default loops the single-time ``intensity`` over the query axis (identical to
-        per-point evaluation).  History-free baselines override with a vectorised form.
+        Baselines do not depend on the history, so the queries are evaluated in one call.
         """
-        Q = query_times.shape[1]
-        return torch.stack([self.intensity(query_times[:, k], ts) for k in range(Q)], dim=1)  # (B, Q, D)
+        B, Q = query_times.shape
+        return self.intensity(query_times.reshape(-1), ts).reshape(B, Q, self.D).contiguous()
 
-    def cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Compute the integral of baseline intensity from 0 to T.
+    def cumulative_intensity_at(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """``Λ_d(T)`` from 0 at Q end times per sequence.  ``(B, Q)`` or ``(B, Q, D)`` -> ``(B, Q, D)``."""
+        B, Q = T.shape[:2]
+        if T.dim() == 2:
+            T = T.unsqueeze(-1).expand(B, Q, self.D)
+        return self._cumulative_intensity(T.reshape(B * Q, self.D), ts).reshape(B, Q, self.D).contiguous()
 
-        Normalises ``T`` to shape ``(B, D)`` (broadcasting ``(B, 1)`` or expanding
-        ``(B,)`` across all D dimensions) before delegating to
-        ``_cumulative_intensity``.  Subclasses should override ``_cumulative_intensity``
-        and can assume ``T`` is always ``(B, D)``.
-
-        Args:
-            T: End times. Shape: ``(B,)``, ``(B, 1)``, or ``(B, D)``
-            ts: Historical events. Shape: (B, N)
-
-        Returns:
-            Cumulative baseline intensity for each event type. Shape: (B, D)
-        """
-        B = T.shape[0]
-        if T.dim() == 1:
-            T = T.unsqueeze(1).expand(B, self.D)  # (B,) -> (B, D)
-        elif T.shape[1] == 1:
-            T = T.expand(B, self.D)  # (B, 1) -> (B, D)
-        return self._cumulative_intensity(T, ts)
-
-    def _cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Internal implementation of ``cumulative_intensity``.  ``T`` is guaranteed
-        to have shape ``(B, D)`` when this is called.
-
-        Subclasses used with analytical CI must override this method.
-        Subclasses used exclusively with numerical integration may leave it
-        unimplemented.
-        """
-        raise NotImplementedError(
-            f"{type(self).__name__} does not implement _cumulative_intensity(). "
-            "This is only required for baselines used with analytical CI."
-        )
-
-    def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Compute the positive part of the likelihood for the baseline intensities: the baseline intensities at event times for the correct class.
-
-        This corresponds to the "data fit" term in the likelihood, measuring how well
-        the model predicts the observed events.
-
-        Can be overwritten to provide a far more efficient implementation that only computes the intensities of the "correct" classes at each time-point.
-
-        Args:
-            ts: Observed event sequences (batched, padded). Shape: (batch_size, seq_len)
-
-        Returns:
-            Baseline intensities for each event in batch. Shape: (batch_size, seq_len)
-
-        """
-
-        B = ts.time_points.shape[0]
-        L = ts.time_points.shape[1]
-        valid_events = ts.event_mask  # (B, L)
-
-        intensities = torch.stack([self.intensity(ts.time_points[:, i], ts=ts) for i in range(L)], dim=1)  # (B, L, D)
-        intensities = torch.gather(intensities, dim=2, index=ts.event_types_idx_safe.unsqueeze(-1)).squeeze(
-            -1
-        )  # (B, L)
-
-        intensities[~valid_events] = 0.0
-
-        return intensities  # (B, L)
-
-
-class KernelIntensityModule(nn.Module, ABC):
+class KernelIntensityModule(_IntensityComponent):
     """
     Abstract base class for kernel functions in Hawkes processes.
 
@@ -190,26 +235,21 @@ class KernelIntensityModule(nn.Module, ABC):
         raw intensity values, which are masked later.
     """
 
-    _tpp_recorded = True  # constructor arguments are recorded for checkpoints
-
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
-        records_init(cls)
-
-
-    def __init__(self, D: int):
-        """
-        Args:
-            D: Number of event types (dimensions)
-        """
-        super().__init__()
-        self.D = D
+    _component = "kernel"
 
     def breakpoints(self) -> Optional[torch.Tensor]:
         """Lags Δt after an event where the kernel's slope or value changes (knots), or ``None``.
 
         Between consecutive breakpoints the kernel is linear or constant in Δt, so its maximum
         lies at a breakpoint or a window edge (used to bound the thinning sampler).
+        """
+        return None
+
+    def total_mass(self) -> Optional[torch.Tensor]:
+        """``∫_0^∞ φ_{d,j}(Δt) dΔt`` in internal time, ``(D_target, D_source)``, when it is known in closed form.
+
+        ``None`` (the default) leaves the integral to the caller, which falls back to the
+        kernel's support and cumulative intensity, then to quadrature.
         """
         return None
 
@@ -240,85 +280,75 @@ class KernelIntensityModule(nn.Module, ABC):
     def intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """Kernel intensity at Q query times per sequence. Shape ``(B, Q)`` -> ``(B, Q, D)``.
 
-        Default loops the single-time ``intensity`` over the query axis (identical to
-        per-point evaluation).  Kernels override with a vectorised causal sum.
+        Default: the single-time ``intensity`` on each sequence repeated once per query, in
+        chunks of bounded size. Kernels may override with a direct vectorised form.
         """
-        Q = query_times.shape[1]
-        return torch.stack([self.intensity(query_times[:, k], ts) for k in range(Q)], dim=1)  # (B, Q, D)
+        return _per_query(lambda q, rep: self.intensity(q.reshape(-1), rep), query_times, ts, self.D)
 
-    def cumulative_intensity(
-        self,
-        T: torch.Tensor,
-        ts: BatchedMVEventData,
+    def cumulative_intensity_at(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """``Λ_d(T)`` from 0 at Q end times per sequence.  ``(B, Q)`` or ``(B, Q, D)`` -> ``(B, Q, D)``.
+
+        Events at or after an end time do not contribute. Default: :meth:`cumulative_intensity`
+        on each sequence repeated once per query, in chunks of bounded size.
+        """
+        B, Q = T.shape[:2]
+        if T.dim() == 2:
+            T = T.unsqueeze(-1).expand(B, Q, self.D)
+        return _per_query(lambda q, rep: self.cumulative_intensity(q.reshape(-1, self.D), rep), T, ts, self.D)
+
+    def interval_cumulative_intensity(
+        self, t_lo: torch.Tensor, t_hi: torch.Tensor, ts: BatchedMVEventData
     ) -> torch.Tensor:
+        """``∫ φ`` over every inter-event interval ``[t_lo_i, t_hi_i]``.  ``(B, L+1)`` -> ``(B, L+1, D)``.
+
+        Interval ``i`` lies between events ``i-1`` and ``i``, so only earlier events contribute
+        and the integral is ``Λ(t_hi_i) − Λ(t_lo_i)``. For contiguous intervals (each one starts
+        where the previous ends) Λ is evaluated once per boundary.
         """
-        Compute the integral of kernel intensity from 0 to T.
+        contiguous = t_lo.dim() == 2 and t_lo.shape[1] > 1 and torch.equal(t_lo[:, 1:], t_hi[:, :-1])
+        if contiguous and self._has_pair_integral() and bool((t_lo[:, 0] == 0).all()):
+            return self._interval_ci_from_pairs(t_hi, ts)
+        hi = self.cumulative_intensity_at(t_hi, ts)
+        if contiguous:
+            lo = torch.cat([self.cumulative_intensity_at(t_lo[:, :1], ts), hi[:, :-1]], dim=1)
+        else:
+            lo = self.cumulative_intensity_at(t_lo, ts)
+        return hi - lo
 
-        Normalises ``T`` to shape ``(B, D)`` (broadcasting ``(B, 1)`` or expanding
-        ``(B,)`` across all D dimensions) before delegating to
-        ``_cumulative_intensity``.  Subclasses should override ``_cumulative_intensity``
-        and can assume ``T`` is always ``(B, D)``.
+    def _pair_integral(self, dt: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
+        """``∫_0^{dt_m} φ_{d, source_m}`` for M (lag, source type) pairs.  ``(M,)`` -> ``(M, D)``.
 
-        Args:
-            T: End times. Shape: ``(B,)``, ``(B, 1)``, or ``(B, D)``
-            ts: Historical events. Shape: (B, N)
-
-        Returns:
-            Cumulative kernel intensity for each event type. Shape: (B, D)
+        Optional: kernels that implement it get the causal-pair interval path.
         """
-        B = T.shape[0]
-        if T.dim() == 1:
-            T = T.unsqueeze(1).expand(B, self.D)  # (B,) -> (B, D)
-        elif T.shape[1] == 1:
-            T = T.expand(B, self.D)  # (B, 1) -> (B, D)
-        return self._cumulative_intensity(T, ts)
+        raise NotImplementedError
 
-    def _cumulative_intensity(
-        self,
-        T: torch.Tensor,
-        ts: BatchedMVEventData,
-    ) -> torch.Tensor:
+    def _has_pair_integral(self) -> bool:
+        return type(self)._pair_integral is not KernelIntensityModule._pair_integral
+
+    def _interval_ci_from_pairs(self, t_hi: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Per-interval ``∫ φ`` from the causal (boundary, earlier event) pairs only.
+
+        ``G_i = Σ_{j<i} ∫_0^{t_hi_i − t_j} φ`` at every interval end; interval ``i`` (from the end
+        of interval ``i-1``) is ``G_i − G_{i-1}``. Positions past a row's last interval are 0.
         """
-        Internal implementation of ``cumulative_intensity``.  ``T`` is guaranteed
-        to have shape ``(B, D)`` when this is called.
-
-        Subclasses used exclusively with numerical integration may leave this
-        unimplemented.
-        """
-        raise NotImplementedError(
-            f"{type(self).__name__} does not implement _cumulative_intensity(). "
-            "This is only required for kernels used with analytical CI."
-        )
-
-    def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Compute the positive part of the likelihood for the kernel intensities: the kernel intensities at event times for the correct class.
-
-        This corresponds to the "data fit" term in the likelihood, measuring how well
-        the model predicts the observed events.
-
-        Can be overwritten to provide a far more efficient implementation that only computes the intensities of the "correct" classes at each time-point.
-
-        Args:
-            ts: Observed event sequences (batched, padded). Shape: (batch_size, seq_len)
-
-        Returns:
-            Kernel intensities for each event in batch. Shape: (batch_size, seq_len)
-
-        """
-
-        B = ts.time_points.shape[0]
-        L = ts.time_points.shape[1]
-        valid_events = ts.event_mask  # (B, L)
-
-        intensities = torch.stack([self.intensity(ts.time_points[:, l], ts=ts) for l in range(L)], dim=1)  # (B, L, D)
-        event_types = ts.event_types_idx_safe.unsqueeze(-1)  # (B, L, 1); padding mapped to a valid index
-        intensities = torch.gather(intensities, dim=2, index=event_types).squeeze(-1)  # (B, L)
-
-        intensities[~valid_events] = 0.0
-
-        return intensities  # (B, L)
-
+        B, I = t_hi.shape
+        N = ts.time_points.shape[1] if len(ts) > 0 else 0
+        out = torch.zeros(B, I, self.D, device=t_hi.device, dtype=t_hi.dtype)
+        if N == 0:
+            return out
+        n = ts.event_mask.sum(dim=1)  # (B,) real events per row
+        i_idx = torch.arange(I, device=t_hi.device)
+        j_idx = torch.arange(N, device=t_hi.device)
+        pairs = (j_idx.view(1, 1, N) < i_idx.view(1, I, 1)) & ts.event_mask.unsqueeze(1)
+        pairs = pairs & (i_idx.view(1, I, 1) <= n.view(B, 1, 1))  # (B, I, N)
+        b, i, j = pairs.nonzero(as_tuple=True)
+        if b.numel() == 0:
+            return out
+        dt = t_hi[b, i] - ts.time_points[b, j].to(t_hi.dtype)
+        vals = self._pair_integral(dt, ts.event_types_idx_safe[b, j]).to(t_hi.dtype)  # (M, D)
+        out.index_put_((b, i), vals, accumulate=True)  # G
+        interval = out - torch.cat([torch.zeros_like(out[:, :1]), out[:, :-1]], dim=1)
+        return interval.masked_fill((i_idx.view(1, I) > n.view(B, 1)).unsqueeze(-1), 0.0)
 
 # ============================================================================
 # Concrete implementations
@@ -437,8 +467,6 @@ class ConstantBaselineModule(BaselineIntensityModule):
 
         """
 
-        B = ts.time_points.shape[0]
-        L = ts.time_points.shape[1]
         valid_events = ts.event_mask  # (B, L)
 
         mu = self.transform_params()[0]  # (D,)
@@ -552,6 +580,74 @@ class LogLinearBaselineModule(BaselineIntensityModule):
         return masked_intensities
 
 
+class _TabulatedBaselineModule(BaselineIntensityModule):
+    """Baselines tabulated on knots of the time axis: heights ``h_knots`` ``(D, K)``, locations ``knot_locs`` ``(K,)``.
+
+    ``_interp`` is the interpolant class (:class:`~torchpp.utils.math.LinearSpline` or
+    :class:`~torchpp.utils.math.PiecewiseConstant`). Subclasses build ``h_knots`` (a parameter,
+    stored through ``inverse_softplus`` when ``constrained``) and the ``knot_locs`` buffer in their constructors.
+    """
+
+    _interp: type
+
+    def breakpoints(self) -> torch.Tensor:
+        return self.knot_locs
+
+    def _init_parameters(self, h_knots: torch.Tensor):
+        """Initialize the learnable parameters."""
+        if self.constrained:
+            self.h_knots = nn.Parameter(inverse_softplus(h_knots))
+        else:
+            self.h_knots = nn.Parameter(h_knots.clone())
+
+    def transform_params(self):
+        "Return the parameters in their actual/constrained form."
+        return (F.softplus(self.h_knots),) if self.constrained else (self.h_knots,)
+
+    def get_heights(self):
+        """Returns non-negative knot heights: Shape (D, num_knots)
+
+        Note: Returns a tuple containing the tensor for consistency with transform_params().
+        Use (h,) = self.get_heights() to unpack.
+        """
+        return self.transform_params()
+
+    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData):
+        """
+        lambda_d(t) = h_k + m_k * delta  (spline), h_k (piecewise constant)
+        Returns: (batch_size, D)
+        """
+
+        (h,) = self.get_heights()  # (D, K)
+
+        return self._interp.interpolate(self.knot_locs, h, t)  # (B, D)
+
+    def _cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData):
+        """
+        Calculates the integral from 0 to T for each dimension.
+        T is guaranteed (B, D) by the base class.
+        """
+        (h,) = self.get_heights()  # (D, K)
+        return self._interp.integrate(x_knots=self.knot_locs, y_knots=h, t=T)  # (B, D)
+
+    def event_intensities(self, ts: BatchedMVEventData):
+        valid_events = ts.event_mask  # (B, N)
+
+        flat_times = ts.time_points.flatten()  # (B*N)
+
+        # Evaluate intensity at all event times. This is valid because the baseline is
+        # history-independent, so ts is only used for shape context.
+        all_intensities = self.intensity(flat_times, ts)  # (B*N, D)
+        all_intensities = all_intensities.view(ts.time_points.shape[0], ts.time_points.shape[1], self.D)  # (B, N, D)
+
+        # event_types_idx_safe replaces padding (-1) with 0; masked out below.
+        event_intensities = torch.gather(all_intensities, dim=2, index=ts.event_types_idx_safe.unsqueeze(2)).squeeze(2)
+
+        event_intensities = event_intensities.masked_fill(~valid_events, 0.0)
+
+        return event_intensities
+
+
 @dataclass
 class SplineBaselineParams:
     h_knots: torch.Tensor  # Shape: (D, num_knots)
@@ -560,8 +656,10 @@ class SplineBaselineParams:
     delta_ts: torch.Tensor
 
 
-class SplineBaselineModule(BaselineIntensityModule):
+class SplineBaselineModule(_TabulatedBaselineModule):
     """Spline-based baseline intensity module."""
+
+    _interp = LinearSpline
 
     def __init__(
         self,
@@ -599,8 +697,9 @@ class SplineBaselineModule(BaselineIntensityModule):
             h_knots = self._init_random_parameters(D, num_knots, generator, dataset_stats=dataset_stats)
             self._init_parameters(h_knots)
 
-            if isinstance(delta_t, float) or delta_t.numel() == 1:
-                knot_locs = torch.arange(num_knots, dtype=torch.float32) * delta_t
+            step = _uniform_spacing(delta_t)
+            if step is not None:
+                knot_locs = torch.arange(num_knots, dtype=torch.float32) * step
             else:
                 knot_locs = _check_knots_start_at_zero(torch.cumsum(delta_t, dim=0), type(self).__name__)
 
@@ -617,9 +716,6 @@ class SplineBaselineModule(BaselineIntensityModule):
             self.num_knots = params.h_knots.shape[1]
 
         assert self.num_knots == self.h_knots.shape[1], "Number of knots mismatch"
-
-    def breakpoints(self) -> torch.Tensor:
-        return self.knot_locs
 
     def _init_random_parameters(
         self,
@@ -646,64 +742,6 @@ class SplineBaselineModule(BaselineIntensityModule):
             initial_h = torch.rand(D, num_knots, generator=generator) + 0.1
         return initial_h
 
-    def _init_parameters(self, h_knots: torch.Tensor):
-        """Initialize the learnable parameters."""
-        if self.constrained:
-            self.h_knots = torch.nn.Parameter(inverse_softplus(h_knots))
-        else:
-            self.h_knots = torch.nn.Parameter(h_knots.clone())
-
-    def transform_params(self):
-        "Return the parameters in their actual/constrained form."
-        return (F.softplus(self.h_knots),) if self.constrained else (self.h_knots,)
-
-    def get_heights(self):
-        """Returns non-negative knot heights: Shape (D, num_knots)
-
-        Note: Returns a tuple containing the tensor for consistency with transform_params().
-        Use (h,) = self.get_heights() to unpack.
-        """
-        return self.transform_params()
-
-    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData):
-        """
-        lambda_d(t) = h_k + m_k * delta
-        Returns: (batch_size, D)
-        """
-
-        (h,) = self.get_heights()  # (D, K)
-
-        intensity = LinearSpline.interpolate(self.knot_locs, h, t)  # (B,D)
-
-        return intensity
-
-    def _cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData):
-        """
-        Calculates the integral from 0 to T for each dimension.
-        T is guaranteed (B, D) by the base class.
-        """
-        (h,) = self.get_heights()  # (D, K)
-        return LinearSpline.integrate(x_knots=self.knot_locs, y_knots=h, t=T)  # (B, D)
-
-    def event_intensities(self, ts: BatchedMVEventData):
-        valid_events = ts.event_mask  # (B, N)
-
-        flat_times = ts.time_points.flatten()  # (B*N)
-        flat_events = ts.event_types.flatten()  # (B*N)
-
-        # Evaluate intensity at all event times. This is valid because the spline
-        # baseline is history-independent, so ts is only used for shape context.
-        all_intensities = self.intensity(flat_times, ts)  # (B*N, D)
-        all_intensities = all_intensities.view(ts.time_points.shape[0], ts.time_points.shape[1], self.D)  # (B, N, D)
-
-        # event_types_idx_safe replaces padding (-1) with 0; masked out below.
-        event_intensities = torch.gather(all_intensities, dim=2, index=ts.event_types_idx_safe.unsqueeze(2)).squeeze(2)
-
-        event_intensities = event_intensities.masked_fill(~valid_events, 0.0)
-
-        return event_intensities
-
-
 @dataclass
 class PiecewiseConstantBaselineParams:
     h_knots: torch.Tensor  # Shape: (D, num_knots) — bin heights
@@ -712,7 +750,7 @@ class PiecewiseConstantBaselineParams:
     delta_ts: torch.Tensor
 
 
-class PiecewiseConstantBaselineModule(BaselineIntensityModule):
+class PiecewiseConstantBaselineModule(_TabulatedBaselineModule):
     """Piecewise-constant baseline intensity module for Hawkes processes.
 
     Between consecutive knots the intensity is constant (zero-order hold).
@@ -721,6 +759,8 @@ class PiecewiseConstantBaselineModule(BaselineIntensityModule):
     Intensity:          λ_d(t) = h_k   for x_k ≤ t < x_{k+1}
     Cumulative intens.: Λ_d(T) = Σ_{j<k} h_j Δx_j  +  h_k (T - x_k)
     """
+
+    _interp = PiecewiseConstant
 
     def __init__(
         self,
@@ -765,8 +805,9 @@ class PiecewiseConstantBaselineModule(BaselineIntensityModule):
 
             self._init_parameters(initial_h)
 
-            if isinstance(delta_t, float) or (isinstance(delta_t, torch.Tensor) and delta_t.numel() == 1):
-                knot_locs = torch.arange(num_knots, dtype=torch.float32) * delta_t
+            step = _uniform_spacing(delta_t)
+            if step is not None:
+                knot_locs = torch.arange(num_knots, dtype=torch.float32) * step
             else:
                 knot_locs = _check_knots_start_at_zero(torch.cumsum(delta_t, dim=0), type(self).__name__)
             self.register_buffer("knot_locs", knot_locs)
@@ -780,45 +821,6 @@ class PiecewiseConstantBaselineModule(BaselineIntensityModule):
             self.num_knots = params.h_knots.shape[1]
 
         assert self.knot_locs.shape[0] == self.h_knots.shape[1]
-
-    def breakpoints(self) -> torch.Tensor:
-        return self.knot_locs
-
-    def _init_parameters(self, h_knots: torch.Tensor):
-        if self.constrained:
-            self.h_knots = nn.Parameter(inverse_softplus(h_knots))
-        else:
-            self.h_knots = nn.Parameter(h_knots.clone())
-
-    def transform_params(self):
-        return (F.softplus(self.h_knots),) if self.constrained else (self.h_knots,)
-
-    def get_heights(self):
-        return self.transform_params()
-
-    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData):
-
-        (h,) = self.get_heights()  # (D, K)
-        return PiecewiseConstant.interpolate(self.knot_locs, h, t)  # (B, D)
-
-    def _cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData):
-        """
-        T is guaranteed (B, D) by the base class.
-        """
-        (h,) = self.get_heights()  # (D, K)
-        return PiecewiseConstant.integrate(x_knots=self.knot_locs, y_knots=h, t=T)
-
-    def event_intensities(self, ts: BatchedMVEventData):
-        valid_events = ts.event_mask  # (B, N)
-        flat_times = ts.time_points.flatten()  # (B*N)
-        all_intensities = self.intensity(flat_times, ts)  # (B*N, D)
-        all_intensities = all_intensities.view(ts.time_points.shape[0], ts.time_points.shape[1], self.D)  # (B, N, D)
-        event_intensities = torch.gather(all_intensities, dim=2, index=ts.event_types_idx_safe.unsqueeze(2)).squeeze(
-            2
-        )  # (B, N)
-        event_intensities = event_intensities.masked_fill(~valid_events, 0.0)
-        return event_intensities
-
 
 @dataclass
 class ExpKernelParams:
@@ -940,6 +942,92 @@ class ExpKernelModule(KernelIntensityModule):
         else:
             return self.alpha * self._alpha_scale, F.softplus(self.log_beta)
 
+    def total_mass(self) -> torch.Tensor:
+        """``alpha``: ``∫ α β e^{-βΔt} dΔt = α``, ``(D, D)`` ``[target, source]``."""
+        alpha, _ = self.transform_params()
+        return alpha
+
+    # Sequences with at least this many events (and D*D < N) use the linear-time scan for
+    # ``event_intensities`` / ``intensities_at_queries``; shorter ones use the pairwise form.
+    scan_min_events: int = 2048
+    # Events per chunk of the scan.
+    scan_chunk: int = 512
+
+    def _uses_scan(self, N: int) -> bool:
+        return N >= self.scan_min_events and self.D * self.D < N
+
+    def _decayed_prefix_sums(
+        self,
+        query_times: torch.Tensor,
+        ts: BatchedMVEventData,
+        receivers: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Strictly-past decayed event counts per source type, in ``O(N*D^2)`` per sequence.
+
+        ``S_{dk}(x) = sum_{j: t_j < x, m_j = k} exp(-beta_{dk} (x - t_j))`` for every query ``x``
+        (``(B, Q)``, native time, any order). Returns float64 of shape ``(B, Q, D, D)`` indexed
+        ``[target d, source k]``, or ``(B, Q, D)`` over sources when ``receivers`` (``(B, Q)``
+        target types) is given. Padded events never contribute; events tied with ``x`` are excluded
+        (comparison in the native time dtype).
+
+        Within a chunk of ``scan_chunk`` events the sums are a log-cumulative-sum relative to the
+        chunk's first event time; chunks are chained by a linear carry decayed by the gap between
+        chunk starts, so every exponent that is exponentiated is non-positive.
+        """
+        B, Q = query_times.shape
+        N = ts.time_points.shape[1]
+        D = self.D
+        dev = ts.time_points.device
+        _, beta = self.transform_params()
+        beta = beta.double()  # (D, D) [target, source]
+        neg = -1e30  # finite stand-in for log 0 (keeps logcumsumexp gradients finite)
+
+        mask = ts.event_mask
+        tp_cmp = ts.time_points.masked_fill(~mask, float("inf")).contiguous()
+        n_before = torch.searchsorted(tp_cmp, query_times.contiguous(), right=False)  # (B, Q)
+
+        C = max(1, min(self.scan_chunk, N))
+        nc = -(-N // C)
+        Np = nc * C
+        tp = ts.time_points.double()
+        one_hot = torch.nn.functional.one_hot(ts.event_types_idx_safe, D).bool() & mask.unsqueeze(-1)
+        if Np > N:
+            tp = torch.cat([tp, tp[:, -1:].expand(B, Np - N)], dim=1)
+            one_hot = torch.cat([one_hot, one_hot.new_zeros(B, Np - N, D)], dim=1)
+        tp = tp.view(B, nc, C)
+        one_hot = one_hot.view(B, nc, C, 1, D)
+        start = tp[:, :, 0]  # (B, nc) chunk reference times
+
+        logw = beta * (tp - start.unsqueeze(-1)).unsqueeze(-1).unsqueeze(-1)  # (B, nc, C, D, D)
+        logw = logw.masked_fill(~one_hot, neg)
+        cum = torch.logcumsumexp(logw, dim=2)  # inclusive within the chunk
+
+        # carry[:, c] = sum over events before chunk c of exp(-beta (start_c - t_j)), (B, nc, D, D)
+        gap = (start[:, 1:] - start[:, :-1]).clamp(min=0).unsqueeze(-1).unsqueeze(-1)  # (B, nc-1, 1, 1)
+        decay = torch.exp(-beta * gap)
+        add = torch.exp(cum[:, :-1, -1] - beta * gap)
+        carry = [cum.new_zeros(B, D, D)]
+        for c in range(nc - 1):
+            carry.append(carry[-1] * decay[:, c] + add[:, c])
+        carry = torch.stack(carry, dim=1)
+
+        has_past = n_before > 0
+        idx = (n_before - 1).clamp(min=0)  # last past event
+        chunk = idx // C
+        rows = torch.arange(B, device=dev).unsqueeze(1)
+        lag = (query_times.double() - start[rows, chunk]).clamp(min=0)  # (B, Q)
+        cum_flat = cum.view(B, Np, D, D)
+        if receivers is None:
+            cum_q, carry_q, beta_q = cum_flat[rows, idx], carry[rows, chunk], beta
+            lag = lag.unsqueeze(-1).unsqueeze(-1)
+            valid = has_past.unsqueeze(-1).unsqueeze(-1)
+        else:
+            cum_q, carry_q, beta_q = cum_flat[rows, idx, receivers], carry[rows, chunk, receivers], beta[receivers]
+            lag = lag.unsqueeze(-1)
+            valid = has_past.unsqueeze(-1)
+        state = torch.exp(cum_q - beta_q * lag) + carry_q * torch.exp(-beta_q * lag)
+        return torch.where(valid, state, torch.zeros_like(state))
+
     def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
         """
         Compute kernel contribution to intensity.
@@ -977,6 +1065,11 @@ class ExpKernelModule(KernelIntensityModule):
         N = ts.time_points.shape[1] if len(ts) > 0 else 0
         if N == 0:
             return torch.zeros(B, Q, self.D, device=query_times.device, dtype=query_times.dtype)
+
+        if self._uses_scan(N):
+            state = self._decayed_prefix_sums(query_times, ts)  # (B, Q, D, D)
+            out = (state * (alpha * beta).double()).sum(dim=3)
+            return out.to(torch.promote_types(alpha.dtype, query_times.dtype))
 
         clamped_types = ts.event_types_idx_safe  # (B, N)
         alpha_bnd = alpha[:, clamped_types].permute(1, 2, 0)  # (B, N, D)
@@ -1037,6 +1130,64 @@ class ExpKernelModule(KernelIntensityModule):
         integral = integral.T  # (B, D)
         return integral
 
+    def cumulative_intensity_at(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """``Λ_d(T) = Σ_{t_i < T} α_{d,m_i} (1 − e^{−β_{d,m_i}(T − t_i)})`` at Q end times.
+
+        ``(B, Q)`` or ``(B, Q, D)`` -> ``(B, Q, D)``, as one pairwise sum over (query, event).
+        """
+        B, Q = T.shape[:2]
+        if T.dim() == 2:
+            T = T.unsqueeze(-1).expand(B, Q, self.D)
+        N = ts.time_points.shape[1] if len(ts) > 0 else 0
+        if N == 0 or Q == 0:
+            return torch.zeros(B, Q, self.D, device=T.device, dtype=T.dtype)
+        alpha, beta = self.transform_params()
+        types = ts.event_types_idx_safe  # (B, N)
+        alpha_bnd = alpha[:, types].permute(1, 2, 0).unsqueeze(1)  # (B, 1, N, D)
+        beta_bnd = beta[:, types].permute(1, 2, 0).unsqueeze(1)  # (B, 1, N, D)
+        tp = ts.time_points.unsqueeze(1).unsqueeze(3)  # (B, 1, N, 1)
+        Tq = T.unsqueeze(2)  # (B, Q, 1, D)
+        valid = ts.event_mask.unsqueeze(1).unsqueeze(3) & (tp < Tq)  # (B, Q, N, D)
+        delta = torch.where(valid, Tq - tp, torch.zeros_like(Tq - tp))
+        contrib = alpha_bnd * (1 - torch.exp(-beta_bnd * delta))
+        return contrib.masked_fill(~valid, 0).sum(dim=2)  # (B, Q, D)
+
+    def interval_cumulative_intensity(
+        self, t_lo: torch.Tensor, t_hi: torch.Tensor, ts: BatchedMVEventData
+    ) -> torch.Tensor:
+        """``∫ φ`` over every inter-event interval in ``O(L·D²)`` per sequence.  ``(B, L+1, D)``.
+
+        For interval ``i`` (bounds at or after event ``i-1``, only events ``j < i`` before it)
+        ``∫ φ_d = Σ_k α_{d,k} (S_{dk}(t_lo_i) − S_{dk}(t_hi_i))`` with
+        ``S_{dk}(x) = Σ_{j<i, m_j=k} e^{−β_{dk}(x − t_j)}``. ``log Σ e^{β t_j}`` is a running
+        log-sum-exp over the events, so no pairwise (interval, event) tensor is built.
+        Computed in float64; falls back to the pairwise form for large ``D``.
+        """
+        if t_lo.dim() != 2:
+            return super().interval_cumulative_intensity(t_lo, t_hi, ts)
+        B, I = t_lo.shape
+        N = ts.time_points.shape[1] if len(ts) > 0 else 0
+        if N == 0:
+            return torch.zeros(B, I, self.D, device=t_lo.device, dtype=t_lo.dtype)
+        if self.D > N or I != N + 1:
+            return super().interval_cumulative_intensity(t_lo, t_hi, ts)
+        alpha, beta = (p.double() for p in self.transform_params())  # (D, D) [target, source]
+        tp = ts.time_points.double()  # (B, N)
+        types = ts.event_types_idx_safe
+        one_hot = torch.nn.functional.one_hot(types, self.D).bool() & ts.event_mask.unsqueeze(-1)  # (B, N, D_src)
+        # log e^{β_{dk} t_j} for events of source type k, -inf elsewhere: (B, N, D_tgt, D_src)
+        logw = beta.unsqueeze(0).unsqueeze(0) * tp.unsqueeze(-1).unsqueeze(-1)
+        logw = logw.masked_fill(~one_hot.unsqueeze(2), float("-inf"))
+        log_a = torch.logcumsumexp(logw, dim=1)  # inclusive over events
+        neg = torch.full_like(log_a[:, :1], float("-inf"))
+        log_a = torch.cat([neg, log_a], dim=1)  # (B, N+1, D, D): interval i sees events j < i
+
+        def s_at(x):
+            return torch.exp(log_a - beta * x.double().unsqueeze(-1).unsqueeze(-1))  # (B, N+1, D, D)
+
+        diff = (s_at(t_lo) - s_at(t_hi)) * alpha  # (B, N+1, D, D)
+        return diff.sum(dim=3).to(t_lo.dtype)  # (B, N+1, D)
+
     def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
         """
         Efficiently compute the pairwise interaction terms for all events in ts, using a lower triangular matrix approach.
@@ -1048,6 +1199,13 @@ class ExpKernelModule(KernelIntensityModule):
             torch.Tensor: Tensor of positive likelihood intensities
         """
         valid_events = ts.event_mask
+        if self._uses_scan(ts.time_points.shape[1]):
+            alpha, beta = self.transform_params()
+            types = ts.event_types_idx_safe
+            state = self._decayed_prefix_sums(ts.time_points, ts, receivers=types)  # (B, N, D_src)
+            out = (state * (alpha * beta).double()[types]).sum(dim=2)
+            out = out.masked_fill(~valid_events, 0.0)
+            return out.to(torch.promote_types(alpha.dtype, ts.time_points.dtype))
         # A pair is valid only if both events are real (non-padded).
         valid_event_mask = valid_events.unsqueeze(2) & valid_events.unsqueeze(1)
 
@@ -1069,9 +1227,10 @@ class ExpKernelModule(KernelIntensityModule):
         alpha_matrix = alpha[receiver_types, trigger_types]  # Shape: (B, N, N)
         beta_matrix = beta[receiver_types, trigger_types]  # Shape: (B, N, N)
 
-        # Kernel: alpha * beta * exp(-beta * dt). Clamp exponent for safety against underflow.
+        # Kernel: alpha * beta * exp(-beta * dt). Non-causal pairs (dt < 0) are capped at 0 so
+        # exp cannot overflow; they are masked out below.
         exponent = -beta_matrix * time_diffs_safe
-        exponent = torch.clamp(exponent, min=-20, max=0)
+        exponent = torch.clamp(exponent, max=0)
         exp_kernel = torch.exp(exponent)
         interaction_terms = alpha_matrix * beta_matrix * exp_kernel  # Shape: (B,N, N)
 
@@ -1091,11 +1250,182 @@ class ExpKernelModule(KernelIntensityModule):
 @dataclass
 class SplineKernelParams:
     h_knots: torch.Tensor  # Shape: (D, D, num_knots) — knot heights per (recv, trig) pair
-    delta_ts: torch.Tensor  # Shape: (num_knots,) — knot spacings (cumsum → knot_locs on Δt axis)
+    # Shape: (num_knots,). Not read by SplineKernelModule: its knots come from the module's ``delta_t`` argument.
+    delta_ts: torch.Tensor
     tail_delta: Optional[torch.Tensor] = None  # Scalar — initial spacing to the zero-height tail knot
 
 
-class SplineKernelModule(KernelIntensityModule):
+class _TabulatedKernelModule(KernelIntensityModule):
+    """Kernels tabulated on knots of the lag axis, one interpolant per (receiver, trigger) pair.
+
+    ``transform_params`` returns the knot heights ``(D_recv, D_trig, K)`` and the knot locations
+    ``(K,)``; ``_interp`` is the interpolant class (:class:`~torchpp.utils.math.LinearSpline` or
+    :class:`~torchpp.utils.math.PiecewiseConstant`). Subclasses implement the three hooks below;
+    the intensity, the cumulative intensity and the event intensities are shared. Subclasses keep
+    their own constructors and parameters.
+    """
+
+    _interp: type
+
+    def _values_for_trigger(self, delta_t: torch.Tensor, trigger_types: torch.Tensor) -> torch.Tensor:
+        """Kernel values of the given trigger types for every receiver.  ``(M,), (M,) -> (M, D_recv)``."""
+        raise NotImplementedError
+
+    def _values_for_pairs(
+        self, delta_t: torch.Tensor, receiver_types: torch.Tensor, trigger_types: torch.Tensor
+    ) -> torch.Tensor:
+        """Kernel value of each (receiver, trigger) pair.  ``(M,), (M,), (M,) -> (M,)``."""
+        raise NotImplementedError
+
+    def _integrate_selected(
+        self, knot_locs: torch.Tensor, selected_h: torch.Tensor, dt_perm: torch.Tensor
+    ) -> torch.Tensor:
+        """``∫_0^{dt}`` of the kernels with heights ``selected_h`` ``(D_recv, B*N, K)`` at lags ``dt_perm`` ``(D_recv, B*N)``.
+
+        Returns ``(D_recv, B*N)``.
+        """
+        raise NotImplementedError
+
+    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """
+        Compute kernel contribution to intensity at time t.
+
+        λ_kernel_d(t) = Σ_{t_i < t} φ_{d, type(i)}(t - t_i)
+
+        where φ_{d,j}(Δt) is the kernel for receiver d, trigger type j.
+
+        Memory-efficient: only evaluates the D kernels for each event's trigger type,
+        avoiding the full (B*N, D, D) tensor.
+
+        Args:
+            t: Query times. Shape: (B,)
+            ts: Historical events. Shape: (B, N)
+
+        Returns:
+            Kernel intensity for each event type. Shape: (B, D)
+        """
+        B = t.shape[0]
+        N = ts.time_points.shape[1] if len(ts) > 0 else 0
+
+        if N == 0:
+            return torch.zeros(B, self.D, device=t.device, dtype=t.dtype)
+
+        valid_mask = ts.event_mask  # (B, N)
+        past_event_mask = ts.time_points < t.unsqueeze(1)  # (B, N)
+        valid_mask = valid_mask & past_event_mask
+        delta_t = t.unsqueeze(1) - ts.time_points  # (B, N)
+        delta_t = torch.where(valid_mask, delta_t, torch.zeros_like(delta_t))
+
+        clamped_types = ts.event_types_idx_safe  # (B, N)
+        flat_dt = delta_t.reshape(-1)  # (B*N,)
+        flat_types = clamped_types.reshape(-1)  # (B*N,)
+
+        contributions = self._values_for_trigger(flat_dt, flat_types)  # (B*N, D_recv)
+        contributions = contributions.reshape(B, N, self.D)  # (B, N, D_recv)
+
+        contributions = contributions.masked_fill(~valid_mask.unsqueeze(2), 0.0)
+
+        return contributions.sum(dim=1)  # (B, D)
+
+    def _pair_integral(self, dt: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
+        """``∫_0^{dt_m} φ_{d, source_m}`` for every receiver ``d``.  ``(M,)`` -> ``(M, D)``."""
+        h_knots, knot_locs = self.transform_params()  # (D, D, K), (K,)
+        h = h_knots[:, source, :].reshape(self.D * dt.shape[0], -1)  # (D*M, K)
+        t = dt.unsqueeze(0).expand(self.D, -1).reshape(-1)
+        return self._interp.integrate_flat(knot_locs, h, t).reshape(self.D, -1).T
+
+    def _cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """
+        Compute cumulative kernel intensity from 0 to T.
+        T is guaranteed (B, D) by the base class.
+
+        Λ_kernel_d(T) = Σ_{t_i < T} ∫₀^{T - t_i} φ_{d, type(i)}(s) ds
+        """
+        B = T.shape[0]
+        N = ts.time_points.shape[1] if len(ts) > 0 else 0
+
+        if N == 0:
+            return torch.zeros(B, self.D, device=T.device, dtype=T.dtype)
+
+        valid_events = ts.event_mask  # (B, N)
+        clamped_types = ts.event_types_idx_safe  # (B, N)
+
+        # Per-dimension elapsed times: (B, N, D) where [b, i, d] = T[b, d] - t_i[b]
+        delta_t = T.unsqueeze(1) - ts.time_points.unsqueeze(2)  # (B, N, D)
+
+        past_mask = ts.time_points.unsqueeze(2) < T.unsqueeze(1)  # (B, N, D)
+        valid_mask = valid_events.unsqueeze(2) & past_mask  # (B, N, D)
+        delta_t = torch.where(valid_mask, delta_t, torch.zeros_like(delta_t))
+
+        h_knots, knot_locs = self.transform_params()  # (D_recv, D_trig, K), (K,)
+        D = self.D
+
+        flat_types = clamped_types.reshape(-1)  # (B*N,)
+        selected_h = h_knots[:, flat_types, :]  # (D_recv, B*N, K)
+
+        dt_perm = delta_t.permute(2, 0, 1).reshape(D, B * N)  # (D_recv, B*N)
+
+        integrals = self._integrate_selected(knot_locs, selected_h, dt_perm)  # (D, B*N)
+
+        integrals = integrals.reshape(D, B, N).permute(1, 2, 0)  # (B, N, D)
+        integrals = integrals.masked_fill(~valid_mask, 0.0)
+
+        return integrals.sum(dim=1)  # (B, D)
+
+    def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
+        """
+        Efficiently compute kernel intensities at each event time for the correct event type.
+
+        Memory-efficient in two ways:
+        1. Uses ``_values_for_pairs`` to evaluate scalar kernel values instead of (D,D) tensors.
+        2. Only evaluates the kernel for valid (causal, non-padded) pairs, skipping the majority
+           of entries that would be zeroed out anyway.
+
+        Instead of building dense (B, N, N) tensors and masking, we extract only the M_valid
+        valid pair indices, compute M_valid evaluations, then scatter-add into the output.
+        This reduces compute and peak memory from O(B*N*N) to O(M_valid) where
+        M_valid << B*N*N for typical padded batches.
+
+        Args:
+            ts: Batch of event sequences.
+
+        Returns:
+            Kernel intensity at each event for its type. Shape: (B, N)
+        """
+        B = ts.time_points.shape[0]
+        N = ts.time_points.shape[1]
+
+        valid_events = ts.event_mask  # (B, N)
+        valid_event_mask = valid_events.unsqueeze(2) & valid_events.unsqueeze(1)  # (B, N_recv, N_trig)
+        valid_time_mask = ts.time_points.unsqueeze(2) > ts.time_points.unsqueeze(1)  # (B, N, N)
+        valid_event_mask = valid_event_mask & valid_time_mask  # (B, N_recv, N_trig)
+        # Extract only the valid pairs: indices (b, i=receiver, j=trigger)
+        valid_idx = valid_event_mask.nonzero(as_tuple=False)  # (M_valid, 3)
+        if valid_idx.shape[0] == 0:
+            return torch.zeros(B, N, device=ts.time_points.device, dtype=ts.time_points.dtype)
+
+        b_idx = valid_idx[:, 0]  # (M_valid,)
+        i_idx = valid_idx[:, 1]  # (M_valid,) - receiver
+        j_idx = valid_idx[:, 2]  # (M_valid,) - trigger
+
+        valid_diffs = ts.time_points[b_idx, i_idx] - ts.time_points[b_idx, j_idx]  # (M_valid,)
+        clamped_types = ts.event_types.clamp(min=0)  # (B, N)
+        valid_recv = clamped_types[b_idx, i_idx]  # (M_valid,)
+        valid_trig = clamped_types[b_idx, j_idx]  # (M_valid,)
+
+        kernel_vals = self._values_for_pairs(valid_diffs, valid_recv, valid_trig)  # (M_valid,)
+
+        # Scatter-add into (B, N) output indexed by receiver (b, i); avoids the dense (B, N, N)
+        # intermediate. The interpolants return values in the parameter dtype, which need not
+        # match the time dtype; the in-place scatter needs both equal.
+        out = torch.zeros(B, N, device=ts.time_points.device, dtype=ts.time_points.dtype)
+        recv_flat = b_idx * N + i_idx  # flat index into (B*N,)
+        out.view(-1).scatter_add_(0, recv_flat, kernel_vals.to(out.dtype))
+
+        return out  # (B, N)
+
+
+class SplineKernelModule(_TabulatedKernelModule):
     """Spline-based kernel module for Hawkes processes.
 
     The kernel function is a linear spline over elapsed time Δt = t - t_j,
@@ -1116,6 +1446,46 @@ class SplineKernelModule(KernelIntensityModule):
 
     Cumulative intensity is computed analytically via LinearSpline.integrate.
     """
+
+    _interp = LinearSpline
+
+    def _integrate_selected(
+        self, knot_locs: torch.Tensor, selected_h: torch.Tensor, dt_perm: torch.Tensor
+    ) -> torch.Tensor:
+        """Inlined ``LinearSpline.integrate`` for ``(D_recv, B*N, K+1)`` knot heights at ``(D_recv, B*N)`` lags."""
+        K = selected_h.shape[2]
+        D, BN = dt_perm.shape
+
+        dt_flat_for_search = dt_perm.reshape(-1)  # (D*B*N,)
+        k_flat = torch.searchsorted(knot_locs, dt_flat_for_search, right=True) - 1
+        k_flat = k_flat.clamp(0, K - 1)
+        k_all = k_flat.reshape(D, BN)  # (D, B*N)
+        offset_all = dt_perm - knot_locs[k_all]  # (D, B*N)
+
+        delta_times = knot_locs[1:] - knot_locs[:-1]  # (K,)
+        delta_heights = selected_h[:, :, 1:] - selected_h[:, :, :-1]  # (D, B*N, K)
+        slopes = delta_heights / delta_times  # (D, B*N, K)
+
+        # Segment areas: h_k * dt_k + slope_k/2 * dt_k^2 for each complete segment
+        segment_areas = selected_h[:, :, :-1] * delta_times + slopes / 2.0 * delta_times**2  # (D, B*N, K)
+
+        prefix_sums = torch.cumsum(segment_areas, dim=2)  # (D, B*N, K)
+        prefix_sums = F.pad(prefix_sums, (1, 0), value=0.0)  # (D, B*N, K+1)
+
+        slopes_padded = F.pad(slopes, (0, 1), value=0.0)  # (D, B*N, K+1)
+
+        k_exp = k_all.unsqueeze(2)  # (D, B*N, 1)
+        C_k = torch.gather(prefix_sums, 2, k_exp).squeeze(2)  # (D, B*N)
+        h_k = torch.gather(selected_h, 2, k_exp).squeeze(2)  # (D, B*N)
+        s_k = torch.gather(slopes_padded, 2, k_exp).squeeze(2)  # (D, B*N)
+
+        # Integral on the active segment: prefix_sum + h_k*offset + slope/2*offset^2.
+        # The torch.where guards skip the multiplication when the factor is exactly
+        # zero, which avoids 0 * inf = NaN at the zero-height tail knot.
+        integrals = C_k
+        integrals = integrals + torch.where(h_k != 0.0, h_k * offset_all, torch.zeros_like(h_k))
+        integrals = integrals + torch.where(s_k != 0.0, s_k / 2 * offset_all**2, torch.zeros_like(s_k))
+        return integrals
 
     def __init__(
         self,
@@ -1141,7 +1511,8 @@ class SplineKernelModule(KernelIntensityModule):
                   :func:`torchpp.utils.math.interaction_spline_knot_gaps`
                   to obtain a geometric schedule.
 
-            params: Kernel parameters. If None, initialized randomly.
+            params: Kernel parameters (heights and tail). ``params.delta_ts`` is not read: the knot
+                locations always come from ``delta_t``. If None, initialized randomly.
             seed: Random seed
             constrained: If True, heights are constrained positive via softplus.
                 If False, heights are unconstrained (can be negative for inhibition).
@@ -1155,9 +1526,10 @@ class SplineKernelModule(KernelIntensityModule):
         # Knot locations on the Δt axis: first knot is always at 0.
         # Scalar: uniform spacing 0, dt, 2*dt, …
         # Tensor (K-1 spacings): 0, cumsum(delta_t)
-        if isinstance(delta_t, float) or (isinstance(delta_t, torch.Tensor) and delta_t.numel() == 1):
-            knot_locs = torch.arange(num_knots, dtype=torch.float32) * float(delta_t)
-            default_tail_delta = float(delta_t)
+        step = _uniform_spacing(delta_t)
+        if step is not None:
+            knot_locs = torch.arange(num_knots, dtype=torch.float32) * step
+            default_tail_delta = step
         else:
             spacings = delta_t.float()
             knot_locs = torch.cat([torch.zeros(1, dtype=spacings.dtype), torch.cumsum(spacings, dim=0)])
@@ -1165,7 +1537,7 @@ class SplineKernelModule(KernelIntensityModule):
         self.register_buffer("knot_locs", knot_locs)
 
         if params is None:
-            h_knots = self._init_random_params(D, num_knots, knot_locs, generator, dataset_stats=dataset_stats)
+            h_knots = self._init_random_params(D, knot_locs, generator, dataset_stats=dataset_stats)
             tail_delta_init = default_tail_delta
         else:
             h_knots = params.h_knots
@@ -1179,7 +1551,6 @@ class SplineKernelModule(KernelIntensityModule):
     def _init_random_params(
         self,
         D: int,
-        num_knots: int,
         knot_locs: torch.Tensor,
         generator: torch.Generator,
         dataset_stats: Optional[DatasetStats] = None,
@@ -1300,7 +1671,7 @@ class SplineKernelModule(KernelIntensityModule):
 
         return h_with_tail, self.knot_locs_with_tail
 
-    def _get_spline_values_for_trigger(self, delta_t: torch.Tensor, trigger_types: torch.Tensor) -> torch.Tensor:
+    def _values_for_trigger(self, delta_t: torch.Tensor, trigger_types: torch.Tensor) -> torch.Tensor:
         """Evaluate splines only for the specified trigger types, returning (M, D_recv).
 
         Instead of computing all D×D spline values, only computes the D_recv values
@@ -1339,7 +1710,7 @@ class SplineKernelModule(KernelIntensityModule):
         result = h_k + s_k * offset.unsqueeze(0)  # (D_recv, M)
         return result.T  # (M, D_recv)
 
-    def _get_spline_values_for_pairs(
+    def _values_for_pairs(
         self, delta_t: torch.Tensor, receiver_types: torch.Tensor, trigger_types: torch.Tensor
     ) -> torch.Tensor:
         """Evaluate splines only for specific (receiver, trigger) pairs, returning scalars.
@@ -1366,173 +1737,6 @@ class SplineKernelModule(KernelIntensityModule):
         # Delegate to LinearSpline.interpolate_flat: (N, K) knots × (N,) times → (N,)
         return LinearSpline.interpolate_flat(knot_locs, selected_h, delta_t)  # (M,)
 
-    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Compute kernel contribution to intensity at time t.
-
-        λ_kernel_d(t) = Σ_{t_i < t} φ_{d, type(i)}(t - t_i)
-
-        where φ_{d,j}(Δt) is the spline kernel for receiver d, trigger type j.
-
-        Memory-efficient: only evaluates the D splines for each event's trigger type,
-        avoiding the full (B*N, D, D) tensor.
-
-        Args:
-            t: Query times. Shape: (B,)
-            ts: Historical events. Shape: (B, N)
-
-        Returns:
-            Kernel intensity for each event type. Shape: (B, D)
-        """
-        B = t.shape[0]
-        N = ts.time_points.shape[1] if len(ts) > 0 else 0
-
-        if N == 0:
-            return torch.zeros(B, self.D, device=t.device, dtype=t.dtype)
-
-        valid_mask = ts.event_mask  # (B, N)
-        past_event_mask = ts.time_points < t.unsqueeze(1)  # (B, N)
-        valid_mask = valid_mask & past_event_mask
-        delta_t = t.unsqueeze(1) - ts.time_points  # (B, N)
-        delta_t = torch.where(valid_mask, delta_t, torch.zeros_like(delta_t))
-
-        # Only evaluate the D_recv splines for each event's actual trigger type
-        # to avoid materializing (B*N, D, D).
-        clamped_types = ts.event_types_idx_safe  # (B, N)
-        flat_dt = delta_t.reshape(-1)  # (B*N,)
-        flat_types = clamped_types.reshape(-1)  # (B*N,)
-
-        contributions = self._get_spline_values_for_trigger(flat_dt, flat_types)  # (B*N, D_recv)
-        contributions = contributions.reshape(B, N, self.D)  # (B, N, D_recv)
-
-        contributions = contributions.masked_fill(~valid_mask.unsqueeze(2), 0.0)
-
-        return contributions.sum(dim=1)  # (B, D)
-
-    def _cumulative_intensity(self, T: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Compute cumulative kernel intensity from 0 to T.
-        T is guaranteed (B, D) by the base class.
-
-        Λ_kernel_d(T) = Σ_{t_i < T} ∫₀^{T - t_i} φ_{d, type(i)}(s) ds
-        """
-        B = T.shape[0]
-        N = ts.time_points.shape[1] if len(ts) > 0 else 0
-
-        if N == 0:
-            return torch.zeros(B, self.D, device=T.device, dtype=T.dtype)
-
-        valid_events = ts.event_mask  # (B, N)
-        clamped_types = ts.event_types_idx_safe  # (B, N)
-
-        # Per-dimension elapsed times: (B, N, D) where [b, i, d] = T[b, d] - t_i[b]
-        delta_t = T.unsqueeze(1) - ts.time_points.unsqueeze(2)  # (B, N, D)
-
-        past_mask = ts.time_points.unsqueeze(2) < T.unsqueeze(1)  # (B, N, D)
-        valid_mask = valid_events.unsqueeze(2) & past_mask  # (B, N, D)
-        delta_t = torch.where(valid_mask, delta_t, torch.zeros_like(delta_t))
-
-        # Vectorized cumulative intensity: gather spline knots per trigger type, then
-        # inline the integration math to avoid Python loops.
-        h_knots, knot_locs = self.transform_params()  # (D_recv, D_trig, K+1), (K+1,)
-        K = h_knots.shape[2]
-        D = self.D
-
-        flat_types = clamped_types.reshape(-1)  # (B*N,)
-        selected_h = h_knots[:, flat_types, :]  # (D_recv, B*N, K+1)
-
-        dt_perm = delta_t.permute(2, 0, 1).reshape(D, B * N)  # (D_recv, B*N)
-
-        # Inline LinearSpline.integrate for (D_recv, B*N, K+1) knots at (D_recv, B*N) times
-        dt_flat_for_search = dt_perm.reshape(-1)  # (D*B*N,)
-        k_flat = torch.searchsorted(knot_locs, dt_flat_for_search, right=True) - 1
-        k_flat = k_flat.clamp(0, K - 1)
-        k_all = k_flat.reshape(D, B * N)  # (D, B*N)
-        offset_all = dt_perm - knot_locs[k_all]  # (D, B*N)
-
-        delta_times = knot_locs[1:] - knot_locs[:-1]  # (K,)
-        delta_heights = selected_h[:, :, 1:] - selected_h[:, :, :-1]  # (D, B*N, K)
-        slopes = delta_heights / delta_times  # (D, B*N, K)
-
-        # Segment areas: h_k * dt_k + slope_k/2 * dt_k^2 for each complete segment
-        segment_areas = selected_h[:, :, :-1] * delta_times + slopes / 2.0 * delta_times**2  # (D, B*N, K)
-
-        prefix_sums = torch.cumsum(segment_areas, dim=2)  # (D, B*N, K)
-        prefix_sums = F.pad(prefix_sums, (1, 0), value=0.0)  # (D, B*N, K+1)
-
-        slopes_padded = F.pad(slopes, (0, 1), value=0.0)  # (D, B*N, K+1)
-
-        k_exp = k_all.unsqueeze(2)  # (D, B*N, 1)
-        C_k = torch.gather(prefix_sums, 2, k_exp).squeeze(2)  # (D, B*N)
-        h_k = torch.gather(selected_h, 2, k_exp).squeeze(2)  # (D, B*N)
-        s_k = torch.gather(slopes_padded, 2, k_exp).squeeze(2)  # (D, B*N)
-
-        # Integral on the active segment: prefix_sum + h_k*offset + slope/2*offset^2.
-        # The torch.where guards skip the multiplication when the factor is exactly
-        # zero, which avoids 0 * inf = NaN at the zero-height tail knot.
-        integrals = C_k
-        integrals = integrals + torch.where(h_k != 0.0, h_k * offset_all, torch.zeros_like(h_k))
-        integrals = integrals + torch.where(s_k != 0.0, s_k / 2 * offset_all**2, torch.zeros_like(s_k))
-
-        integrals = integrals.reshape(D, B, N).permute(1, 2, 0)  # (B, N, D)
-        integrals = integrals.masked_fill(~valid_mask, 0.0)
-
-        return integrals.sum(dim=1)  # (B, D)
-
-    def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Efficiently compute kernel intensities at each event time for the correct event type.
-
-        Memory-efficient in two ways:
-        1. Uses _get_spline_values_for_pairs to evaluate scalar kernel values instead of (D,D) tensors.
-        2. Only evaluates the spline for valid (causal, non-padded) pairs, skipping the majority
-           of entries that would be zeroed out anyway.
-
-        Instead of building dense (B, N, N) tensors and masking, we extract only the M_valid
-        valid pair indices, compute M_valid spline evaluations, then scatter-add into the output.
-        This reduces compute and peak memory from O(B*N*N) to O(M_valid) where
-        M_valid << B*N*N for typical padded batches.
-
-        Args:
-            ts: Batch of event sequences.
-
-        Returns:
-            Kernel intensity at each event for its type. Shape: (B, N)
-        """
-        B = ts.time_points.shape[0]
-        N = ts.time_points.shape[1]
-
-        valid_events = ts.event_mask  # (B, N)
-        valid_event_mask = valid_events.unsqueeze(2) & valid_events.unsqueeze(1)  # (B, N_recv, N_trig)
-        valid_time_mask = ts.time_points.unsqueeze(2) > ts.time_points.unsqueeze(1)  # (B, N, N)
-        valid_event_mask = valid_event_mask & valid_time_mask  # (B, N_recv, N_trig)
-        # Extract only the valid pairs: indices (b, i=receiver, j=trigger)
-        valid_idx = valid_event_mask.nonzero(as_tuple=False)  # (M_valid, 3)
-        if valid_idx.shape[0] == 0:
-            return torch.zeros(B, N, device=ts.time_points.device, dtype=ts.time_points.dtype)
-
-        b_idx = valid_idx[:, 0]  # (M_valid,)
-        i_idx = valid_idx[:, 1]  # (M_valid,) - receiver
-        j_idx = valid_idx[:, 2]  # (M_valid,) - trigger
-
-        valid_diffs = ts.time_points[b_idx, i_idx] - ts.time_points[b_idx, j_idx]  # (M_valid,)
-        clamped_types = ts.event_types.clamp(min=0)  # (B, N)
-        valid_recv = clamped_types[b_idx, i_idx]  # (M_valid,)
-        valid_trig = clamped_types[b_idx, j_idx]  # (M_valid,)
-
-        # Evaluate spline only for M_valid pairs instead of B*N*N
-        kernel_vals = self._get_spline_values_for_pairs(valid_diffs, valid_recv, valid_trig)  # (M_valid,)
-
-        # Scatter-add into (B, N) output indexed by receiver (b, i).  Equivalent to
-        # building dense (B, N, N) and summing along the trigger axis, but avoids
-        # the O(B*N*N) intermediate.
-        out = torch.zeros(B, N, device=ts.time_points.device, dtype=ts.time_points.dtype)
-        recv_flat = b_idx * N + i_idx  # flat index into (B*N,)
-        out.view(-1).scatter_add_(0, recv_flat, kernel_vals)
-
-        return out  # (B, N)
-
-
 # =============================================================================
 # Piecewise-Constant Kernel Module
 # =============================================================================
@@ -1541,11 +1745,12 @@ class SplineKernelModule(KernelIntensityModule):
 @dataclass
 class PiecewiseConstantKernelParams:
     h_knots: torch.Tensor  # Shape: (D, D, num_knots) — bin heights per (recv, trig) pair
-    delta_ts: torch.Tensor  # Shape: (num_knots,) — bin widths (cumsum → bin edges on Δt axis)
+    # Shape: (num_knots,). Not read by PiecewiseConstantKernelModule: its bins come from the module's ``delta_t`` argument.
+    delta_ts: torch.Tensor
     tail_delta: Optional[torch.Tensor] = None  # Width of the tail bin (scalar); defaults to last bin width
 
 
-class PiecewiseConstantKernelModule(KernelIntensityModule):
+class PiecewiseConstantKernelModule(_TabulatedKernelModule):
     """Piecewise-constant kernel module for Hawkes processes.
 
     The kernel function is a step function over elapsed time Δt = t - t_j,
@@ -1572,6 +1777,16 @@ class PiecewiseConstantKernelModule(KernelIntensityModule):
         ∫₀^{Δt} φ_{d,j}(s) ds = sum of completed bin areas + partial current bin area.
     """
 
+    _interp = PiecewiseConstant
+
+    def _integrate_selected(
+        self, knot_locs: torch.Tensor, selected_h: torch.Tensor, dt_perm: torch.Tensor
+    ) -> torch.Tensor:
+        """``PiecewiseConstant.integrate_flat`` over ``(D_recv*B*N, K+2)`` heights at ``(D_recv, B*N)`` lags."""
+        D, BN = dt_perm.shape
+        h_2d = selected_h.reshape(D * BN, selected_h.shape[2])  # (D*B*N, K+2)
+        return PiecewiseConstant.integrate_flat(knot_locs, h_2d, dt_perm.reshape(-1)).reshape(D, BN)
+
     def __init__(
         self,
         D: int,
@@ -1591,7 +1806,8 @@ class PiecewiseConstantKernelModule(KernelIntensityModule):
                 * ``float`` or scalar ``Tensor`` — uniform bin widths.
                 * 1-D ``Tensor`` of length K — individual bin widths.
 
-            params: Kernel parameters. If None, initialized randomly.
+            params: Kernel parameters (heights and tail). ``params.delta_ts`` is not read: the bin
+                widths always come from ``delta_t``. If None, initialized randomly.
             seed: Random seed
             constrained: If True, heights are constrained positive via softplus.
                 If False, heights are unconstrained (can be negative for inhibition).
@@ -1604,8 +1820,8 @@ class PiecewiseConstantKernelModule(KernelIntensityModule):
         self.num_knots = num_knots
 
         # Bin left-edges on the Δt axis (K regular bins; tail bin added via log_tail_delta)
-        if isinstance(delta_t, float) or (isinstance(delta_t, torch.Tensor) and delta_t.numel() == 1):
-            dt_val = float(delta_t) if isinstance(delta_t, float) else delta_t.item()
+        dt_val = _uniform_spacing(delta_t)
+        if dt_val is not None:
             knot_locs = torch.arange(num_knots, dtype=torch.float32) * dt_val
             bin_widths = torch.full((num_knots,), dt_val)
             default_tail_delta = dt_val
@@ -1618,7 +1834,7 @@ class PiecewiseConstantKernelModule(KernelIntensityModule):
         self.register_buffer("bin_widths", bin_widths)  # (K,) widths of regular bins
 
         if params is None:
-            h_knots = self._init_random_params(D, num_knots, knot_locs, bin_widths, generator, dataset_stats)
+            h_knots = self._init_random_params(D, knot_locs, bin_widths, generator, dataset_stats)
             tail_delta_init = default_tail_delta
         else:
             h_knots = params.h_knots
@@ -1632,7 +1848,6 @@ class PiecewiseConstantKernelModule(KernelIntensityModule):
     def _init_random_params(
         self,
         D: int,
-        num_knots: int,
         knot_locs: torch.Tensor,
         bin_widths: torch.Tensor,
         generator: torch.Generator,
@@ -1758,7 +1973,7 @@ class PiecewiseConstantKernelModule(KernelIntensityModule):
         h_full = torch.cat([h, tail, zero], dim=2)  # (D, D, K+2)
         return h_full, self.knot_locs_with_tail  # (D, D, K+2), (K+2,)
 
-    def _get_values_for_trigger(self, delta_t: torch.Tensor, trigger_types: torch.Tensor) -> torch.Tensor:
+    def _values_for_trigger(self, delta_t: torch.Tensor, trigger_types: torch.Tensor) -> torch.Tensor:
         """Evaluate step function for the given trigger types, returning (M, D_recv).
 
         Args:
@@ -1782,7 +1997,7 @@ class PiecewiseConstantKernelModule(KernelIntensityModule):
 
         return vals.reshape(D, M).T  # (M, D_recv)
 
-    def _get_values_for_pairs(
+    def _values_for_pairs(
         self, delta_t: torch.Tensor, receiver_types: torch.Tensor, trigger_types: torch.Tensor
     ) -> torch.Tensor:
         """Evaluate step function for specific (receiver, trigger) pairs, returning scalars.
@@ -1799,139 +2014,6 @@ class PiecewiseConstantKernelModule(KernelIntensityModule):
         h_knots, knot_locs = self.transform_params()  # (D_recv, D_trig, K+2), (K+2,)
         selected_h = h_knots[receiver_types, trigger_types, :]  # (M, K+2)
         return PiecewiseConstant.interpolate_flat(knot_locs, selected_h, delta_t)  # (M,)
-
-    def intensity(self, t: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Compute kernel contribution to intensity at time t.
-
-        λ_kernel_d(t) = Σ_{t_i < t} φ_{d, type(i)}(t - t_i)
-
-        Args:
-            t: Query times. Shape: (B,)
-            ts: Historical events. Shape: (B, N)
-
-        Returns:
-            Kernel intensity for each event type. Shape: (B, D)
-        """
-        B = t.shape[0]
-        N = ts.time_points.shape[1] if len(ts) > 0 else 0
-
-        if N == 0:
-            return torch.zeros(B, self.D, device=t.device, dtype=t.dtype)
-
-        valid_mask = ts.event_mask & (ts.time_points < t.unsqueeze(1))  # (B, N)
-        delta_t = t.unsqueeze(1) - ts.time_points  # (B, N)
-        delta_t = torch.where(valid_mask, delta_t, torch.zeros_like(delta_t))
-
-        clamped_types = ts.event_types_idx_safe  # (B, N)
-        flat_dt = delta_t.reshape(-1)  # (B*N,)
-        flat_types = clamped_types.reshape(-1)  # (B*N,)
-
-        contributions = self._get_values_for_trigger(flat_dt, flat_types)  # (B*N, D_recv)
-        contributions = contributions.reshape(B, N, self.D)  # (B, N, D_recv)
-        contributions = contributions.masked_fill(~valid_mask.unsqueeze(2), 0.0)
-
-        return contributions.sum(dim=1)  # (B, D)
-
-    def _cumulative_intensity(
-        self,
-        T: torch.Tensor,
-        ts: BatchedMVEventData,
-    ) -> torch.Tensor:
-        """
-        Compute cumulative kernel intensity from 0 to T.
-
-        Λ_kernel_d(T) = Σ_{t_i < T} ∫₀^{T - t_i} φ_{d, type(i)}(s) ds
-
-        ``T`` is normalised to ``(B, D)`` by the public ``cumulative_intensity``.
-
-        Args:
-            T: End times. Shape: (B, D)
-            ts: Historical events. Shape: (B, N)
-
-        Returns:
-            Cumulative kernel intensity. Shape: (B, D)
-        """
-        B = T.shape[0]
-        N = ts.time_points.shape[1] if len(ts) > 0 else 0
-
-        if N == 0:
-            return torch.zeros(B, self.D, device=T.device, dtype=T.dtype)
-
-        valid_events = ts.event_mask  # (B, N)
-        clamped_types = ts.event_types_idx_safe  # (B, N)
-
-        # Per-dimension elapsed times: (B, N, D)
-        delta_t = T.unsqueeze(1) - ts.time_points.unsqueeze(2)  # (B, N, D)
-        past_mask = ts.time_points.unsqueeze(2) < T.unsqueeze(1)  # (B, N, D)
-        valid_mask = valid_events.unsqueeze(2) & past_mask  # (B, N, D)
-        delta_t = torch.where(valid_mask, delta_t, torch.zeros_like(delta_t))
-
-        h_knots, knot_locs = self.transform_params()  # (D_recv, D_trig, K+2), (K+2,)
-        D = self.D
-        K2 = h_knots.shape[2]
-
-        flat_types = clamped_types.reshape(-1)  # (B*N,)
-        # Gather bin heights for each event's trigger type: (D_recv, B*N, K+2)
-        selected_h = h_knots[:, flat_types, :]  # (D_recv, B*N, K+2)
-
-        # delta_t: (B, N, D) → permute to (D_recv, B*N)
-        dt_perm = delta_t.permute(2, 0, 1).reshape(D, B * N)  # (D_recv, B*N)
-
-        # For each (recv_dim, event) pair, integrate from 0 to dt_perm using the
-        # per-pair heights. Reshape to (D_recv*B*N, K+2) for PiecewiseConstant.
-        h_2d = selected_h.reshape(D * B * N, K2)  # (D*B*N, K+2)
-        dt_flat = dt_perm.reshape(-1)  # (D*B*N,)
-        integrals_flat = PiecewiseConstant.integrate_flat(knot_locs, h_2d, dt_flat)  # (D*B*N,)
-
-        integrals = integrals_flat.reshape(D, B, N).permute(1, 2, 0)  # (B, N, D)
-        integrals = integrals.masked_fill(~valid_mask, 0.0)
-
-        return integrals.sum(dim=1)  # (B, D)
-
-    def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
-        """
-        Efficiently compute kernel intensities at each event time for the correct event type.
-
-        Uses sparse pair extraction to avoid the O(B*N*N) dense tensor.
-
-        Args:
-            ts: Batch of event sequences.
-
-        Returns:
-            Kernel intensity at each event for its type. Shape: (B, N)
-        """
-        B = ts.time_points.shape[0]
-        N = ts.time_points.shape[1]
-
-        valid_events = ts.event_mask  # (B, N)
-        valid_event_mask = valid_events.unsqueeze(2) & valid_events.unsqueeze(1)  # (B, N_recv, N_trig)
-        valid_time_mask = ts.time_points.unsqueeze(2) > ts.time_points.unsqueeze(1)  # (B, N, N)
-        valid_event_mask = valid_event_mask & valid_time_mask
-        valid_idx = valid_event_mask.nonzero(as_tuple=False)  # (M_valid, 3)
-        if valid_idx.shape[0] == 0:
-            return torch.zeros(B, N, device=ts.time_points.device, dtype=ts.time_points.dtype)
-
-        b_idx = valid_idx[:, 0]
-        i_idx = valid_idx[:, 1]  # receiver
-        j_idx = valid_idx[:, 2]  # trigger
-
-        valid_diffs = ts.time_points[b_idx, i_idx] - ts.time_points[b_idx, j_idx]  # (M_valid,)
-        clamped_types = ts.event_types.clamp(min=0)
-        valid_recv = clamped_types[b_idx, i_idx]  # (M_valid,)
-        valid_trig = clamped_types[b_idx, j_idx]  # (M_valid,)
-
-        kernel_vals = self._get_values_for_pairs(valid_diffs, valid_recv, valid_trig)  # (M_valid,)
-
-        out = torch.zeros(B, N, device=ts.time_points.device, dtype=ts.time_points.dtype)
-        recv_flat = b_idx * N + i_idx
-        # Piecewise interpolation returns values in the parameter dtype (float32),
-        # which need not match time_points' dtype; align before
-        # the in-place scatter, which requires self.dtype == src.dtype.
-        out.view(-1).scatter_add_(0, recv_flat, kernel_vals.to(out.dtype))
-
-        return out  # (B, N)
-
 
 # ============================================================================
 # Neural Spline Kernel Module
@@ -1957,7 +2039,7 @@ class MLPSplineKernelModule(KernelIntensityModule):
     **Advantages over MLPKernelModule (MLP per query):**
     Has analytical cumulative intensity via ``LinearSpline.integrate``, so it
     can be used with :class:`~torchpp.tpp.hawkes.HawkesProcess` (analytical CI)
-    or :class:`~torchpp.tpp.hawkes.InhibitiveHawkesProcess` (numerical CI)
+    or with a link (numerical CI)
     without evaluating the MLP at every integration grid point.  The MLP is
     called once per past event; the spline handles the temporal shape cheaply.
 
@@ -1976,6 +2058,8 @@ class MLPSplineKernelModule(KernelIntensityModule):
         dataset_stats: Empirical statistics for data-driven knot spacing.
     """
 
+    constrained = False
+
     def __init__(
         self,
         D: int,
@@ -1993,9 +2077,10 @@ class MLPSplineKernelModule(KernelIntensityModule):
         K = num_knots
 
         # ── Knot locations (shared, fixed) ────────────────────────────
-        if isinstance(delta_t, (int, float)):
-            knot_locs = torch.linspace(0, delta_t * (K - 1), K)
-            default_tail_delta = delta_t
+        step = _uniform_spacing(delta_t)
+        if step is not None:
+            knot_locs = torch.linspace(0, step * (K - 1), K)
+            default_tail_delta = step
         else:
             spacings = delta_t.float()
             knot_locs = torch.cat([torch.zeros(1, dtype=spacings.dtype), torch.cumsum(spacings, dim=0)])
@@ -2026,13 +2111,6 @@ class MLPSplineKernelModule(KernelIntensityModule):
             if self.mlp[-1].bias is not None:
                 self.mlp[-1].bias.zero_()
 
-        # ── Per-batch cache of MLP outputs for unique trigger types ──
-        # Filled by ``prepare_batch`` (or lazily by ``_get_h_unique``);
-        # released by ``clear_batch``.
-        self._cached_unique_types: Optional[torch.Tensor] = None  # (U,)
-        self._cached_h_unique: Optional[torch.Tensor] = None  # (U, D, K+1)
-        self._cached_key: Optional[tuple] = None
-
     def breakpoints(self) -> torch.Tensor:
         return self.knot_locs_with_tail
 
@@ -2047,75 +2125,20 @@ class MLPSplineKernelModule(KernelIntensityModule):
         return ()
 
     # ------------------------------------------------------------------
-    # Caching: per-batch reuse of MLP outputs for unique trigger types
+    # Per-call reuse of MLP outputs for the trigger types of a batch
     # ------------------------------------------------------------------
-    #
-    # The MLP output ``MLP(embedding(k))`` only depends on the trigger type
-    # ``k``, not on the query time.  When this kernel is plugged into an
-    # InhibitiveHawkesProcess, the parent calls ``intensity(t, ts)`` at every
-    # numerical-CI grid point — so the same MLP would otherwise be recomputed
-    # once per quadrature point for the same set of trigger types.
-    #
-    # ``prepare_batch(ts)`` runs the MLP once for every unique trigger type
-    # in the batch and stores ``(U, D, K+1)`` outputs.  Subsequent calls to
-    # ``intensity`` / ``_cumulative_intensity`` / ``event_intensities`` reuse
-    # those outputs.  ``clear_batch()`` releases them; ``fix_context(ts)``
-    # provides a context manager that handles both.
-    #
-    # When no cache is set (``prepare_batch`` was not called), each forward
-    # method falls back to a *single* deduplicated MLP call (still cheaper
-    # than per-event evaluation, but does not amortize across grid points).
+    # The MLP output depends only on the trigger type, not on the query time. The
+    # parent model queries this kernel at every quadrature node, so inside a cache
+    # scope the outputs for the batch's types are computed once per batch object
+    # (``_batch_table``) and every query gathers from them.
 
-    @staticmethod
-    def _batch_cache_key(ts: BatchedMVEventData) -> tuple:
-        """Cheap CONTENT fingerprint to validate cache hits across forward calls.
-
-        Shape plus two time moments and the type sum — deliberately object-identity
-        free (mirrors :meth:`NeuralEncoderMixin._batch_cache_key`).  The time-unit
-        shell rebuilds a rescaled batch per public call, so priming on
-        the SCALED batch and querying the scaled core must hit even though the two are
-        distinct objects; an ``id``-keyed fingerprint never matched at ``s != 1``.
-        """
-        tp = ts.time_points
-        return (
-            tuple(tp.shape),
-            tp.sum().item(),
-            (tp * tp).sum().item(),
-            ts.event_types.sum().item(),
-        )
-
-    def prepare_batch(self, ts: BatchedMVEventData) -> None:
-        """Run the MLP once per unique trigger type in ``ts`` and cache outputs.
-
-        Call before a block of ``intensity`` / ``_cumulative_intensity`` /
-        ``event_intensities`` calls against the same batch.  Released by
-        ``clear_batch()``.  See :meth:`fix_context` for an automatic version.
-        """
+    def _batch_table(self, ts: BatchedMVEventData) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Sorted unique trigger types of ``ts`` ``(U,)`` and their knot heights ``(U, D, K+1)``."""
         flat = ts.event_types_idx_safe.reshape(-1)  # (B*N,) safe indices in [0, D)
         if flat.numel() == 0:
-            unique = flat
-            h_unique = torch.empty(0, self.D, self.num_knots + 1, device=flat.device, dtype=self.knot_locs.dtype)
-        else:
-            unique = torch.unique(flat)  # sorted (U,)
-            h_unique = self._predict_knots_unique(unique)  # (U, D, K+1)
-        self._cached_unique_types = unique
-        self._cached_h_unique = h_unique
-        self._cached_key = self._batch_cache_key(ts)
-
-    def clear_batch(self) -> None:
-        """Release cached MLP outputs."""
-        self._cached_unique_types = None
-        self._cached_h_unique = None
-        self._cached_key = None
-
-    @contextmanager
-    def fix_context(self, ts: BatchedMVEventData) -> Iterator[None]:
-        """Context manager: cache MLP outputs for ``ts`` for the duration of the block."""
-        self.prepare_batch(ts)
-        try:
-            yield
-        finally:
-            self.clear_batch()
+            return flat, torch.empty(0, self.D, self.num_knots + 1, device=flat.device, dtype=self.knot_locs.dtype)
+        unique = torch.unique(flat)  # sorted (U,)
+        return unique, self._predict_knots_unique(unique)
 
     def _predict_knots_unique(self, unique_types: torch.Tensor) -> torch.Tensor:
         """Predict spline knot heights for *unique* trigger types only.
@@ -2139,35 +2162,23 @@ class MLPSplineKernelModule(KernelIntensityModule):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Return ``(h_unique, idx_in_unique)`` for ``query_types``.
 
-        If a per-batch cache is live and ``ts`` matches it, ``h_unique`` is
-        the cached ``(U_batch, D, K+1)`` tensor and ``idx_in_unique`` maps
-        each query into that cache via ``searchsorted``.
-
-        Otherwise the MLP is run on the unique set of ``query_types`` and the
-        result is returned together with its inverse map.
+        Inside a cache scope with ``ts`` given, ``h_unique`` is the batch table of
+        ``ts`` (computed once per scope) and ``idx_in_unique`` maps each query into it.
+        Otherwise the MLP is run on the unique set of ``query_types``.
 
         Args:
             query_types: Integer trigger types to look up.  Shape: ``(M,)``.
-            ts: Batch the query came from — used only to validate the cache
-                fingerprint.  Pass ``None`` to bypass cache validation.
+            ts: Batch the query came from; enables the per-scope batch table.
 
         Returns:
             h_unique:       ``(U, D, K+1)``
             idx_in_unique:  ``(M,)`` — indices into ``h_unique`` for each query
         """
-        if self._cached_h_unique is not None:
-            if ts is not None and self._cached_key != self._batch_cache_key(ts):
-                raise RuntimeError(
-                    "MLPSplineKernelModule: cached MLP outputs were prepared for a "
-                    "different batch.  Call prepare_batch(ts) with the current batch "
-                    "before reusing the cache, or call clear_batch()."
-                )
-            # Cached unique types are sorted; map queries into the cache via searchsorted.
-            idx = torch.searchsorted(self._cached_unique_types, query_types)
-            return self._cached_h_unique, idx
+        if ts is not None and in_cache_scope():
+            unique, h_unique = cached(self, "type_table", ts, lambda: self._batch_table(ts))
+            return h_unique, torch.searchsorted(unique, query_types)
 
-        # No cache: dedup on the fly.  Still saves the per-event MLP call,
-        # just not across multiple grid points.
+        # No scope: dedup on the fly.
         unique, inverse = torch.unique(query_types, return_inverse=True)
         h_unique = self._predict_knots_unique(unique)
         return h_unique, inverse
@@ -2358,7 +2369,7 @@ class MLPKernelModule(KernelIntensityModule):
     to the total intensity.
 
     No analytical cumulative intensity is provided — use with
-    :class:`~torchpp.tpp.hawkes.InhibitiveHawkesProcess` (numerical CI).
+    a :class:`~torchpp.tpp.hawkes.HawkesProcess` with a link (numerical CI).
 
     Args:
         D: Number of event types.
@@ -2368,6 +2379,8 @@ class MLPKernelModule(KernelIntensityModule):
         n_mlp_layers: Number of hidden layers (excluding the output projection).
         seed: Random seed for parameter initialisation.
     """
+
+    constrained = False
 
     def __init__(
         self,
@@ -2388,8 +2401,7 @@ class MLPKernelModule(KernelIntensityModule):
         self.type_embedding = torch.nn.Embedding(D, emb_dim)
 
         # Sinusoidal time encoding buffers
-        div_term = torch.exp(torch.arange(0, time_embd_dim, 2) * (-math.log(10000.0) / time_embd_dim))
-        self.register_buffer("div_term", div_term)
+        self.register_buffer("div_term", sinusoidal_div_term(time_embd_dim))
 
         # MLP: [event_emb ; time_enc] → D
         input_dim = emb_dim + time_embd_dim
@@ -2423,11 +2435,7 @@ class MLPKernelModule(KernelIntensityModule):
         Returns:
             Encoding, shape ``(..., time_embd_dim)``.
         """
-        t = dt.unsqueeze(-1)  # (..., 1)
-        enc = torch.zeros(*dt.shape, self.time_embd_dim, device=dt.device, dtype=dt.dtype)
-        enc[..., 0::2] = torch.sin(t * self.div_term)
-        enc[..., 1::2] = torch.cos(t * self.div_term)
-        return enc
+        return sinusoidal_features(dt.unsqueeze(-1), self.div_term, dtype=dt.dtype)
 
     def _kernel_values(self, dt: torch.Tensor, trigger_types: torch.Tensor) -> torch.Tensor:
         """Compute kernel values for given deltas and trigger types.
@@ -2468,6 +2476,14 @@ class MLPKernelModule(KernelIntensityModule):
         out = torch.zeros(B, self.D, device=device, dtype=kernel_vals.dtype)
         out.scatter_add_(0, b_idx.unsqueeze(1).expand_as(kernel_vals), kernel_vals)
         return out  # (B, D)
+
+    def intensities_at_queries(self, query_times: torch.Tensor, ts: BatchedMVEventData) -> torch.Tensor:
+        """Kernel intensity at Q query times, one query column at a time.  ``(B, Q, D)``.
+
+        The MLP is evaluated with the same batch shape as :meth:`intensity`, so results match
+        single-time calls exactly (a larger matmul would change float32 rounding).
+        """
+        return torch.stack([self.intensity(query_times[:, k], ts) for k in range(query_times.shape[1])], dim=1)
 
     def event_intensities(self, ts: BatchedMVEventData) -> torch.Tensor:
         """Kernel intensity of the observed event type at each position.  Shape: ``(B, L)``.
